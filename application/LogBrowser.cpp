@@ -35,9 +35,11 @@ bool GpsApplication::showCachedPoint() {
     if(!gpsState().place_flow_.sameCell(fix,data_.dataset.unit_inv_x,data_.dataset.unit_inv_y)) {
         const auto state=!data_.settings.dataset?PlaceState::Unselected:
             datasetInactive(data_.dataset.state)?data_.dataset.state:PlaceState::Waiting;
-        // A new cell invalidates the lookup, not the last completed label.
-        // Keep its coordinates/region with it until the new result is committed.
-        if(state==PlaceState::Waiting)data_.place_state=state;
+        // A new cell invalidates the lookup, not the last completed label or
+        // code-zero result. Keep either visible until the new result commits.
+        if(state==PlaceState::Waiting) {
+            if(data_.place_state!=PlaceState::NotFound)data_.place_state=state;
+        }
         else clearPlacePresentation(data_,state);
     }
     view.error=LogReadError::None;view.loading=false;
@@ -55,6 +57,37 @@ bool GpsApplication::operateBrowser(const UiAction& action) {
         ++view.revision;++data_.revision;ui_data_dirty_=true;return true;
     };
     switch(action.browse_action) {
+        case BrowseAction::Export: {
+            if(!loggerStopped(data_.recording,data_.storage.log) || data_.storage.card_state!=CardState::Mounted || data_.storage.busy) return false;
+            if(screen_==ScreenId::Logs) {
+                if(view.loading || action.browse_revision!=view.revision || action.browse_index>=view.count ||
+                   !view.list_records[action.browse_index] || (view.active_mask&(1u<<action.browse_index)))return false;
+                view.selected=action.browse_index;
+                std::snprintf(view.name,sizeof(view.name),"%s",view.names[view.selected]);
+            } else if(screen_!=ScreenId::LogProperties || view.loading || view.error!=LogReadError::None ||
+                      !view.summary.records || !view.name[0])return false;
+            view.export_from_properties=screen_==ScreenId::LogProperties;
+            view.export_job={};view.export_job.phase=ExportPhase::Selecting;
+            std::snprintf(view.export_job.name,sizeof(view.export_job.name),"%s",view.name);
+            return setScreen(ScreenId::LogExport,action.action_id,ActionResult::Applied);
+        }
+        case BrowseAction::StartExport: {
+            if(screen_!=ScreenId::LogExport || view.export_job.phase!=ExportPhase::Selecting || action.browse_index>2 ||
+               !loggerStopped(data_.recording,data_.storage.log) || data_.storage.busy)return false;
+            StorageRequest request{};request.kind=MessageKind::StartLogExport;
+            auto& command=request.payload.export_request;
+            std::snprintf(command.name,sizeof(command.name),"%s",view.export_job.name);
+            command.format=static_cast<ExportFormat>(action.browse_index);
+            view.export_job.format=command.format;view.export_job.phase=ExportPhase::Running;
+            SyncReturn result{};
+            if(!callTask(TaskId::Storage,storage_.inbox(),request,result) || result.status!=OperationStatus::Ok) {
+                view.export_job.phase=ExportPhase::Selecting;
+                message("EXPORT UNAVAILABLE");return true;
+            }
+            applyStorage(result.storage);
+            ++view.revision;++data_.revision;ui_data_dirty_=true;
+            return true;
+        }
         case BrowseAction::Delete:
             if(screen_!=ScreenId::Logs || view.loading || !action.confirmed || action.browse_revision!=view.revision || action.browse_index>=view.count) return false;
             view.selected=action.browse_index;

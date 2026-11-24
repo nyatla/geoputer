@@ -256,6 +256,18 @@ void GpsStorageTask::handle(const StorageRequest& request) {
                 state_.busy=true; ++state_.revision; result.status=OperationStatus::Ok;
             }
         } else result.status=OperationStatus::Unavailable;
+    } else if(request.kind==MessageKind::StartLogExport) {
+        const auto& command=request.payload.export_request;
+        if(initialized_ && state_.card_state==CardState::Mounted && !has_read_ && !hasJob() &&
+           !replies_.completionPending() && !work().mapBusy() && !gpsState().log_writer_.hasRetainedSession() &&
+           validLogName(command.name) && validExportFormat(command.format)) {
+            auto* exporter=gpsState().screen_resources_.beginExport(gpsState().code_images_.map,drive_);
+            if(exporter && exporter->begin(command.name,command.format)) {
+                job_kind_=JobKind::Export;job_request_id_=request.request_id;
+                statistics_progress_at_=taskTimeMs();state_.busy=true;++state_.revision;
+                result.status=OperationStatus::Ok;
+            } else if(exporter)gpsState().screen_resources_.endExport(gpsState().code_images_.map);
+        }
     } else if (initialized_ && (request.kind == MessageKind::OpenLogSession || request.kind == MessageKind::FlushLog || request.kind == MessageKind::CloseLogSession)) {
         const auto& command = request.payload.log;
         LogError error = LogError::Invalid;
@@ -403,6 +415,7 @@ void GpsStorageTask::applyDatasetSelection(DatasetView& view) {
 }
 
 void GpsStorageTask::completeJob() {
+    if(job_kind_==JobKind::Export) {stepExport();return;}
     const bool load_job = job_kind_ == JobKind::LoadSettings;
     const bool search_job = job_kind_ == JobKind::SearchPlace;
     const bool dataset_job = job_kind_ == JobKind::CheckDataset;
@@ -551,6 +564,35 @@ void GpsStorageTask::completeJob() {
     } else if (!read_job && !ok) {
         Console.printf("[STORAGE] ERROR op=%u code=%ld\n",static_cast<unsigned>(state_.operation),static_cast<long>(state_.error));
     }
+}
+
+void GpsStorageTask::stepExport() {
+    auto& exporter=gpsState().code_images_.map.exporter();
+    {
+        SdAccessScope access(this);
+        exporter.step();
+    }
+    const auto progress=exporter.snapshot();
+    const auto now=taskTimeMs();
+    if(exporter.running()) {
+        if(now-statistics_progress_at_>=config::ExportProgressIntervalMs) {
+            AppNotification event{};event.kind=MessageKind::LogExportProgress;
+            event.source=TaskId::Storage;event.request_id=job_request_id_;
+            event.payload.export_job=progress;
+            if(sendSpeculative(notifications_,event)==SpeculativeResult::Queued)statistics_progress_at_=now;
+        }
+        return;
+    }
+    if(!gpsState().screen_resources_.endExport(gpsState().code_images_.map))return;
+    state_.busy=false;++state_.revision;
+    auto& completion=replies_.beginCompletion();
+    completion.kind=MessageKind::LogExportCompleted;
+    completion.source=TaskId::Storage;completion.request_id=job_request_id_;
+    completion.sequence=++sequence_;completion.sent_at_ms=now;
+    auto& result=completion.payload.storage_completion;
+    result={};result.request_id=job_request_id_;result.snapshot=state_;
+    result.read_kind=StorageReadKind::Export;result.export_job=progress;
+    job_kind_=JobKind::None;
 }
 
 void GpsStorageTask::notify() {

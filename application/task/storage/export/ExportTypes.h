@@ -1,10 +1,10 @@
 #pragma once
 #include <cstdint>
-#include "../log/LogReadTypes.h"
+#include "../log/LogTypes.h"
 
 namespace geoputer {
 enum class ExportFormat : uint8_t { Gpx, Kml, Csv };
-enum class ExportPhase : uint8_t { Idle, WaitEject, Preparing, Selecting, Running, Publishing, Complete, Failed };
+enum class ExportPhase : uint8_t { Idle, Preparing, Selecting, Running, Publishing, Complete, Failed };
 enum class ExportError : uint8_t { None, Media, InvalidName, Header, Unsupported, Corrupt, Tail, Empty,
     Exists, PartialExists, Read, Write, Directory, Limit, Time, Publish, Close, Memory };
 constexpr unsigned ExportNameBytes = LogNameBytes + 4;
@@ -15,6 +15,10 @@ struct ExportSnapshot {
     bool output_created = false;
     uint32_t processed = 0, total = 0, failed_record = 0;
     char name[LogNameBytes]{};
+};
+struct ExportRequest {
+    char name[LogNameBytes]{};
+    ExportFormat format=ExportFormat::Gpx;
 };
 inline bool validExportFormat(ExportFormat f) { return f == ExportFormat::Gpx || f == ExportFormat::Kml || f == ExportFormat::Csv; }
 inline const char* exportExtension(ExportFormat f) {

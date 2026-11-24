@@ -1,6 +1,8 @@
 #include <cstring>
 #include <stdexcept>
 #include "task/ui/GpsUiModel.h"
+#include "utils/GpsClockState.h"
+#include "utils/GpsClockSnapshot.h"
 
 using namespace geoputer;
 namespace {
@@ -13,6 +15,27 @@ void text(const DisplayClock& clock, const char* expected) {
 }
 
 void testClock() {
+    GpsClockState system;
+    uint64_t utc = 0;
+    check(!system.known() && !system.now(0, utc), "boot clock remains unknown before GPS time");
+    constexpr uint64_t utc_start = 1789309921000ull;
+    check(system.synchronize(utc_start, 1000000) && system.now(3500000, utc) && utc == utc_start + 2500,
+          "valid GPS UTC advances by the monotonic elapsed time");
+    check(!system.synchronize(UINT64_MAX, 4000000) && system.now(4500000, utc) && utc == utc_start + 3500,
+          "invalid GPS sample cannot discard an established clock");
+    check(system.synchronize(utc_start + 10000, 5000000) && system.now(6000000, utc) && utc == utc_start + 11000,
+          "later GPS time corrects the clock");
+    GpsClockSnapshot retained{utc_start, 1200,
+                              GpsClockSnapshot::checksumFor(utc_start, 1200),
+                              GpsClockSnapshot::Magic};
+    check(retained.validAt(1400), "RTC snapshot survives a forward-running counter");
+    check(!retained.validAt(1199), "reset RTC counter rejects the old snapshot");
+    retained.utc_epoch_ms++;
+    check(!retained.validAt(1400), "damaged RTC snapshot is rejected");
+    retained.utc_epoch_ms--;
+    retained.magic = 0;
+    check(!retained.validAt(1400), "incomplete RTC snapshot is rejected");
+
     DisplayClock clock;
     clock.tick(1000);
     text(clock, "--:--:--");

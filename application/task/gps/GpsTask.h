@@ -30,6 +30,7 @@ private:
     uint32_t sequence_ = 0;
     uint32_t coalesced_ = 0;
     uint32_t failed_revision_ = 0;
+    uint32_t clock_sample_seq_ = 0;
 };
 
 }  // namespace geoputer

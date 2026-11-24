@@ -8,18 +8,18 @@ void UsbStorageTask::notify(){if(!dirty_)return;UsbChannels::Event event{};event
 bool UsbStorageTask::exportCommand(const UsbCommand& command){
  auto& job=state_.export_job;if(!initialized_)return false;
  if(command.action!=UsbActionKind::Publish&&(reading_||work_kind_!=Work::None))return false;
- if(command.action==UsbActionKind::Begin){if(job.phase!=ExportPhase::Idle||!usb_.snapshot().ready)return false;job={};job.phase=usbHostNeedsEject(usb_.snapshot())?ExportPhase::WaitEject:ExportPhase::Preparing;work_kind_=Work::Prepare;}
+ if(command.action==UsbActionKind::Begin){if((job.phase!=ExportPhase::Idle&&job.phase!=ExportPhase::Complete)||!usb_.snapshot().ready)return false;job={};job.phase=ExportPhase::Preparing;work_kind_=Work::Prepare;}
  else if(command.action==UsbActionKind::Start){if(job.phase!=ExportPhase::Selecting||!usb_.local()||!validLogName(command.name)||!validExportFormat(command.format))return false;if(!logs().releaseForReuse())return false;work_.emplace<UsbExportWork>();job={};job.phase=ExportPhase::Running;job.format=command.format;std::memcpy(job.name,command.name,sizeof(job.name));work_kind_=Work::Convert;}
- else if(command.action==UsbActionKind::Publish){if(reading_){logs().cancel();reading_=false;state_.files.loading=false;}if(job.phase==ExportPhase::Running||job.phase==ExportPhase::Publishing||job.phase==ExportPhase::Preparing)return false;if(job.phase==ExportPhase::WaitEject&&!usb_.local()){job={};work_kind_=Work::None;}else{work_kind_=Work::PublishMenu;job.phase=ExportPhase::Publishing;}}
+ else if(command.action==UsbActionKind::Publish){if(reading_){logs().cancel();reading_=false;state_.files.loading=false;}if(job.phase==ExportPhase::Running||job.phase==ExportPhase::Publishing||job.phase==ExportPhase::Preparing)return false;work_kind_=Work::PublishMenu;job.phase=ExportPhase::Publishing;}
  else return false;
- state_.busy=work_kind_!=Work::None&&job.phase!=ExportPhase::WaitEject;++state_.revision;dirty_=true;return true;
+ state_.busy=work_kind_!=Work::None;++state_.revision;dirty_=true;return true;
 }
 void UsbStorageTask::handle(const UsbChannels::StorageRequest& request){
  if(request.source!=TaskId::Application||!request.request_id)return;
  UsbChannels::reply(reply_,TaskId::Storage,request,OperationStatus::InvalidRequest);
  auto& result=reply_.payload.result;const auto& c=request.command;
  if(request.kind==MessageKind::InitializeStorage&&!initialized_){initializeStorage();result.status=OperationStatus::Ok;}
- else if(c.action==UsbActionKind::Exit&&!state_.busy&&state_.export_job.phase==ExportPhase::Idle){if(usb_.exitToLogger()){state_.restart_ready=true;result.status=OperationStatus::Ok;}else result.status=OperationStatus::Unavailable;++state_.revision;dirty_=true;}
+ else if(c.action==UsbActionKind::Exit&&!state_.busy&&(state_.export_job.phase==ExportPhase::Idle||state_.export_job.phase==ExportPhase::Complete)){if(usb_.exitToLogger()){state_.restart_ready=true;result.status=OperationStatus::Ok;}else result.status=OperationStatus::Unavailable;++state_.revision;dirty_=true;}
  else if(c.action==UsbActionKind::List&&initialized_&&usb_.local()&&!state_.busy&&state_.export_job.phase==ExportPhase::Selecting&&std::holds_alternative<LogReader>(work_)){
   LogReadRequest read{};read.kind=LogReadKind::List;read.count=4;read.token=request.request_id;read.direction=c.direction;std::memcpy(read.anchor,c.name,sizeof(read.anchor));
   if(logs().begin(read)){state_.files.loading=state_.busy=reading_=true;state_.files.error=LogReadError::None;result.status=OperationStatus::Ok;++state_.revision;dirty_=true;}
@@ -28,7 +28,7 @@ void UsbStorageTask::handle(const UsbChannels::StorageRequest& request){
 }
 void UsbStorageTask::stepExport(){
  auto& job=state_.export_job;if(work_kind_==Work::None)return;
- if(work_kind_==Work::Prepare){if(usbHostNeedsEject(usb_.snapshot()))return;job.phase=ExportPhase::Preparing;if(usb_.takeLocal()){logs().setDrive(usb_.drive());state_.card_state=CardState::Mounted;job.phase=ExportPhase::Selecting;work_kind_=Work::None;}else{job.error=ExportError::Media;job.phase=ExportPhase::Publishing;work_kind_=Work::PublishResult;}state_.busy=work_kind_!=Work::None;++state_.revision;dirty_=true;return;}
+ if(work_kind_==Work::Prepare){if(usb_.takeLocal()){logs().setDrive(usb_.drive());state_.card_state=CardState::Mounted;job.phase=ExportPhase::Selecting;work_kind_=Work::None;}else{job.error=ExportError::Media;job.phase=ExportPhase::Publishing;work_kind_=Work::PublishResult;}state_.busy=work_kind_!=Work::None;++state_.revision;dirty_=true;return;}
  if(work_kind_==Work::Convert){auto& work=converting();
   if(!work.exporter){try{work.exporter=std::make_unique<LogExporter>();work.exporter->setDrive(usb_.drive());}catch(const std::bad_alloc&){job.error=ExportError::Memory;job.phase=ExportPhase::Publishing;work_kind_=Work::PublishResult;++state_.revision;dirty_=true;return;}}
   if(!work.started){work.started=work.exporter->begin(job.name,job.format);if(!work.started){job.error=ExportError::Close;job.phase=ExportPhase::Failed;work_kind_=Work::None;}}else work.exporter->step();

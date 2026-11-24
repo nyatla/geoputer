@@ -45,6 +45,7 @@ union StorageRequestPayload {
     PlaceRequest place_request;
     LogCommand log;
     LogReadRequest log_read;
+    ExportRequest export_request;
     DatasetRequest dataset;
     map::Request map;
 };
@@ -57,6 +58,7 @@ union AppNotificationPayload {
     StorageCompletion storage_completion;
     RgCacheSnapshot rg;
     SdAccessSnapshot sd;
+    ExportSnapshot export_job;
 };
 struct ReturnPayload { SyncReturn result; };
 

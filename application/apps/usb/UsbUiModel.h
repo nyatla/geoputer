@@ -10,8 +10,8 @@ public:
   updateData(next,processed);if(rejected)page_=return_page_;
   const auto phase=next.storage.export_job.phase;
   if(phase!=previous || (!pending() && page_==UsbPage::Busy)) {
-   switch(phase){case ExportPhase::Idle:page_=UsbPage::Menu;selected_=0;break;case ExportPhase::WaitEject:page_=UsbPage::WaitEject;break;case ExportPhase::Preparing:case ExportPhase::Publishing:page_=UsbPage::Busy;break;
-   case ExportPhase::Selecting:page_=UsbPage::Files;if(phase!=previous)selected_=0;break;case ExportPhase::Running:page_=UsbPage::Progress;break;case ExportPhase::Complete:page_=UsbPage::Complete;break;case ExportPhase::Failed:page_=UsbPage::Error;break;}
+   switch(phase){case ExportPhase::Idle:page_=UsbPage::Menu;selected_=0;break;case ExportPhase::Preparing:case ExportPhase::Publishing:page_=UsbPage::Busy;break;
+   case ExportPhase::Selecting:page_=UsbPage::Files;if(phase!=previous)selected_=0;break;case ExportPhase::Running:page_=UsbPage::Progress;break;case ExportPhase::Complete:page_=UsbPage::Menu;selected_=0;break;case ExportPhase::Failed:page_=UsbPage::Error;break;}
   }
   if(page_==UsbPage::Files && !next.browse().loading && selected_>=next.browse().count)selected_=next.browse().count?next.browse().count-1:0;
  }
@@ -30,16 +30,15 @@ public:
   return row;
  }
  void key(UiKey k){if(k==UiKey::Back)k=UiKey::Escape;if(!accepting())return;
-  if(dialog_.active()){const auto v=dialog_.keyPressed(k);if(v!=DialogInput::Ignored)changed();if(v==DialogInput::Accepted)emit(UsbActionKind::Exit);return;}
+  if(dialog_.active()){const auto kind=dialog_.kind();const auto v=dialog_.keyPressed(k);if(v!=DialogInput::Ignored)changed();if(v==DialogInput::Accepted)emit(kind==DialogKind::DisconnectUsbForExport?UsbActionKind::Begin:UsbActionKind::Exit);return;}
   const auto& view=data_.browse();
-  if(page_==UsbPage::Menu){if(k==UiKey::Up){selected_=0;changed();}else if(k==UiKey::Down){selected_=1;changed();}else if(k==UiKey::Escape||(k==UiKey::Enter&&selected_)){dialog_.open(DialogKind::ExitUsbMode);changed();}else if(k==UiKey::Enter&&data_.storage.usb.ready)emit(UsbActionKind::Begin);}
-  else if(page_==UsbPage::WaitEject){if(k==UiKey::Escape||k==UiKey::Enter)emit(UsbActionKind::Publish);}
+  if(page_==UsbPage::Menu){if(k==UiKey::Up){selected_=0;changed();}else if(k==UiKey::Down){selected_=1;changed();}else if(k==UiKey::Escape||(k==UiKey::Enter&&selected_)){dialog_.open(DialogKind::ExitUsbMode);changed();}else if(k==UiKey::Enter&&data_.storage.usb.ready){if(data_.storage.usb.connected&&!data_.storage.usb.ejected){dialog_.open(DialogKind::DisconnectUsbForExport);changed();}else emit(UsbActionKind::Begin);}}
   else if(page_==UsbPage::Files){if(k==UiKey::Escape){emit(UsbActionKind::Publish);return;}if(view.loading)return;
    if(k==UiKey::Up){if(selected_){--selected_;changed();}else if(view.has_newer)emitList(LogListDirection::Newer);}
    else if(k==UiKey::Down){if(selected_+1<view.count){++selected_;changed();}else if(view.has_older)emitList(LogListDirection::Older);}
    else if(k==UiKey::Enter && selected_<view.count && view.error==LogReadError::None){file_=selected_;selected_=0;page_=UsbPage::Format;changed();}
   }else if(page_==UsbPage::Format){if(k==UiKey::Escape){page_=UsbPage::Files;selected_=file_;changed();}else if(k==UiKey::Up&&selected_){--selected_;changed();}else if(k==UiKey::Down&&selected_<2){++selected_;changed();}else if(k==UiKey::Enter){emit(UsbActionKind::Start);action_.index=file_;action_.format=static_cast<ExportFormat>(selected_);}}
-  else if(page_==UsbPage::Complete||page_==UsbPage::Error){if(k==UiKey::Enter||k==UiKey::Escape)emit(UsbActionKind::Publish);}
+  else if(page_==UsbPage::Error){if(k==UiKey::Enter||k==UiKey::Escape)emit(UsbActionKind::Publish);}
  }
 private:
  void emit(UsbActionKind k){return_page_=page_;beginAction();action_.kind=k;if(k!=UsbActionKind::List)page_=UsbPage::Busy;}

@@ -9,10 +9,10 @@ from PIL import Image, ImageDraw, ImageFont
 from ui_preview_support import ROOT, M5GFX, ADAPTER, reference_frame
 
 OUTPUT = ROOT / 'doc/dev/画面・操作/usb-storage/export-proposal'
-SCENES = ('connected', 'disconnected', 'eject', 'files', 'format', 'progress', 'complete-connected', 'complete')
-LABELS = ('1  PC CONNECTED', '2  NO PC CONNECTION', '3  SAFE REMOVAL / CONNECTED ONLY',
+SCENES = ('connected', 'disconnected', 'confirm-disconnect', 'files', 'format', 'progress', 'complete-connected', 'complete')
+LABELS = ('1  PC CONNECTED', '2  NO PC CONNECTION', '3  USB DISCONNECT CONFIRM',
           '4  SELECT LOG', '5  SELECT FORMAT', '6  EXPORTING',
-          '7  COMPLETE / PC CONNECTED', '8  COMPLETE / NO PC CONNECTION')
+          '7  RETURNED MENU / PC CONNECTED', '8  RETURNED MENU / NO PC CONNECTION')
 
 SCENE = r'''
 #include <cstdio>
@@ -36,7 +36,6 @@ int main(int argc,char** argv) {
     if(!std::strcmp(mode,"ejected"))data.storage.usb.ejected=true;
     UsbUiModel ui;ui.update(data,0);
     auto& job=data.storage.export_job;
-    if(!std::strcmp(mode,"eject"))job.phase=ExportPhase::WaitEject;
     if(!std::strcmp(mode,"files")||!std::strcmp(mode,"format")||!std::strcmp(mode,"long-format")||!std::strcmp(mode,"empty")||!std::strcmp(mode,"loading")) {
         job.phase=ExportPhase::Selecting;data.storage.usb.local=true;
         if(!std::strcmp(mode,"empty"))data.storage.files.count=0;
@@ -54,6 +53,11 @@ int main(int argc,char** argv) {
     if(!std::strcmp(mode,"error")) {job.phase=ExportPhase::Failed;job.error=ExportError::Corrupt;job.failed_record=12;}
     if(!std::strcmp(mode,"publish-error")) {job.phase=ExportPhase::Failed;job.output_created=true;job.error=ExportError::Publish;}
     ui.update(data,0);
+    if(!std::strcmp(mode,"confirm-disconnect"))ui.key(UiKey::Enter);
+    if(!std::strcmp(mode,"exit")||!std::strcmp(mode,"exit-selected")) {
+        ui.key(UiKey::Escape);
+        if(!std::strcmp(mode,"exit-selected"))ui.key(UiKey::Right);
+    }
     if(!std::strcmp(mode,"format")||!std::strcmp(mode,"long-format"))ui.key(UiKey::Enter);
     renderer.draw(ui);
     for(int y=0;y<135;++y)for(int x=236;x<240;++x)
@@ -115,7 +119,16 @@ def main():
                 image.save(OUTPUT/f'{stem}.png')
                 image.resize((960,540),Image.Resampling.NEAREST).save(OUTPUT/f'{stem}-preview.png')
                 frames.append(image)
+            assert frames[SCENES.index('connected')].tobytes()==frames[SCENES.index('complete-connected')].tobytes()
+            assert frames[SCENES.index('disconnected')].tobytes()==frames[SCENES.index('complete')].tobytes()
             overview(frames[:len(SCENES)],language)
+            for mode, suffix in (('exit','usb'),('exit-selected','usb-selected')):
+                with Image.open(BytesIO(reference_frame(exe,mode,language))) as source:
+                    image=source.convert('RGB')
+                stem=f'log-browser-{"en-" if language=="en" else ""}{suffix}'
+                target=OUTPUT.parent
+                image.save(target/f'{stem}.png')
+                image.resize((960,540),Image.Resampling.NEAREST).save(target/f'{stem}-preview.png')
             print(f'PASS: {language}, 17 production USB states, native fonts, long names/counts, bounds, 4bpp == 16bpp')
 
 

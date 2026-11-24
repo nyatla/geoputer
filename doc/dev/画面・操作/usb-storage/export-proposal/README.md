@@ -10,9 +10,9 @@ USBモードへ入ると、状態と2項目のメニューを表示する。状�
 
 ## PC公開と端末操作の切替
 
-「ログを書き出す」を選んだとき、PCへSDを公開している場合は中央に取り外し案内を表示する。案内は上下だけの白線、黒地、暗くした背景という既存のウインドウ表現を使う。PCでの安全な取り外しを待ち、その完了を確認できたらUSB公開を停止してログ選択へ進む。待機中のEnter・Esc / Delは取消となり、USBメニューへ戻る。ここでは実行と取消を選ばせる質問を追加せず、待機を取り消す操作だけを置く。
+「ログを書き出す」を選んだとき、PCへSDを公開している場合は中央に「USB接続を中断して／続けますか？」の確認を表示する。背景を暗くし、上下だけの白線と黒地のウインドウに、取消と続行を並べる。初期選択は取消。PCで編集中のファイルを保存してから続行を選ぶと、受信済み書込みを同期してUSB接続を切り、ログ選択へ進む。Esc / Delでは切断せずUSBメニューへ戻る。
 
-未接続・安全な取り外し済みの場合は案内を省略し、USB公開を停止してログ選択へ直接進む。単にアクセスランプが消えている状態は安全な取り外し済みとは扱わない。
+未接続・安全な取り外し済みの場合は確認を省略し、USB公開を停止してログ選択へ直接進む。
 
 ログ選択・変換中はSDを端末が所有する。途中でケーブルが接続されても、PCへSDを公開しない。完了後は端末側のファイルを閉じ、ファイルシステムをアンマウントしてから再公開する。PC未接続ならUSB接続待ちとなる。
 
@@ -20,13 +20,13 @@ USBモードへ入ると、状態と2項目のメニューを表示する。状�
 
 ログ選択には元のファイル名を4件ずつ表示する。上下キーまたは`;` / `.`で選び、Enterで対象を決定すると形式選択へ進む。Esc / DelではSDをPCへ再公開できる状態へ戻してUSBメニューを表示する。USBモードでは記録タスクを起動しないため、この一覧に記録中のログは含めない。
 
-形式選択にはGPX・KML・CSVを並べ、選択対象の元ログ名を表示する。上下で形式を選び、Enterで書き出しを開始する。Esc / Delでログ選択へ戻る。タイトルは以降の処理・完了画面も含めて`EXPORT`とし、GPXへ固定しない。GeoJSONは将来の追加候補であり、初期の一覧には含めない。
+形式選択にはGPX・KML・CSVを並べ、選択対象の元ログ名を表示する。上下で形式を選び、Enterで書き出しを開始する。Esc / Delでログ選択へ戻る。処理画面のタイトルは`EXPORT`とし、GPXへ固定しない。GeoJSONは将来の追加候補であり、初期の一覧には含めない。
 
-書き出し中は対象ファイル名、選択形式、処理済み件数／総件数、進捗率、進捗バーを表示する。変換はStorageが少量ずつ読み進め、UIは進捗通知を表示する。全データをRAMへ展開しない。処理中は別の書き出しとモード終了を受け付けず、完了または失敗の画面へ進む。
+書き出し中は対象ファイル名、選択形式、処理済み件数／総件数、進捗率、進捗バーを表示する。変換はStorageが少量ずつ読み進め、UIは進捗通知を表示する。全データをRAMへ展開しない。処理中は別の書き出しとモード終了を受け付けず、成功時はメニュー、失敗時はエラー画面へ進む。
 
-出力先はSD直下の`/geoputer/export/`、出力名は元ファイル名全体へ形式の拡張子を追加する。画像の例では`/geoputer/export/20261017_093012_0.gps.dat.gpx`となる。元の`.gps.dat`は残す。画像のファイル名と件数は配置確認用の例である。同名出力は上書きせずエラーとし、破損レコードや不完全な末尾を検出した場合も変換を中断する。元のバイナリログは変更しない。長い出力名は8×8の複数行表示で確認できるようにし、追加した拡張子を切り捨てない。
+出力先はSD直下の`/geoputer/export/`、出力名は元ファイル名全体へ形式の拡張子を追加する。画像の例では`/geoputer/export/20261017_093012_0.gps.dat.gpx`となる。元の`.gps.dat`は残す。画像のファイル名と件数は配置確認用の例である。同名出力は上書きせずエラーとし、破損レコードや不完全な末尾を検出した場合も変換を中断する。元のバイナリログは変更しない。
 
-完了画面は出力先と「PCへ公開しました」または「USB接続待ち」を示す。Enter・Esc / DelでUSBメニューへ戻る。失敗時は成功を表示せず、原因を示して再操作できる状態へ戻す。出力後の再公開失敗は「出力済み・公開失敗」と表示し、生成の失敗と区別する。
+成功時は再公開後に通常のUSBメニューへ戻す。完了表示を挟まず、次の書き出しやロガー復帰を直接選べる。失敗時は原因を示して再操作できる状態へ戻す。出力後の再公開失敗は「出力済み・公開失敗」と表示し、生成の失敗と区別する。
 
 ## 画像
 
@@ -38,12 +38,12 @@ USBモードへ入ると、状態と2項目のメニューを表示する。状�
 |---|---|---|
 | PC接続中の入口 | [表示](usb-export-ja-connected-preview.png) | [View](usb-export-en-connected-preview.png) |
 | 未接続の入口 | [表示](usb-export-ja-disconnected-preview.png) | [View](usb-export-en-disconnected-preview.png) |
-| 接続中だけ表示する取り外し待機 | [表示](usb-export-ja-eject-preview.png) | [View](usb-export-en-eject-preview.png) |
+| 接続中だけ表示する一時切断確認 | [表示](usb-export-ja-confirm-disconnect-preview.png) | [View](usb-export-en-confirm-disconnect-preview.png) |
 | ログ選択 | [表示](usb-export-ja-files-preview.png) | [View](usb-export-en-files-preview.png) |
 | 出力形式選択 | [表示](usb-export-ja-format-preview.png) | [View](usb-export-en-format-preview.png) |
 | 書き出し中 | [表示](usb-export-ja-progress-preview.png) | [View](usb-export-en-progress-preview.png) |
-| 完了・PC未接続 | [表示](usb-export-ja-complete-preview.png) | [View](usb-export-en-complete-preview.png) |
-| 完了・PC接続中 | [表示](usb-export-ja-complete-connected-preview.png) | [View](usb-export-en-complete-connected-preview.png) |
+| 書き出し後のメニュー・PC未接続 | [表示](usb-export-ja-complete-preview.png) | [View](usb-export-en-complete-preview.png) |
+| 書き出し後のメニュー・PC接続中 | [表示](usb-export-ja-complete-connected-preview.png) | [View](usb-export-en-complete-connected-preview.png) |
 | 破損レコード | [表示](usb-export-ja-error-preview.png) | [View](usb-export-en-error-preview.png) |
 | 出力済み・再公開失敗 | [表示](usb-export-ja-publish-error-preview.png) | [View](usb-export-en-publish-error-preview.png) |
 | SDなし | [表示](usb-export-ja-no-sd-preview.png) | [View](usb-export-en-no-sd-preview.png) |

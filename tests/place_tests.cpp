@@ -344,4 +344,23 @@ void testPlace() {
     check(!applyDatasetInfo(state,{PlaceState::Ready,1,1500,7}) && !applyDatasetInfo(state,{PlaceState::Ready,1,1500,8}),"late place success cannot undo unselection");
     check(applyDatasetInfo(state,{PlaceState::Ready,1,1500,9}),"explicit selection of a new generation can restore place lookup");
     check(!datasetUnavailable(PlaceState::NoFix) && !datasetUnavailable(PlaceState::NotFound),"NO FIX and zero region do not reject the dataset");
+    UiData outside{};
+    PlaceResult no_region{};no_region.request=request;no_region.state=PlaceState::NotFound;
+    completePlacePresentation(outside,no_region);
+    check(outside.place_state==PlaceState::NotFound && !hasPlace(outside),"code zero has a completed no-region display");
+    auto next_cell=request;next_cell.fix.longitude+=0.001;
+    beginPlacePresentation(outside,next_cell);
+    check(outside.place_state==PlaceState::NotFound && !hasPlace(outside) &&
+          outside.place_fix.longitude==request.fix.longitude,
+          "another code-zero lookup keeps NO REGION and its fix visible instead of flashing SEARCHING");
+    no_region.request=next_cell;
+    completePlacePresentation(outside,no_region);
+    check(outside.place_state==PlaceState::NotFound && outside.place_fix.longitude==next_cell.fix.longitude,
+          "repeated code zero remains stable and updates its fix on completion");
+    beginPlacePresentation(outside,request);
+    result.request=request;result.state=PlaceState::Ready;
+    std::strcpy(result.lines[0],"東京都");
+    completePlacePresentation(outside,result);
+    check(outside.place_state==PlaceState::Ready && !std::strcmp(outside.place[0],"東京都"),
+          "a valid region replaces the retained no-region display on completion");
 }

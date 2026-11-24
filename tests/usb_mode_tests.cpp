@@ -118,20 +118,24 @@ void exportUi() {
     check(exit.action().kind==UsbActionKind::Exit,
           "exit can be requested without an OS eject notification");
     ui.key(UiKey::Enter);
+    check(ui.confirming() && ui.dialog().kind()==DialogKind::DisconnectUsbForExport &&
+          !ui.dialog().selected() && ui.action().kind==UsbActionKind::None,
+          "connected export asks before disconnecting and defaults to Cancel");
+    ui.key(UiKey::Enter);
+    check(!ui.confirming() && ui.action().kind==UsbActionKind::None,
+          "Cancel leaves USB published");
+    ui.key(UiKey::Enter);ui.key(UiKey::Escape);
+    check(!ui.confirming() && ui.action().kind==UsbActionKind::None,
+          "Escape cancels disconnection without starting an export");
+    ui.key(UiKey::Enter);ui.key(UiKey::Right);ui.key(UiKey::Enter);
     check(ui.action().kind==UsbActionKind::Begin,
-          "menu requests asynchronous preparation");
+          "Continue requests asynchronous USB disconnection and preparation");
     auto ack=[&](ExportPhase phase) {
         const auto id=ui.action().id;data.storage.export_job.phase=phase;
         ui.update(data,id,ActionResult::Applied);
     };
-    ack(ExportPhase::WaitEject);
-    check(ui.usbPage()==UsbPage::WaitEject,"connected export waits for safe removal");
-    ui.key(UiKey::Escape);
-    check(ui.action().kind==UsbActionKind::Publish,"safe-removal wait can be cancelled");
-    ack(ExportPhase::Idle);data.storage.usb.connected=false;
-    ui.update(data,0,ActionResult::None);
-    ui.key(UiKey::Enter);ack(ExportPhase::Preparing);
-    check(ui.usbPage()==UsbPage::Busy,"disconnected entry skips safe-removal prompt");
+    ack(ExportPhase::Preparing);
+    check(ui.usbPage()==UsbPage::Busy,"confirmed export enters preparation immediately");
     data.storage.usb.local=true;data.storage.files.revision=7;data.storage.files.count=4;data.storage.files.has_older=true;
     for(unsigned n=0;n<4;++n)std::strcpy(data.storage.files.names[n],"20261017_093012_0.gps.dat");
     ack(ExportPhase::Selecting);
@@ -145,13 +149,20 @@ void exportUi() {
     check(ui.usbPage()==UsbPage::Progress && ui.action().kind==UsbActionKind::None,"conversion blocks premature publish and exit");
     data.storage.usb.local=false;ack(ExportPhase::Complete);
     data.storage.usb.connected=true;ui.update(data,0,ActionResult::None);
-    check(ui.usbPage()==UsbPage::Complete,"reconnection updates completion without reopening a job");
-    ui.key(UiKey::Enter);ack(ExportPhase::Publishing);ack(ExportPhase::Idle);
-    check(ui.usbPage()==UsbPage::Menu,"completed export returns to USB menu");
+    check(ui.usbPage()==UsbPage::Menu && data.storage.export_job.phase==ExportPhase::Complete,
+          "successful export returns to USB menu while retaining its result");
+    ui.key(UiKey::Enter);
+    check(ui.confirming() && ui.dialog().kind()==DialogKind::DisconnectUsbForExport,
+          "another export can start directly from the success menu");
     data.storage.usb.ejected=true;ui.update(data,0,ActionResult::None);
-    check(!usbHostNeedsEject(data.storage.usb),"safe removal permits local ownership even if cable remains attached");
-    ui.key(UiKey::Escape);ui.key(UiKey::Right);ui.key(UiKey::Enter);
-    check(ui.action().kind==UsbActionKind::Exit,"safely ejected exit reaches flag-save request");
+    UsbUiModel completed;completed.update(data,0);
+    completed.key(UiKey::Escape);completed.key(UiKey::Right);completed.key(UiKey::Enter);
+    check(completed.action().kind==UsbActionKind::Exit,
+          "logger return remains available from the success menu");
+    UsbUiData disconnected{};disconnected.storage.usb.ready=true;
+    UsbUiModel direct;direct.update(disconnected,0);direct.key(UiKey::Enter);
+    check(!direct.confirming() && direct.action().kind==UsbActionKind::Begin,
+          "disconnected export starts without the disconnection confirmation");
 }
 void blocks() {
     std::array<uint8_t,1536> disk{}, expected{}; uint8_t scratch[512]; unsigned reads=0,writes=0;

@@ -100,6 +100,7 @@ private:
     void datasetChanged();
     void updateDialogState();
     bool canDeleteLog() const;
+    bool canExportLog() const;
     unsigned selectionCount() const;
     uint32_t licenseTarget(UiKey key) const;
     void acknowledge(uint32_t action_id, ActionResult result);

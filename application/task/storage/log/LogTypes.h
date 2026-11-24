@@ -3,6 +3,7 @@
 #include "../../gps/GpsTypes.h"
 
 namespace geoputer {
+inline constexpr unsigned LogNameBytes=48;
 enum class RecordingState : uint8_t { Stopped, Starting, Recording, Paused };
 enum class LogError : uint8_t { None, Busy, Invalid, BufferFull, Io, SessionExists, Capacity };
 struct LogSnapshot {

@@ -9,7 +9,7 @@ class StorageIndexLease {
 public:
     StorageIndexLease(StorageMapMemory& memory,StorageScreenResources& screens)
         :memory_(memory),screens_(screens) {
-        if(memory.indexing() || screens.work.mapBusy() || screens.work.files().inUse())return;
+        if(!memory.available() || screens.work.mapBusy() || screens.work.files().inUse())return;
         if(auto* logs=screens.work.activeLogs();logs && !logs->done())return;
         assert(screens.live_map.pixels==memory.image().data() && screens.log_map.pixels==memory.image().data());
         screens.live_map.unbind();screens.log_map.unbind();

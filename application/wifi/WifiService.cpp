@@ -2,7 +2,7 @@
 #include "WifiService.h"
 #include "WifiWeb.h"
 #include "WifiCredentials.h"
-#include "WifiPortal.h"
+#include "WifiHost.h"
 #include "../BootMode.h"
 #include "../BuildInfo.h"
 #include "../utils/Console.h"
@@ -47,7 +47,7 @@ bool WifiService::begin(uint8_t drive,bool mounted,StorageObserver* observer,Cha
     server_.collectHeaders(fields,sizeof(fields)/sizeof(*fields));
     server_.addHandler(new Handler(*this)); // One library-owned route, allocated once at mode startup.
     server_.begin();started_=true;
-    dns_.setTTL(60);view_.portal=dns_.start(53,"*",WiFi.softAPIP());phase(WifiPhase::Ready,true);
+    phase(WifiPhase::Ready,true);
     Console.printf("[WIFI] AP ready ssid=%s url=%s SD=%u heap=%u\n",view_.ssid,view_.url,mounted_,ESP.getFreeHeap());
     return true;
 }
@@ -78,8 +78,6 @@ void WifiService::step() {
             std::strcpy(upload_error_,"Cannot save restart/password settings");
             phase(WifiPhase::Failed,true);return;
         }
-        if(view_.portal)dns_.stop();
-        view_.portal=false;
         if(started_)server_.stop();
         WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);started_=false;
         view_.restart_ready=true;phase(WifiPhase::Stopping,true);return;
@@ -87,7 +85,6 @@ void WifiService::step() {
     if(!started_)return;
     const auto clients=WiFi.softAPgetStationNum();
     if(view_.clients!=clients){view_.clients=clients;phase(view_.phase,true);}
-    if(view_.portal)dns_.processNextRequest();
     server_.handleClient();
 }
 void WifiService::headers() {
@@ -218,15 +215,48 @@ void WifiService::text() {
     }
     files_.close();phase(WifiPhase::Ready,true);
 }
+void WifiService::download() {
+    const auto session=server_.arg("session");
+    if(session.length()!=32 || session!=csrf_){response(403,"Unauthorized request");return;}
+    const auto arg=server_.arg("path");
+    if(arg.length()!=std::strlen(arg.c_str()) || !wifi::validPath({arg.c_str(),arg.length()},false)){
+        response(400,"Invalid file path");return;
+    }
+    SdAccessScope activity(observer_);phase(WifiPhase::Reading);
+    if(!files_.openRead(arg.c_str())){response(404,files_.error());phase(WifiPhase::Ready);return;}
+    const char* name=std::strrchr(arg.c_str(),'/');name=name?name+1:arg.c_str();
+    bool ascii_name=true;
+    for(const auto* p=reinterpret_cast<const unsigned char*>(name);*p;++p) {
+        const unsigned char c=*p;
+        if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'))ascii_name=false;
+    }
+    char disposition[1152];
+    size_t used=std::snprintf(disposition,sizeof(disposition),"attachment; filename=\"%s\"; filename*=UTF-8''",ascii_name?name:"download");
+    constexpr char hex[]="0123456789ABCDEF";
+    for(const auto* p=reinterpret_cast<const unsigned char*>(name);*p && used+3<sizeof(disposition);++p) {
+        const unsigned char c=*p;
+        if((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.')disposition[used++]=c;
+        else {disposition[used++]='%';disposition[used++]=hex[c>>4];disposition[used++]=hex[c&15];}
+    }
+    disposition[used]=0;
+    view_.total=files_.size();view_.transferred=0;phase(WifiPhase::Reading,true);
+    headers();server_.sendHeader("Content-Disposition",disposition);
+    server_.setContentLength(files_.size());server_.send(200,"application/octet-stream","");
+    while(server_.client().connected()) {
+        unsigned n=0;
+        if(!files_.read(files_.buffer(),config::WifiTransferBytes,n) || !n)break;
+        server_.sendContent(reinterpret_cast<const char*>(files_.buffer()),n);
+        view_.transferred+=n;phase(WifiPhase::Reading);
+    }
+    files_.close();phase(WifiPhase::Ready,true);
+}
 void WifiService::handle() {
     const auto uri=server_.uri();const auto method=server_.method();
     if(method==HTTP_GET) {
         const auto host=server_.hostHeader(),ip=WiFi.softAPIP().toString();
-        if(!wifi::canonicalHost({host.c_str(),host.length()},{ip.c_str(),ip.length()}) || wifi::captiveProbe({uri.c_str(),uri.length()})) {
-            headers();server_.sendHeader("Location",String(view_.url)+"connect");
-            server_.send(302,"text/plain","Open Geoputer connection guide");return;
+        if(!wifi::canonicalHost({host.c_str(),host.length()},{ip.c_str(),ip.length()})) {
+            response(404,"Unknown host");return;
         }
-        if(uri=="/connect"){headers();server_.send_P(200,"text/html; charset=utf-8",wifi::PortalPage);return;}
     }
     if(method==HTTP_GET && uri=="/"){headers();server_.send_P(200,"text/html; charset=utf-8",wifi::WebPage);return;}
     if(method==HTTP_GET && uri=="/api/status"){status();return;}
@@ -249,6 +279,7 @@ void WifiService::handle() {
         headers();server_.send(200,"application/json",result==FR_OK?(info.fattrib&AM_DIR?"{\"exists\":true,\"directory\":true}":"{\"exists\":true,\"directory\":false}"):"{\"exists\":false}");return;
     }
     if(method==HTTP_GET && uri=="/api/text"){text();return;}
+    if(method==HTTP_GET && uri=="/api/download"){download();return;}
     if(method==HTTP_POST && (uri=="/api/mkdir" || uri=="/api/delete")) {
         if(!path(path_) || server_.clientContentLength()>0){response(400,"Invalid request");return;}
         SdAccessScope activity(observer_);phase(uri=="/api/delete"?WifiPhase::Removing:WifiPhase::Saving);

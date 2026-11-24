@@ -7,11 +7,12 @@
 #include "StorageActivity.h"
 #include "log/LogTypes.h"
 #include "log/LogReadTypes.h"
+#include "export/ExportTypes.h"
 #include "dataset/DatasetTypes.h"
 
 namespace geoputer {
 
-enum class StorageReadKind : uint8_t { None, Settings, Place, Dataset, Log, LogBrowse, DatasetBrowser };
+enum class StorageReadKind : uint8_t { None, Settings, Place, Dataset, Log, LogBrowse, DatasetBrowser, Export };
 
 struct StorageSnapshot {
     uint32_t revision;
@@ -62,7 +63,7 @@ struct StorageCompletion {
     uint32_t operation_id;
     StorageSnapshot snapshot;
     StorageReadKind read_kind;
-    union { PlaceCompletion place; LogReadReply logs; DatasetCompletion dataset; };
+    union { PlaceCompletion place; LogReadReply logs; DatasetCompletion dataset; ExportSnapshot export_job; };
 };
 
 

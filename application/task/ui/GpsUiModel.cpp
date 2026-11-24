@@ -135,15 +135,18 @@ UiKeyGuide GpsUiModel::keyGuide() const {
         !(isLogBrowser(screen_) && data_.browse().deleting);
 
     guide.root=!data_.boot.maintenance && isScreenRoot(screen_,screen_resources_.settings.page) && !screen_resources_.settings.editing && !screen_resources_.settings.card_info;
-    guide.system=!data_.boot.maintenance;
+    guide.system=!data_.boot.maintenance && screen_!=ScreenId::LogExport;
     const bool dataset_page=screen_==ScreenId::Settings && isDatasetSettingsPage(screen_resources_.settings.page);
     const bool dataset_wait=dataset_page && data_.datasets().applying;
     guide.back=guide.accepting && !dataset_wait &&
         !(screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::DatasetIndex && data_.storage.busy);
+    if(screen_==ScreenId::LogExport && data_.browse().export_job.phase==ExportPhase::Running)guide.back=false;
     auto list=[&](unsigned count) {
         guide.vertical=true;guide.up=selection_>0;guide.down=selection_+1u<count;
     };
-    if (screen_==ScreenId::Logs) {
+    if (screen_==ScreenId::LogExport) {
+        if(data_.browse().export_job.phase==ExportPhase::Selecting)list(3);
+    } else if (screen_==ScreenId::Logs) {
         const auto& view=data_.browse();
         guide.vertical=true;guide.up=!view.loading && (selection_>0 || view.has_newer);
         guide.down=!view.loading && (selection_+1u<view.count || view.has_older);
@@ -236,6 +239,9 @@ void GpsUiModel::appendEnterShortcut(UiShortcutGuide& row,bool accepting) const 
     else if(screen_==ScreenId::Boot) {
         if(data_.boot.maintenance || !data_.boot.complete)return;
     } else if(screen_==ScreenId::Logs) enabled=!data_.browse().loading;
+    else if(screen_==ScreenId::LogExport) {
+        if(data_.browse().export_job.phase!=ExportPhase::Selecting)return;
+    }
     else if(screen_==ScreenId::LogProperties) {
         const auto& view=data_.browse();
         enabled=!view.loading && view.error==LogReadError::None && view.summary.records;
@@ -312,7 +318,9 @@ UiShortcutGuide GpsUiModel::shortcutGuide() const {
         }
     } else if(screen_==ScreenId::LogStatistics) {
         row.key(UiKey::Recalculate,active && !view.loading);
-    } else if(screen_==ScreenId::Logs)row.key(UiKey::DeleteLog,guide.remove);
+    } else if(screen_==ScreenId::Logs) {
+        row.key(UiKey::DeleteLog,guide.remove);row.key(UiKey::ExportLog,active && canExportLog());
+    } else if(screen_==ScreenId::LogProperties)row.key(UiKey::ExportLog,active && canExportLog());
     else if(screen_==ScreenId::Map) {row.key(UiKey::ZoomIn,guide.zoom_in);row.key(UiKey::ZoomOut,guide.zoom_out);}
     if(guide.horizontal) {row.key(UiKey::Left,guide.left);row.key(UiKey::Right,guide.right);}
     if(guide.vertical) {row.key(UiKey::Up,guide.up);row.key(UiKey::Down,guide.down);}
@@ -324,6 +332,7 @@ void GpsUiModel::keyPressed(UiKey key, uint32_t now_ms) {
     // Physical Del remains Back/Cancel, but cannot select maintenance.
     const bool maintenance_key = key == UiKey::Escape;
     if (key == UiKey::Back) key = UiKey::Escape;
+    if(screen_==ScreenId::LogExport && data_.browse().export_job.phase==ExportPhase::Running)return;
     if (generation_ == 0) {
         if (maintenance_key) early_maintenance_key_ = true;
         return;
@@ -364,8 +373,8 @@ void GpsUiModel::keyPressed(UiKey key, uint32_t now_ms) {
 
     if (isLogBrowser(screen_) && data_.browse().deleting) return;
     if (!data_.boot.maintenance) {
-        if (key == UiKey::ScreenOff) { action(ActionKind::Sleep); return; }
-        if (key == UiKey::GpsControl) {
+        if (key == UiKey::ScreenOff && screen_!=ScreenId::LogExport) { action(ActionKind::Sleep); return; }
+        if (key == UiKey::GpsControl && screen_!=ScreenId::LogExport) {
             if(viewingLogPoint(screen_) && data_.browse().playing) {
                 data_.editBrowse().playing=false;browseAction(BrowseAction::PausePlayback);
             }
@@ -415,7 +424,7 @@ void GpsUiModel::keyPressed(UiKey key, uint32_t now_ms) {
 
 void GpsUiModel::acceptDialog(DialogKind kind) {
     switch (kind) {
-    case DialogKind::RegenerateWifi: case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: break;
+    case DialogKind::RegenerateWifi: case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::DisconnectUsbForExport: break;
         case DialogKind::RestartLogger:
             action(ActionKind::RestartLogger); action_.confirmed = true; break;
         case DialogKind::DeleteLog:
@@ -480,7 +489,8 @@ void GpsUiModel::tick(uint32_t now_ms) {
     if (sdAccessLit() != was_lit) redraw_ = true;
     // Keep a requested scan visible; the inactivity interval starts at completion.
     // Explicit S still enters Background through the normal key handler.
-    if(screen_==ScreenId::LogStatistics && data_.browse().loading) {last_input_ms_=now_ms;return;}
+    if((screen_==ScreenId::LogStatistics && data_.browse().loading) ||
+       (screen_==ScreenId::LogExport && data_.browse().export_job.phase==ExportPhase::Running)) {last_input_ms_=now_ms;return;}
     if (screen_ == ScreenId::Boot || switchingMode(data_) || data_.datasets().applying || (screen_==ScreenId::Logs && data_.browse().deleting)) return;
     if (data_.message[0] && now_ms - data_.message_at_ms >= 3000u) {
         data_.message[0] = '\0';

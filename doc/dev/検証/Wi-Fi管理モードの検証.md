@@ -59,3 +59,11 @@ Wi-Fi用の固定作業がGPS一式の予約内に収まることと、無線ラ
 最終ビルドにコンパイルエラー・警告はない。ビルド成果物は `.pio/build/cardputer-adv/firmware.bin`。
 
 ファームウェアSHA-256：`c7b4622fa25ee95957dac446f9e648928227280e30a30138bcea1ec5b9756360`。
+
+## 2026-11-23：通常ブラウザーでの保存確認
+
+iPhoneのキャプティブWi-Fi画面では、GPX・KML・CSV・PNGを開くと内容表示になり、共有ボタンがなく保存できなかった。一方、同じ端末をGeoputerのWi-Fiへ接続したままSafariで `http://192.168.4.1/` を開くと保存できた。このため、キャプティブポータル用のDNSとHTTPリダイレクトを廃止した。接続用QRからWi-Fiへ接続すると、既存の画面遷移で管理画面URL用QRへ自動で切り替わる。
+
+更新版は `tests/run_wifi_setup.py`、`tests/run_wifi.py`、`tests/run_panel_apps.py`、`tests/wifi_browser_tests.cjs` に合格した。PlatformIOの `cardputer-adv` ビルドは固定RAM 282,196 B、Flash 1,859,237 Bで成功した。`firmware.bin` のSHA-256は `09f408c8e075e2a603dc3ba5f3ce49322c7cd6989251e549e1510dd087ae8e63`。Cardputer ADV（MAC `70:af:09:df:46:d0`）へ書き込み、フラッシュ内容のハッシュ照合に成功した。
+
+ユーザーのiPhone実機確認で、接続用QRから接続後に本体がWEB QRへ切り替わり、Safariでファイルを保存できた。

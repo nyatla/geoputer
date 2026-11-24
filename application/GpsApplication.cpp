@@ -136,6 +136,19 @@ bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult
 
 void GpsApplication::handleNotification(const AppNotification& event) {
 
+    if(event.source==TaskId::Storage && event.kind==MessageKind::LogExportProgress) {
+        if(screen_==ScreenId::LogExport && data_.hasBrowse()) {
+            auto& view=data_.editBrowse();
+            const auto& update=event.payload.export_job;
+            if(view.export_job.phase==ExportPhase::Running &&
+               std::strcmp(view.export_job.name,update.name)==0 &&
+               view.export_job.format==update.format && update.processed>=view.export_job.processed) {
+                view.export_job=update;++view.revision;++data_.revision;ui_data_dirty_=true;
+            }
+        }
+        return;
+    }
+
     if(event.source==TaskId::Storage && event.kind==MessageKind::LogStatisticsProgress) {
         const auto& progress=event.payload.log_progress;
         if(screen_==ScreenId::LogStatistics && data_.hasBrowse() && progress.token==browse_waiting_ && progress.screen_generation==generation_ && !browse_cancel_) {
@@ -159,9 +172,19 @@ void GpsApplication::handleNotification(const AppNotification& event) {
         if (changed) { ++data_.revision; ui_data_dirty_ = true; }
         return;
     }
-    if (event.source == TaskId::Storage && (event.kind == MessageKind::SettingsWritten || event.kind == MessageKind::ReadCompleted || event.kind == MessageKind::ReadFailed || event.kind == MessageKind::StorageOperationCompleted || event.kind == MessageKind::StorageError || event.kind == MessageKind::LogWritten)) {
+    if (event.source == TaskId::Storage && (event.kind == MessageKind::SettingsWritten || event.kind == MessageKind::ReadCompleted || event.kind == MessageKind::ReadFailed || event.kind == MessageKind::StorageOperationCompleted || event.kind == MessageKind::StorageError || event.kind == MessageKind::LogWritten || event.kind==MessageKind::LogExportCompleted)) {
         const auto& completed = event.payload.storage_completion;
         applyStorage(completed.snapshot);
+
+        if(completed.read_kind==StorageReadKind::Export) {
+            if(screen_==ScreenId::LogExport && data_.hasBrowse()) {
+                auto& view=data_.editBrowse();
+                if(std::strcmp(view.export_job.name,completed.export_job.name)==0) {
+                    view.export_job=completed.export_job;++view.revision;++data_.revision;ui_data_dirty_=true;
+                }
+            }
+            return;
+        }
 
         if (completed.read_kind == StorageReadKind::DatasetBrowser) { completeDataset(completed.dataset); return; }
         if(completed.read_kind==StorageReadKind::LogBrowse) { completeBrowser(completed.logs); return; }
@@ -404,6 +427,8 @@ void GpsApplication::readUiContent() {
                         (rootScreenTransition(screen_, content.page, action.target) && !data_.browse().deleting) ||
                         (screen_==ScreenId::LogProperties && action.target==ScreenId::Logs) ||
                         (screen_==ScreenId::LogPoint && action.target==ScreenId::LogProperties) ||
+                        (screen_==ScreenId::LogExport && data_.browse().export_job.phase!=ExportPhase::Running &&
+                         action.target==(data_.browse().export_from_properties?ScreenId::LogProperties:ScreenId::Logs)) ||
                         (screen_==ScreenId::LogStatistics && action.target==(data_.browse().statistics_from_point?ScreenId::LogPoint:ScreenId::LogProperties)));
     if (valid && action.action_id != last_processed_action_) {
         if (!setScreen(action.target, action.action_id, ActionResult::Applied)) ui_changed_ = true;

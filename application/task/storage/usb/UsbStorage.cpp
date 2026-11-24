@@ -39,7 +39,10 @@ bool UsbStorage::takeLocal() {
     if(!mutex_)return false;
     xSemaphoreTake(mutex_,portMAX_DELAY);
     if(mounted_) {xSemaphoreGive(mutex_);return true;}
-    if(!ready_ || stopping_ || usbHostNeedsEject(snapshot())) {xSemaphoreGive(mutex_);return false;}
+    if(!ready_ || stopping_) {xSemaphoreGive(mutex_);return false;}
+    // The confirmed export owns the card after all in-flight MSC callbacks.
+    // Sync device-side writes before making the medium unavailable to the PC.
+    if(disk_ioctl(drive_,CTRL_SYNC,nullptr)!=RES_OK){error_=true;xSemaphoreGive(mutex_);return false;}
     local_=true;msc_->mediaPresent(false);
     xSemaphoreGive(mutex_);
     tud_disconnect();

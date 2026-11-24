@@ -4,6 +4,7 @@
 #include "../../task/storage/StorageActivity.h"
 #include "../../task/storage/usb/UsbStorageTypes.h"
 #include "../../task/storage/export/ExportTypes.h"
+#include "../../task/storage/log/LogReadTypes.h"
 #include "../common/PanelChannels.h"
 namespace geoputer {
 struct UsbFiles {char names[LogListRows][LogNameBytes]{};uint32_t revision=0;uint8_t count=0,selected=0;bool loading=false,has_older=false,has_newer=false;LogReadError error=LogReadError::None;};

@@ -21,7 +21,10 @@ void command(UsbStorageTask& task,UsbActionKind op) {
     check(accepted,"USB export command accepted");
 }
 void select(UsbStorageTask& task) {
-    command(task,UsbActionKind::Begin);task.stepExport();
+    command(task,UsbActionKind::Begin);
+    check(task.state_.export_job.phase==ExportPhase::Preparing,
+          "confirmed connected export starts preparation without an eject wait");
+    task.stepExport();
     check(task.state_.export_job.phase==ExportPhase::Selecting && (!std::get_if<UsbExportWork>(&task.work_) || !task.converting().exporter),"selection does not allocate a converter");
 }
 }
@@ -42,7 +45,7 @@ namespace geoputer {
 // Hardware setup is outside this focused state-machine test.
 void UsbStorageTask::initializeStorage(){}
 bool UsbStorage::exitToLogger(){return false;}
-UsbStorageView UsbStorage::snapshot() const {UsbStorageView view{};view.ready=true;view.local=local_;return view;}
+UsbStorageView UsbStorage::snapshot() const {UsbStorageView view{};view.ready=true;view.connected=!local_;view.local=local_;return view;}
 bool UsbStorage::takeLocal() {local_=true;return true;}
 bool UsbStorage::publish() {
     check(current && !std::get_if<UsbExportWork>(&current->work_),"converter is released before USB publication");
@@ -77,6 +80,11 @@ int main() {
     check((!std::get_if<UsbExportWork>(&task.work_) || !task.converting().exporter) && task.state_.export_job.phase==ExportPhase::Complete && task.state_.export_job.output_created &&
           task.state_.export_job.processed==1 && publications==2,"conversion result survives converter destruction and USB republication");
     check(std::filesystem::exists(root/"export/lifecycle.gps.dat.gpx"),"completed GPX exists");
+    UsbStorageTask next(notifications,results);next.initialized_=true;
+    next.state_.export_job.phase=ExportPhase::Complete;
+    command(next,UsbActionKind::Begin);
+    check(next.state_.export_job.phase==ExportPhase::Preparing,
+          "next export starts from the retained completion state without a cleanup action");
     command(task,UsbActionKind::Publish);task.stepExport();
     select(task);command(task,UsbActionKind::Start);task.stepExport();
     // Model the pending handles of a failed conversion. Host fclose reports an

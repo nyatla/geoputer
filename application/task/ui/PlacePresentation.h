@@ -69,9 +69,10 @@ inline bool hasPlace(const UiData& data) {
 }
 
 inline void beginPlacePresentation(UiData& data, const PlaceRequest& request) {
-    // Keep the displayed name and its own coordinates together until completion.
-    if (!hasPlace(data)) data.place_fix = request.fix;
-    data.place_state = PlaceState::Searching;
+    // Keep the last completed display, including a code-zero result, until the
+    // next lookup completes. The in-flight request is tracked by PlaceSearchFlow.
+    if (!hasPlace(data) && data.place_state != PlaceState::NotFound) data.place_fix = request.fix;
+    if (data.place_state != PlaceState::NotFound) data.place_state = PlaceState::Searching;
 }
 
 inline void completePlacePresentation(UiData& data, const PlaceResult& result) {

@@ -20,7 +20,7 @@ struct WifiView {
     uint32_t transferred=0,total=0;
     WifiPhase phase=WifiPhase::Starting;
     uint8_t clients=0;
-    bool restart_ready=false,portal=false;
+    bool restart_ready=false;
     WifiError error=WifiError::None;
 };
 inline const char* wifiPhaseName(WifiPhase phase) {

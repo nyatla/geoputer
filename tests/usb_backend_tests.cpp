@@ -33,10 +33,13 @@ int main() {
               !std::memcmp(usb_test::disk.data(),bulk,sizeof(bulk)),
               "aligned USB write reaches the SD driver as one multi-sector operation");
         check(msc.read(3,0,sample,0)==0 && !backend.takeActivity().accesses,"empty request never lights the SD icon");
-        check(!backend.takeLocal() && !usb_test::mounts,"mounted PC cannot be bypassed by a local request");
+        usb_test::sync_error=true;
+        check(!backend.takeLocal() && !usb_test::mounts && backend.snapshot().connected && msc.media,
+              "sync failure preserves PC publication before local ownership");
+        usb_test::sync_error=false;
         check(saveBootMode(BootMode::UsbStorage),"persist USB mode before ownership tests");
-        check(msc.start_stop(0,false,true) && backend.snapshot().ejected,"safe removal is acknowledged after SD sync");
-        check(backend.takeLocal() && backend.local() && usb_test::registered && !msc.media,"local mount follows detach");
+        check(backend.takeLocal() && backend.local() && usb_test::registered && !msc.media && !backend.snapshot().connected,
+              "confirmed export disconnects an active PC before mounting locally");
         uint8_t block[512]{};
         const auto reads=usb_test::reads;
         check(msc.read(0,0,block,512)==-1 && usb_test::reads==reads && !backend.snapshot().io_error,
@@ -46,7 +49,7 @@ int main() {
         check(!msc.start_stop(0,true,true) && !msc.media,"reconnect/load cannot expose a locally owned card");
         check(!backend.exitToLogger(),"local ownership cannot reboot before closing its files");
         check(backend.publish() && !backend.local() && !usb_test::registered && msc.media,"publish closes the VFS ownership period");
-        check(msc.start_stop(0,false,true) && backend.takeLocal(),"second export can mount again without stale VFS registration");
+        check(backend.snapshot().connected && backend.takeLocal(),"second export can disconnect and mount again without stale VFS registration");
         usb_test::sync_error=true;
         check(!backend.publish() && backend.local() && !msc.media,"failed sync retains local ownership and blocks raw exposure");
         usb_test::sync_error=false;
@@ -63,7 +66,7 @@ int main() {
         const bool waited=local.wait_for(std::chrono::milliseconds(30))==std::future_status::timeout;
         release.set_value();check(read.get()==512,"in-flight read completes");check(local.get() && waited,"local mount waits for in-flight raw IO");
         usb_test::on_read={};check(backend.publish(),"publish after inflight handoff");
-        check(msc.start_stop(0,false,true) && backend.takeLocal(),"local ownership before raw reinitialization failure");
+        check(backend.takeLocal(),"local ownership before raw reinitialization failure");
         usb_test::init_error=true;
         check(!backend.publish() && !backend.local() && !backend.snapshot().ready && !msc.media && !usb_test::registered,
               "raw init failure after unmount exposes no medium and releases local ownership");

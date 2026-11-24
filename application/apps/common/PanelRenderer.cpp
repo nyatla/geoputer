@@ -15,39 +15,25 @@ void PanelRenderer::drawUsb(const UsbUiModel& model) {
     auto large=[&](int x,int y,const char* value,uint16_t color=TFT_WHITE) {
         font_.draw(frame_,x,y,value,TextRole::Ascii8x16,color);
     };
-    auto centered=[&](int y,const char* value,uint16_t color=TFT_WHITE) {
-        large((240-PixelFont::width(value,TextRole::Ascii8x16))/2,y,value,color);
-    };
     auto shell=[&](const char* title) {
         text(4,8,title);frame_.drawFastHLine(0,22,240,TFT_DARKGREY);
         frame_.drawFastHLine(0,118,240,TFT_DARKGREY);
     };
-    frame_.setDimmed(model.confirming() || page==UsbPage::WaitEject);
+    frame_.setDimmed(model.confirming());
     frame_.fillSprite(TFT_BLACK);
     char line[80];
-    if(page==UsbPage::Menu || page==UsbPage::WaitEject) {
+    if(page==UsbPage::Menu) {
         shell("USB");
         const char* state=!usb.ready?"NO SD":usb.io_error?"SD ERROR":"SD READY";
         text(sd_icon::HeaderRight-8*std::strlen(state),8,state,!usb.ready||usb.io_error?TFT_RED:TFT_GREEN);
         large(12,31,ja?(usb.ejected?"取り外し済み":usb.connected?"接続中":"未接続"):
                        (usb.ejected?"Safely ejected":usb.connected?"PC connected":"Not connected"),
               usb.connected&&!usb.ejected?TFT_GREEN:TFT_YELLOW);
-        std::snprintf(line,sizeof(line),"%.28s",data.message[0]?data.message:"GPX / KML / CSV");
-        text(12,53,line,data.message[0]?TFT_RED:TFT_LIGHTGREY);
+        if(data.message[0]){std::snprintf(line,sizeof(line),"%.28s",data.message);text(12,53,line,TFT_RED);}
+        else text(12,53,"GPX / KML / CSV",TFT_LIGHTGREY);
         text(4,selected?100:76,">",TFT_CYAN);
         large(20,72,ja?"ログを書き出す":"Export logs",!usb.ready?TFT_DARKGREY:!selected?TFT_CYAN:TFT_WHITE);
         large(20,96,ja?"ロガーへ戻る":"Return to logger",selected?TFT_CYAN:TFT_WHITE);
-        frame_.setDimmed(false);
-        if(page==UsbPage::WaitEject) {
-            frame_.fillRect(8,34,224,73,TFT_BLACK);
-            frame_.drawFastHLine(8,34,224,TFT_WHITE);frame_.drawFastHLine(8,106,224,TFT_WHITE);
-            centered(40,ja?"PCで安全に取り外し":"Eject safely on PC",TFT_YELLOW);
-            centered(60,ja?"取り外し後に自動で進む":"Then continue automatically");
-            const char* cancel=ja?"取消":"Cancel";
-            const int x=(240-PixelFont::width(cancel,TextRole::Ascii8x16))/2;
-            text(x-16,88,">",TFT_CYAN);large(x,84,cancel,TFT_CYAN);
-
-        }
         return;
     }
     if(page==UsbPage::Files) {
@@ -86,15 +72,6 @@ void PanelRenderer::drawUsb(const UsbUiModel& model) {
             std::snprintf(line,sizeof(line),"%u%%",percent);large(236-PixelFont::width(line,TextRole::Ascii8x16),74,line,TFT_GREEN);
             frame_.drawRect(12,98,216,8,TFT_DARKGREY);frame_.fillRect(13,99,214*std::min(percent,100u)/100,6,TFT_GREEN);
         }
-    } else if(page==UsbPage::Complete) {
-        shell("EXPORT");text(sd_icon::HeaderRight-24,8,exportFormatName(job.format),TFT_CYAN);
-        large(12,31,ja?"書き出し完了":"Export complete",TFT_GREEN);
-        text(12,55,"/geoputer/export/",TFT_LIGHTGREY);
-        char name[ExportNameBytes];std::snprintf(name,sizeof(name),"%s%s",job.name,exportExtension(job.format));
-        std::snprintf(line,sizeof(line),"%.29s",name);text(4,69,line);
-        if(std::strlen(name)>29)text(4,79,name+29);
-        large(12,96,ja?(usb.connected?"PCへ公開しました":"USB接続待ち"):
-                            (usb.connected?"Available on PC":"Waiting for USB"),usb.connected?TFT_CYAN:TFT_YELLOW);
     } else {
         shell("EXPORT");
         large(12,31,job.output_created?(ja?"出力済み・公開失敗":"Saved; USB unavailable"):
@@ -139,7 +116,7 @@ void PanelRenderer::drawWifi(const WifiUiModel& model) {
     } else {
         text(110,65,"HTTP",TFT_LIGHTGREY);
         const auto* host=std::strstr(wifi.url,"://");font_.draw(frame_,110,77,host?host+3:wifi.url,TextRole::Ascii8x16,TFT_WHITE);
-        text(110,95,wifi.portal?"PORTAL READY":"SCAN TO OPEN",TFT_LIGHTGREY);
+        text(110,95,"SCAN TO OPEN",TFT_LIGHTGREY);
     }
     const auto* state=wifi.phase==WifiPhase::Stopping?"RESTARTING...":wifi.phase==WifiPhase::Failed?"ERROR / TEXT >":wifi.clients?"CONNECTED":"NOT CONNECTED";
     text(110,109,state,wifi.phase==WifiPhase::Failed?TFT_RED:wifi.clients?TFT_GREEN:TFT_LIGHTGREY);
@@ -179,10 +156,22 @@ void PanelRenderer::arrow(int x, int y, UiKey direction, bool enabled) {
 
 void PanelRenderer::dialog(const ChoiceDialog& d,UiLanguage language){
  const bool ja=language==UiLanguage::Japanese;const auto role=ja?TextRole::UiLarge:TextRole::Ascii8x16;
+ if(d.kind()==DialogKind::DisconnectUsbForExport) {
+  constexpr int top=26;frame_.fillRect(8,top,224,88,TFT_BLACK);frame_.drawFastHLine(8,top,224,TFT_WHITE);frame_.drawFastHLine(8,113,224,TFT_WHITE);
+  const char* first=ja?"USB接続を中断して":"Disconnect USB";
+  const char* second=ja?"続けますか？":"and continue?";
+  font_.draw(frame_,(240-PixelFont::width(first,role))/2,38,first,role,TFT_YELLOW);
+  font_.draw(frame_,(240-PixelFont::width(second,role))/2,56,second,role,TFT_WHITE);
+  font_.draw(frame_,d.selected()?128:32,84,">",role,TFT_CYAN);
+  font_.draw(frame_,56,84,ja?"取消":"Cancel",role,d.selected()?TFT_WHITE:TFT_CYAN);
+  font_.draw(frame_,152,84,ja?"続行":"Continue",role,d.selected()?TFT_CYAN:TFT_WHITE);
+  return;
+ }
  const char* title=d.kind()==DialogKind::RegenerateWifi?(ja?"パスワード再生成？":"Renew password?"):d.kind()==DialogKind::ExitWifiMode?(ja?"Wi-Fiを終了？":"Exit Wi-Fi mode?"):(ja?"USBモードを終了？":"Exit USB mode?");
- const char* detail=d.kind()==DialogKind::RegenerateWifi?(ja?"接続を切り再起動します":"Disconnect and restart Wi-Fi"):d.kind()==DialogKind::ExitWifiMode?(ja?"転送を中断して再起動":"Stop transfers and restart"):(ja?"PCの保存完了後に終了":"Finish PC saves first");
+ const char* detail=d.kind()==DialogKind::RegenerateWifi?(ja?"接続を切り再起動します":"Disconnect and restart Wi-Fi"):d.kind()==DialogKind::ExitWifiMode?(ja?"転送を中断して再起動":"Stop transfers and restart"):nullptr;
  const int top=34;frame_.fillRect(8,top,224,73,TFT_BLACK);frame_.drawFastHLine(8,top,224,TFT_WHITE);frame_.drawFastHLine(8,106,224,TFT_WHITE);
- font_.draw(frame_,(240-PixelFont::width(title,role))/2,40,title,role,TFT_YELLOW);font_.draw(frame_,(240-PixelFont::width(detail,role))/2,60,detail,role,TFT_WHITE);
+ font_.draw(frame_,(240-PixelFont::width(title,role))/2,detail?40:50,title,role,TFT_YELLOW);
+ if(detail)font_.draw(frame_,(240-PixelFont::width(detail,role))/2,60,detail,role,TFT_WHITE);
  font_.draw(frame_,(d.selected()?152:56)-(ja?24:16),84,">",role,TFT_CYAN);font_.draw(frame_,56,84,ja?"取消":"Cancel",role,d.selected()?TFT_WHITE:TFT_CYAN);
  font_.draw(frame_,152,84,d.kind()==DialogKind::RegenerateWifi?(ja?"再生成":"Renew"):(ja?"終了":"Exit"),role,d.selected()?TFT_CYAN:TFT_WHITE);
 }

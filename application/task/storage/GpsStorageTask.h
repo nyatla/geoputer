@@ -32,7 +32,7 @@ private:
     void maintainDatasetIndex(DatasetView& view);
     void applyDatasetSelection(DatasetView& view);
 
-    enum class JobKind : uint8_t { None, LoadSettings, SearchPlace, CheckDataset, BrowseDatasets, Operation };
+    enum class JobKind : uint8_t { None, LoadSettings, SearchPlace, CheckDataset, BrowseDatasets, Operation, Export };
     bool hasJob() const { return job_kind_ != JobKind::None; }
     void handle(const StorageRequest& request);
     void sendReturn();
@@ -44,6 +44,7 @@ private:
     void cacheState(RgCacheState state, bool new_dataset = false) override;
     void flushLog(bool force=false);
     void stepLogRead();
+    void stepExport();
     void notify();
     void mountCard();
     void closeCard();

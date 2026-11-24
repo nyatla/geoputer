@@ -3,10 +3,12 @@
 #include <cstdint>
 #include "../../../Config.h"
 #include "../../gps/GpsTypes.h"
+#include "LogTypes.h"
+#include "../export/ExportTypes.h"
 #include "LogStatistics.h"
 
 namespace geoputer {
-constexpr unsigned LogListRows=6, LogReadCount=10, LogNameBytes=48;
+constexpr unsigned LogListRows=6, LogReadCount=10;
 enum class LogReadKind : uint8_t { List, Summary, Records, Delete, Statistics };
 enum class LogListDirection : uint8_t { Newest, Older, Newer, FromAnchor };
 enum class LogReadError : uint8_t { None, Io, InvalidName, Header, Unsupported, Corrupt, Range, Changed, Cancelled, NoCard, SaveFailed, Active, Unconfirmed, DeleteFailed, NotFound };
@@ -75,5 +77,7 @@ struct LogBrowserView {
     bool point_loaded=false, map_mode=false, playing=false;
     uint8_t replay_speed=config::LogReplayDefaultSpeed;
     bool replay_reverse=false;
+    ExportSnapshot export_job{};
+    bool export_from_properties=false;
 };
 } // namespace geoputer

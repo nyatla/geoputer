@@ -43,6 +43,7 @@ enum class MessageKind : uint8_t {
     BeginMapFrame, CommitMapFrame, DiscardMapFrame, CloseMapSession,
     SyncReturn,
     ReleaseLogBrowse, ReadLogStatistics, LogStatisticsProgress,
+    StartLogExport, LogExportProgress, LogExportCompleted,
     BeginPlaceSearch, CommitPlaceSearch, DiscardPlaceSearch,
     BeginDatasetRead, CommitDatasetRead, DiscardDatasetRead, DatasetReadError, UpdateDatasetProgress, ControlAudio,
 };

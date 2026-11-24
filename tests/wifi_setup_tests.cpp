@@ -1,6 +1,6 @@
 #include "wifi/WifiCredentials.h"
 #include "wifi/WifiQrCode.h"
-#include "wifi/WifiPortal.h"
+#include "wifi/WifiHost.h"
 #include <Preferences.h>
 #include <cassert>
 #include <cstdio>
@@ -49,7 +49,5 @@ int main(int argc,char** argv) {
     std::memset(view.ssid,'x',sizeof(view.ssid));assert(!wifi::connectionPayload(view,text,sizeof(text)));
     assert(wifi::canonicalHost("192.168.4.1","192.168.4.1"));assert(wifi::canonicalHost("192.168.4.1:80","192.168.4.1"));
     assert(!wifi::canonicalHost("192.168.4.1.evil","192.168.4.1"));assert(!wifi::canonicalHost("evil","192.168.4.1"));
-    assert(wifi::captiveProbe("/generate_204") && wifi::captiveProbe("/hotspot-detect.html") && wifi::captiveProbe("/connecttest.txt"));
-    assert(!wifi::captiveProbe("/") && !wifi::captiveProbe("/api/status"));
-    std::puts("PASS Wi-Fi setup: persistent random credentials, regeneration, NVS failures, same-password rejection, bounded QR encoding/quiet zones, payload escaping and captive host/probe routing");
+    std::puts("PASS Wi-Fi setup: persistent random credentials, regeneration, NVS failures, same-password rejection, bounded QR encoding/quiet zones, payload escaping and canonical host validation");
 }

@@ -9,6 +9,14 @@ bool GpsUiModel::canDeleteLog() const {
     return selection_ < data_.browse().count && !(data_.browse().active_mask & (1u << selection_));
 }
 
+bool GpsUiModel::canExportLog() const {
+    const auto& view=data_.browse();
+    if(view.loading || view.error!=LogReadError::None || data_.storage.card_state!=CardState::Mounted ||
+       !loggerStopped(data_.recording,data_.storage.log))return false;
+    if(screen_==ScreenId::Logs)return selection_<view.count && view.list_records[selection_]>0 && !(view.active_mask&(1u<<selection_));
+    return screen_==ScreenId::LogProperties && view.summary.records>0 && view.name[0];
+}
+
 void GpsUiModel::openGpsControls() {
     gps_dialog_state_ = data_.recording.state;
     dialog_.openActions(DialogKind::GpsControl, gpsControlChoices(data_), gpsControlDefault(gps_dialog_state_));
@@ -24,9 +32,22 @@ void GpsUiModel::gpsLoggerKey(UiKey key) {
 void GpsUiModel::logBrowserKey(UiKey key) {
     const auto& view=data_.browse();
     if(key==UiKey::Escape) {
+        if(screen_==ScreenId::LogExport) {
+            if(view.export_job.phase!=ExportPhase::Running)
+                action(ActionKind::ChangeScreen,view.export_from_properties?ScreenId::LogProperties:ScreenId::Logs);
+            return;
+        }
         action(ActionKind::ChangeScreen,screen_==ScreenId::Logs?ScreenId::LivePlace:
             screen_==ScreenId::LogProperties?ScreenId::Logs:screen_==ScreenId::LogStatistics?
             (view.statistics_from_point?ScreenId::LogPoint:ScreenId::LogProperties):ScreenId::LogProperties);
+        return;
+    }
+    if(screen_==ScreenId::LogExport) {
+        if(view.export_job.phase==ExportPhase::Selecting) {
+            if(key==UiKey::Up && selection_) {--selection_;changed();}
+            else if(key==UiKey::Down && selection_<2) {++selection_;changed();}
+            else if(key==UiKey::Enter)browseAction(BrowseAction::StartExport,selection_);
+        }
         return;
     }
     if(isLogViewScreen(screen_))for(const auto& item:LogViewShortcuts)if(key==item.key) {
@@ -34,6 +55,7 @@ void GpsUiModel::logBrowserKey(UiKey key) {
         return;
     }
     if(screen_==ScreenId::LogProperties) {
+        if(key==UiKey::ExportLog && canExportLog()) {browseAction(BrowseAction::Export);return;}
         if(key==UiKey::Enter && !view.loading && view.error==LogReadError::None && view.summary.records)browseAction(BrowseAction::OpenPoint);
         return;
     }
@@ -64,7 +86,8 @@ void GpsUiModel::logBrowserKey(UiKey key) {
     }
     if(view.loading) return;
     if(screen_==ScreenId::Logs) {
-        if(key==UiKey::DeleteLog && selection_<view.count) {
+        if(key==UiKey::ExportLog && canExportLog())browseAction(BrowseAction::Export,selection_);
+        else if(key==UiKey::DeleteLog && selection_<view.count) {
             dialog_.open(DialogKind::DeleteLog, canDeleteLog()); changed();
         } else if(key==UiKey::Up) {
             if(selection_) { --selection_; changed(); }

@@ -1,5 +1,6 @@
 #include <stdexcept>
 #include <string>
+#include <cstring>
 #include "task/ui/KeyBindings.h"
 #include "task/ui/GpsUiModel.h"
 #include "task/ui/ScreenNavigation.h"
@@ -89,8 +90,8 @@ void testKeyBindings() {
     };
     for(const auto sample:{std::pair{ScreenId::LivePlace,"@SG 12340"},
             {ScreenId::Map,"@SG 12340 +-"},{ScreenId::GpsLogger,"@SG 12340 !"},
-            {ScreenId::Logs,"@SG 12340 !D^v"},{ScreenId::Menu,"@SG 12340 !^v"},
-            {ScreenId::Settings,"@SG 12340 !^v"},{ScreenId::LogProperties,"@SG 123 !"},
+            {ScreenId::Logs,"@SG 12340 !DE^v"},{ScreenId::Menu,"@SG 12340 !^v"},
+            {ScreenId::Settings,"@SG 12340 !^v"},{ScreenId::LogProperties,"@SG 123 !E"},
             {ScreenId::LogStatistics,"@SG 123 R"},{ScreenId::Boot,"@"}}) {
         GpsUiModel ui;ui.setScreen({sample.first,DisplayMode::View,1,data,0,ActionResult::None});
         check(text(ui.shortcutGuide())==sample.second,"root/global/numeric/local footer order");
@@ -212,6 +213,30 @@ void testKeyBindings() {
     GpsUiModel modal;modal.setScreen({ScreenId::GpsLogger,DisplayMode::View,1,data,0,ActionResult::None});
     modal.keyPressed(UiKey::Enter,1);check(text(modal.shortcutGuide())=="@ !<>","GPS choices have global Escape and local directions only");
     check(text(sleeping.shortcutGuide())=="@SG 12340 +-","wake restores footer");
+    UiData export_data=data;export_data.recording.state=RecordingState::Stopped;
+    auto& export_view=export_data.editBrowse();export_view={};export_view.error=LogReadError::None;
+    export_view.count=1;export_view.list_records[0]=12;export_view.revision=1;
+    std::strcpy(export_view.names[0],"20261121_100000_0.gps.dat");
+    GpsUiModel exporter;exporter.setScreen({ScreenId::Logs,DisplayMode::View,1,export_data,0,ActionResult::None});
+    exporter.keyPressed(mapPhysicalKey('e',false),1);
+    auto export_action=exporter.snapshot().action;
+    check(export_action.kind==ActionKind::Browse && export_action.browse_action==BrowseAction::Export &&
+          export_action.browse_index==0,"E selects a saved log for export");
+    export_view.export_job.phase=ExportPhase::Selecting;
+    exporter.setScreen({ScreenId::LogExport,DisplayMode::View,2,export_data,export_action.action_id,ActionResult::Applied});
+    exporter.keyPressed(UiKey::Down,2);exporter.keyPressed(UiKey::Enter,3);
+    export_action=exporter.snapshot().action;
+    check(export_action.kind==ActionKind::Browse && export_action.browse_action==BrowseAction::StartExport &&
+          export_action.browse_index==1,"format selection requests KML");
+    export_view.export_job.phase=ExportPhase::Running;
+    exporter.updateContent({DisplayMode::View,2,export_data,export_action.action_id,ActionResult::Applied});
+    exporter.keyPressed(UiKey::Escape,4);
+    check(exporter.snapshot().action.kind==ActionKind::None,"running export cannot leave its screen");
+    export_view.export_job.phase=ExportPhase::Complete;++export_data.revision;
+    exporter.updateContent({DisplayMode::View,2,export_data,0,ActionResult::None});
+    exporter.keyPressed(UiKey::Escape,5);
+    check(exporter.snapshot().action.kind==ActionKind::ChangeScreen &&
+          exporter.snapshot().action.target==ScreenId::Logs,"completed export returns to log list");
     data.boot.maintenance=true;GpsUiModel maintenance;maintenance.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None});
     for(auto key:{UiKey::GpsControl,UiKey::ScreenOff,UiKey::OpenMap,UiKey::Tab})maintenance.keyPressed(key,1);
     check(!maintenance.confirming() && maintenance.snapshot().action.kind==ActionKind::None,"maintenance blocks system shortcuts");

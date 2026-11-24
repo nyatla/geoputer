@@ -16,6 +16,47 @@ void GpsUiRenderer::drawLogBrowser(const GpsUiModel& model, const UiSnapshot& co
     const bool japanese = language == UiLanguage::Japanese;
     char line[64];
     const auto& view=data.browse();
+    if(content.screen==ScreenId::LogExport) {
+        const auto& job=view.export_job;
+        const auto role=japanese?TextRole::UiLarge:TextRole::Ascii8x16;
+        text(4,SettingsLayout::HeaderTextY,"EXPORT",TFT_LIGHTGREY);
+        if(job.phase==ExportPhase::Selecting) {
+            font_.draw(frame_,12,28,japanese?"形式を選択":"Select a format",role,TFT_WHITE);
+            std::snprintf(line,sizeof(line),"%.29s",job.name);text(4,49,line,TFT_LIGHTGREY);
+            if(std::strlen(job.name)>29)text(4,59,job.name+29,TFT_LIGHTGREY);
+            for(unsigned n=0;n<3;++n) {
+                const auto color=n==content.selected_setting?TFT_CYAN:TFT_WHITE;
+                if(n==content.selected_setting)text(4,74+n*16,">",TFT_CYAN);
+                font_.draw(frame_,20,70+n*16,exportFormatName(static_cast<ExportFormat>(n)),TextRole::Ascii8x16,color);
+            }
+        } else if(job.phase==ExportPhase::Running) {
+            text(116,SettingsLayout::HeaderTextY,exportFormatName(job.format),TFT_CYAN);
+            font_.draw(frame_,12,31,japanese?"書き出し中":"Exporting",role,TFT_YELLOW);
+            std::snprintf(line,sizeof(line),"%.29s",job.name);text(4,53,line);
+            if(std::strlen(job.name)>29)text(4,63,job.name+29);
+            const unsigned percent=job.total?static_cast<uint64_t>(job.processed)*100/job.total:0;
+            std::snprintf(line,sizeof(line),"%lu / %lu",static_cast<unsigned long>(job.processed),static_cast<unsigned long>(job.total));text(12,78,line);
+            std::snprintf(line,sizeof(line),"%u%%",percent);valueText(184,236,78,line,TFT_GREEN);
+            frame_.drawRect(12,98,216,8,TFT_DARKGREY);
+            frame_.fillRect(13,99,214*std::min(percent,100u)/100,6,TFT_GREEN);
+        } else if(job.phase==ExportPhase::Complete) {
+            text(116,SettingsLayout::HeaderTextY,exportFormatName(job.format),TFT_CYAN);
+            font_.draw(frame_,12,31,japanese?"書き出し完了":"Export complete",role,TFT_GREEN);
+            text(12,55,"/geoputer/export/",TFT_LIGHTGREY);
+            char name[ExportNameBytes];std::snprintf(name,sizeof(name),"%s%s",job.name,exportExtension(job.format));
+            std::snprintf(line,sizeof(line),"%.29s",name);text(4,69,line);
+            if(std::strlen(name)>29)text(4,79,name+29);
+        } else {
+            font_.draw(frame_,12,31,japanese?"書き出し失敗":"Export failed",role,TFT_RED);
+            text(4,57,exportErrorName(job.error),TFT_RED);
+            std::snprintf(line,sizeof(line),"%.29s",job.name);text(4,75,line,TFT_LIGHTGREY);
+            if(std::strlen(job.name)>29)text(4,85,job.name+29,TFT_LIGHTGREY);
+            if(job.error==ExportError::Corrupt) {
+                std::snprintf(line,sizeof(line),"RECORD: %lu",static_cast<unsigned long>(job.failed_record));text(12,96,line);
+            }
+        }
+        return;
+    }
     if(content.screen==ScreenId::LogProperties || content.screen==ScreenId::LogStatistics) {
         const bool statistics=content.screen==ScreenId::LogStatistics;
         text(4,SettingsLayout::HeaderTextY,statistics?"STATISTICS":"PROPERTIES",TFT_LIGHTGREY);

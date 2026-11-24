@@ -4,7 +4,6 @@
 #include "WifiFiles.h"
 #include "../task/storage/StorageActivity.h"
 #include <WebServer.h>
-#include <DNSServer.h>
 #include <atomic>
 #endif
 namespace geoputer {
@@ -30,6 +29,7 @@ private:
     void raw(HTTPRaw&);
     void list();
     void text();
+    void download();
     void status();
     void response(int code,const char* error=nullptr);
     void headers();
@@ -39,7 +39,6 @@ private:
     bool startupCredentials();
     static bool cancelDelete(void*);
     WebServer server_{80};
-    DNSServer dns_;
     wifi::Files files_;
     WifiView view_{};
     WifiDeviceInfo status_{};

@@ -1,6 +1,7 @@
 #include "../../utils/Console.h"
 #include "GpsTask.h"
 #include "../../utils/SyncClient.h"
+#include "../../utils/GpsClock.h"
 
 namespace geoputer {
 
@@ -73,6 +74,12 @@ void GpsTask::run() {
                 }
             }
             receiver_.poll(now);
+            const auto& sample = receiver_.snapshot();
+            if (sample.sample_seq != clock_sample_seq_) {
+                clock_sample_seq_ = sample.sample_seq;
+                if ((sample.fix.fields & GpsTime) && sample.fix.utc_epoch_ms != UINT64_MAX)
+                    synchronizeGpsClock(sample.fix.utc_epoch_ms);
+            }
             notify();
             if (config::DetailedDiagnostics && now - diagnostic_at >= 5000) {
                 diagnostic_at = now;

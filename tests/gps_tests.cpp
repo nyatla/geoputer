@@ -93,6 +93,8 @@ void testEpochMergeAndStaleFix() {
     receiver.poll(1190);
     check(!receiver.snapshot().fix.valid && receiver.snapshot().sample_seq == 2,
           "contradictory same-epoch validity resolves to invalid");
+    check((receiver.snapshot().fix.fields & GpsTime) != 0,
+          "RMC time remains available when the position has no fix");
     feed(receiver, "GNRMC,123521,A,4807.038,N,01131.000,E,0,0,141026,,,A", 2110);
     receiver.poll(2190);
     check(receiver.snapshot().fix.valid, "RMC-only receiver also yields coordinates");
