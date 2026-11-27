@@ -14,8 +14,21 @@ void check(bool value, const char* detail) { if (!value) throw std::runtime_erro
 void codec() {
     Settings value = defaultSettings();
     check(!value.dataset && !value.wordbook_language[0] && validSettings(value), "new configurations start without a dataset");
+    check(value.utc_offset_hours==9, "new configurations default to UTC+09:00");
+    for (uint8_t choice : {uint8_t(0),uint8_t(12),uint8_t(26)}) {
+        check(setSettingValue(value,static_cast<unsigned>(SettingId::UtcOffset),choice) &&
+              settingValue(value,static_cast<unsigned>(SettingId::UtcOffset))==choice,
+              "UTC offset choices include both bounds and UTC");
+    }
+    check(!setSettingValue(value,static_cast<unsigned>(SettingId::UtcOffset),27), "UTC offset rejects out-of-range choice");
     check(value.power_level==power::Level::Maximum,"new configurations default to maximum power saving");
     uint8_t record[SettingsRecordSize];
+    value.clock_mode=SystemClockMode::Manual;
+    encodeSettings(value,DatasetId{},record);
+    Settings manual{};
+    check(decodeSettings(record,sizeof(record),manual) && manual.clock_mode==SystemClockMode::Manual,
+          "manual clock mode survives NVS encoding");
+    value.clock_mode=SystemClockMode::Gps;
     for (unsigned log = 0; log < 3; ++log) for (unsigned flush = 0; flush < 5; ++flush)
     for (unsigned timeout = 0; timeout < settingChoices(static_cast<unsigned>(SettingId::ScreenTimeout)); ++timeout) for (unsigned light = 0; light < 5; ++light)
     for (unsigned dataset = 0; dataset <= 1; ++dataset) for (unsigned gps = 0; gps < 2; ++gps)

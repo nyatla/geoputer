@@ -38,7 +38,8 @@ const char* systemModeBlockText(const UiData& data, bool changed, UiLanguage lan
 const char* settingsOperationLabel(UiLanguage language, unsigned row) {
     static const Translation values[] = {{"表示言語", "Language"}, {"記録間隔", "Log interval"},
         {"SD保存間隔", "SD flush interval"}, {"消灯時間", "Screen timeout"}, {"明るさ", "Brightness"},
-        {"音量", "Volume"}, {"省電力", "Power saving"}};
+        {"音量", "Volume"}, {"省電力", "Power saving"}, {"タイムゾーン", "Time zone"},
+        {"時計同期", "Clock sync"}, {"時刻を設定", "Set clock"}};
     return row < OperationRowCount ? at(language, values, row) : "--";
 }
 const char* settingsStorageLabel(UiLanguage language, unsigned row) {
@@ -101,6 +102,14 @@ void settingsValueText(UiLanguage language, unsigned row, uint8_t choice, char* 
         case SettingId::GpsMode: std::snprintf(out, size, "%s", choice ?
             (language == UiLanguage::English ? "External" : "外付け") :
             (language == UiLanguage::English ? "Mesh Kit" : "MESH")); break;
+        case SettingId::UtcOffset: {
+            const int hours=int(choice)-12;
+            std::snprintf(out,size,"UTC%c%02d:00",hours<0?'-':'+',hours<0?-hours:hours);
+            break;
+        }
+        case SettingId::ClockMode: std::snprintf(out,size,"%s",choice==0?
+            (language==UiLanguage::Japanese?"GPS":"GPS"):
+            (language==UiLanguage::Japanese?"手動":"Manual"));break;
         case SettingId::Count: std::snprintf(out, size, "--"); break;
     }
 }

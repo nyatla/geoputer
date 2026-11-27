@@ -9,8 +9,11 @@ namespace geoputer {
 
 class GpsTask final : public Task<GpsRequest, 1> {
 public:
+    // USB/Wi-Fi boot clock acquisition uses the same receiver without app notifications.
+    GpsTask() = default;
     GpsTask(Queue<AppNotification, 8>& notifications, Queue<ReturnMessage, 1>& results)
-        : notifications_(notifications), results_(results) {}
+        : notifications_(&notifications), results_(&results) {}
+    void clockOnly() { clock_only_ = true; }
 
 protected:
     void run() override;
@@ -19,9 +22,11 @@ private:
     void handle(const GpsRequest& request);
     void sendReturn();
     void notify();
+    void startReceiver();
 
-    Queue<AppNotification, 8>& notifications_;
-    Queue<ReturnMessage, 1>& results_;
+    Queue<AppNotification, 8>* notifications_ = nullptr;
+    Queue<ReturnMessage, 1>* results_ = nullptr;
+    bool clock_only_ = false;
     HardwareSerial serial_{1};
     GpsReceiver receiver_;
     ReturnMessage pending_return_{};

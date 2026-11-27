@@ -79,6 +79,7 @@ void GpsReceiver::flush(uint32_t now) {
     snapshot_.reception = epoch_.valid ? GpsReception::Fix : GpsReception::NoFix;
     have_fix_ = epoch_.valid;
     if (have_fix_) fix_at_ = now;
+    snapshot_.sample_at_ms = now;
     ++snapshot_.sample_seq;
     changed(true);
 }

@@ -1,8 +1,9 @@
-#include "GpsClock.h"
-#include "GpsClockState.h"
-#include "GpsClockSnapshot.h"
+#include "SystemClock.h"
+#include "SystemClockState.h"
+#include "SystemClockSnapshot.h"
 #include "ElapsedTime.h"
 #include "ShortLock.h"
+#include <atomic>
 #ifdef ARDUINO_ARCH_ESP32
 #include <esp_attr.h>
 #include <esp_system.h>
@@ -12,12 +13,14 @@
 
 namespace geoputer {
 namespace {
-GpsClockState state;
+SystemClockState state;
 ShortLock clock_lock;
+std::atomic<int8_t> local_offset_hours{9};
+std::atomic<SystemClockMode> clock_mode{SystemClockMode::Gps};
 #ifdef ARDUINO_ARCH_ESP32
-RTC_NOINIT_ATTR volatile GpsClockSnapshot retained_clock;
+RTC_NOINIT_ATTR volatile SystemClockSnapshot retained_clock;
 
-GpsClockSnapshot readRetainedClock() {
+SystemClockSnapshot readRetainedClock() {
     return {retained_clock.utc_epoch_ms, retained_clock.rtc_ticks,
             retained_clock.checksum, retained_clock.magic};
 }
@@ -26,8 +29,8 @@ void saveRetainedClock(uint64_t utc_epoch_ms, uint64_t rtc_ticks) {
     retained_clock.magic = 0;
     retained_clock.utc_epoch_ms = utc_epoch_ms;
     retained_clock.rtc_ticks = rtc_ticks;
-    retained_clock.checksum = GpsClockSnapshot::checksumFor(utc_epoch_ms, rtc_ticks);
-    retained_clock.magic = GpsClockSnapshot::Magic;
+    retained_clock.checksum = SystemClockSnapshot::checksumFor(utc_epoch_ms, rtc_ticks);
+    retained_clock.magic = SystemClockSnapshot::Magic;
 }
 
 bool rtcKeptRunning(esp_reset_reason_t reason) {
@@ -48,14 +51,14 @@ bool rtcKeptRunning(esp_reset_reason_t reason) {
 #endif
 }
 
-void initializeGpsClock() {
+void initializeSystemClock() {
 #ifdef ARDUINO_ARCH_ESP32
-    GpsClockState restored;
+    SystemClockState restored;
     uint64_t restored_utc = 0;
     uint64_t restored_ticks = 0;
     if (rtcKeptRunning(esp_reset_reason())) {
         const uint64_t ticks = rtc_time_get();
-        const GpsClockSnapshot snapshot = readRetainedClock();
+        const SystemClockSnapshot snapshot = readRetainedClock();
         if (snapshot.validAt(ticks)) {
             const uint64_t elapsed_us = rtc_time_slowclk_to_us(
                 ticks - snapshot.rtc_ticks, esp_clk_slowclk_cal_get());
@@ -76,23 +79,58 @@ void initializeGpsClock() {
 #endif
 }
 
-bool synchronizeGpsClock(uint64_t utc_epoch_ms) {
+namespace {
+bool applyUtc(uint64_t utc_epoch_ms, SystemClockMode expected_mode) {
     const uint64_t at = monotonicMicros();
-    GpsClockState updated;
+    SystemClockState updated;
     if (!updated.synchronize(utc_epoch_ms, at)) return false;
     ShortLock::Guard guard(clock_lock);
+    if (clock_mode.load(std::memory_order_relaxed) != expected_mode) return false;
     state = updated;
 #ifdef ARDUINO_ARCH_ESP32
     saveRetainedClock(utc_epoch_ms, rtc_time_get());
 #endif
     return true;
 }
+}
 
-bool gpsClockUtcNow(uint64_t& utc_epoch_ms) {
+bool synchronizeGpsClock(uint64_t utc_epoch_ms) {
+    return applyUtc(utc_epoch_ms,SystemClockMode::Gps);
+}
+
+void setSystemClockMode(SystemClockMode mode) {
+    ShortLock::Guard guard(clock_lock);
+    clock_mode.store(mode, std::memory_order_release);
+}
+
+SystemClockMode systemClockMode() { return clock_mode.load(std::memory_order_acquire); }
+
+bool setManualClockLocal(const LocalDateTime& local) {
+    uint64_t utc = 0;
+    if (!localMinuteUtc(local, localUtcOffsetHours(), utc)) return false;
+    return applyUtc(utc,SystemClockMode::Manual);
+}
+
+bool setGpsModeClockLocalFallback(const LocalDateTime& local) {
+    uint64_t utc = 0;
+    if (!localMinuteUtc(local, localUtcOffsetHours(), utc)) return false;
+    return applyUtc(utc,SystemClockMode::Gps);
+}
+
+bool setManualClockFromGps(uint64_t utc_epoch_ms) {
+    return applyUtc(utc_epoch_ms,SystemClockMode::Manual);
+}
+
+bool systemClockUtcNow(uint64_t& utc_epoch_ms) {
     const uint64_t at = monotonicMicros();
-    GpsClockState current;
+    SystemClockState current;
     { ShortLock::Guard guard(clock_lock); current = state; }
     return current.now(at, utc_epoch_ms);
 }
+
+void setLocalUtcOffsetHours(int8_t hours) {
+    if (hours >= -12 && hours <= 14) local_offset_hours.store(hours, std::memory_order_relaxed);
+}
+int8_t localUtcOffsetHours() { return local_offset_hours.load(std::memory_order_relaxed); }
 
 }

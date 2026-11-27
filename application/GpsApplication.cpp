@@ -3,6 +3,8 @@
 #include "task/ui/ScreenNavigation.h"
 #include "task/ui/GpsControls.h"
 #include "task/ui/PlacePresentation.h"
+#include "task/gps/GpsTime.h"
+#include "utils/SystemClock.h"
 #include <Arduino.h>
 #include <esp_system.h>
 #include <tusb.h>
@@ -11,7 +13,11 @@
 
 namespace geoputer {
 
-bool GpsApplication::begin() {
+namespace {
+constexpr uint32_t ClockAcquisitionTimeoutMs = 10000;
+}
+
+bool GpsApplication::beginClock() {
     if (!notifications_.initialize() || !results_.initialize() || !ui_.initialize()) return false;
     ui_.setPowerMode(BootMode::GpsLogger);
     if (!ui_.start("UI", 8192, 1)) return false;
@@ -26,26 +32,23 @@ bool GpsApplication::begin() {
     if (!setScreen(ScreenId::Boot)) return false;
     readUiContent(); // UI sampled startup ESC before its first screen acknowledgement.
     data_.boot.set(BootItem::Settings, BootCheckState::Checking, "NVS INIT");
-    data_.boot.set(BootItem::SD, BootCheckState::Checking, "MOUNTING");
+    data_.boot.set(BootItem::SD, BootCheckState::Checking, "WAIT TIME");
     bootChanged();
     if (!publishUiContent()) return false;
     SyncReturn result{};
     StorageRequest storage_request{};
     storage_request.kind = MessageKind::InitializeStorage;
-    const bool storage_started = storage_.initialize() && storage_.start("Storage", 12288, 1);
-    if (!storage_started || !callTask(TaskId::Storage, storage_.inbox(), storage_request, result) || result.status != OperationStatus::Ok) {
+    storage_started_ = storage_.initialize() && storage_.start("Storage", 12288, 1);
+    if (!storage_started_ || !callTask(TaskId::Storage, storage_.inbox(), storage_request, result) || result.status != OperationStatus::Ok) {
         message("STORAGE UNAVAILABLE");
         data_.boot.set(BootItem::Settings, BootCheckState::Failed, "NO STORE");
-        data_.boot.set(BootItem::SD, BootCheckState::Failed, "NO STORE");
-        gpsState().boot_stage_ = BootStage::SelectMode;
-        gpsState().boot_selection_at_ = taskTimeMs();
+        gpsState().boot_stage_ = BootStage::NeedClock;
     } else {
         applyStorage(result.storage);
-        data_.boot.card(result.storage.card_state);
     }
     data_.storage.busy = gpsState().boot_stage_ == BootStage::NeedSettings || gpsState().boot_stage_ == BootStage::WaitSettings;
-    data_.boot.set(BootItem::Tasks, storage_started ? BootCheckState::Passed : BootCheckState::Failed,
-                   storage_started ? "3T/4Q" : "TASK ERR");
+    data_.boot.set(BootItem::Tasks, storage_started_ ? BootCheckState::Passed : BootCheckState::Failed,
+                   storage_started_ ? "3T/4Q" : "TASK ERR");
     Console.printf("[MEMORY] messages ui=%u gps=%u storage=%u notify=%u return=%u sd_files=%u frame_bpp=%u\n",
                   static_cast<unsigned>(sizeof(UiRequest)), static_cast<unsigned>(sizeof(GpsRequest)),
                   static_cast<unsigned>(sizeof(StorageRequest)), static_cast<unsigned>(sizeof(AppNotification)),
@@ -53,6 +56,44 @@ bool GpsApplication::begin() {
     bootChanged();
     if (!publishUiContent()) return false;
     return true;
+}
+
+bool GpsApplication::clockReady() const {
+    uint64_t utc=0;
+    return gpsState().boot_stage_==BootStage::WaitClock && systemClockUtcNow(utc);
+}
+
+bool GpsApplication::beginMode() {
+    if (!setScreen(ScreenId::Boot)) return false;
+    mode_started_=true;
+    data_.boot.set(BootItem::SD,BootCheckState::Checking,"MOUNTING");
+    bootChanged();
+    StorageRequest request{};request.kind=MessageKind::ActivateStorage;
+    SyncReturn result{};
+    if (!storage_started_ || !callTask(TaskId::Storage,storage_.inbox(),request,result) || result.status!=OperationStatus::Ok) {
+        data_.boot.set(BootItem::SD,BootCheckState::Failed,"NO STORE");
+        gpsState().boot_stage_=BootStage::SelectMode;
+    } else {
+        applyStorage(result.storage);
+        data_.boot.card(result.storage.card_state);
+        gpsState().boot_stage_=BootStage::NeedSdDecision;
+    }
+    gpsState().boot_selection_at_=taskTimeMs();
+    bootChanged();
+    if(!publishUiContent())ui_data_dirty_=true;
+    return true;
+}
+
+void GpsApplication::runClockOnce() {
+    drainNotifications();
+    if(ui_changed_)readUiContent();
+    processClockAcquisition();
+    advanceClockStartup();
+    if(ui_data_dirty_)publishUiContent();
+    if(!clockReady()) {
+        AppNotification event{};
+        if(notifications_.receive(event,pdMS_TO_TICKS(50)))handleNotification(event);
+    }
 }
 
 void GpsApplication::updateCpuClock() {
@@ -73,6 +114,58 @@ void GpsApplication::updateCpuClock() {
 void GpsApplication::setDisplayMode(DisplayMode mode) {
     mode_=mode;
     updateCpuClock();
+}
+
+bool GpsApplication::saveClockTimeZone(int8_t offset_hours) {
+    if(offset_hours==data_.settings.utc_offset_hours)return true;
+    if(offset_hours < -12 || offset_hours > 14)return false;
+    if(!mode_started_ && data_.storage.settings_state==SettingsState::Unavailable) {
+        data_.settings.utc_offset_hours=offset_hours;
+        setLocalUtcOffsetHours(offset_hours);
+        ++data_.revision;ui_data_dirty_=true;
+        return true;
+    }
+    StorageRequest request{};request.kind=MessageKind::SaveClockTimeZone;
+    request.payload.clock_offset_hours=offset_hours;
+    SyncReturn result{};
+    if(!callTask(TaskId::Storage,storage_.inbox(),request,result) ||
+       result.status!=OperationStatus::Ok)return false;
+    applyStorage(result.storage);
+    return data_.settings.utc_offset_hours==offset_hours;
+}
+
+void GpsApplication::processClockAcquisition() {
+    if(!clock_acquire_pending_) return;
+    if(screen_!=ScreenId::Settings || data_.settings.clock_mode!=SystemClockMode::Manual) {
+        clock_acquire_pending_=clock_acquire_ready_=false;
+        data_.clock_acquire=ClockAcquireState::Idle;
+        ++data_.revision;ui_data_dirty_=true;
+        return;
+    }
+    const uint32_t now=taskTimeMs();
+    if(clock_acquire_ready_) {
+        const uint32_t age=now-clock_sample_at_ms_;
+        if(age<=ClockAcquisitionTimeoutMs && !saveClockTimeZone(clock_acquire_offset_hours_)) {
+            clock_acquire_pending_=clock_acquire_ready_=false;
+            data_.clock_acquire=ClockAcquireState::Idle;
+            ++data_.revision;ui_data_dirty_=true;
+            message("TIME ZONE SAVE FAILED");
+            return;
+        }
+        if(age<=ClockAcquisitionTimeoutMs &&
+           setManualClockFromGps(clock_sample_utc_ms_+(taskTimeMs()-clock_sample_at_ms_))) {
+            clock_acquire_pending_=clock_acquire_ready_=false;
+            data_.clock_acquire=ClockAcquireState::Applied;
+            ++data_.revision;ui_data_dirty_=true;
+            return;
+        }
+        clock_acquire_ready_=false;
+    }
+    if(now-clock_acquire_started_ms_>=ClockAcquisitionTimeoutMs) {
+        clock_acquire_pending_=false;
+        data_.clock_acquire=ClockAcquireState::TimedOut;
+        ++data_.revision;ui_data_dirty_=true;
+    }
 }
 
 bool GpsApplication::callUi(UiRequest& request, SyncReturn& result) {
@@ -97,6 +190,7 @@ bool GpsApplication::awaitSyncResult(SyncSendResult sent, SyncReturn& result) {
 }
 
 bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult action_result) {
+    if(!mode_started_ && target!=ScreenId::Boot && target!=ScreenId::Settings)return false;
     const auto previous=screen_;
     UiRequest request{};
     request.kind = MessageKind::SetUiScreen;
@@ -108,6 +202,7 @@ bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult
     prepareScreenView(command.data,target,previous);
     command.processed_action_id = action_id;
     command.action_result = action_result;
+    command.clock_required=target==ScreenId::Settings && !mode_started_;
     const uint32_t sent_revision = command.data.revision;
     SyncReturn result{};
     if (!callUi(request, result) || result.status != OperationStatus::Ok) return false;
@@ -205,8 +300,7 @@ void GpsApplication::handleNotification(const AppNotification& event) {
         }
         if (completed.read_kind == StorageReadKind::Settings && gpsState().boot_stage_ == BootStage::WaitSettings && completed.request_id == BootSettingsRequest) {
             data_.boot.settings(completed.snapshot.settings_state);
-            gpsState().boot_stage_ = BootStage::NeedSdDecision;
-            gpsState().boot_selection_at_ = taskTimeMs();
+            gpsState().boot_stage_ = BootStage::NeedClock;
             bootChanged();
             return;
         }
@@ -250,6 +344,13 @@ void GpsApplication::handleNotification(const AppNotification& event) {
         const auto old_state = data_.gps.reception;
         const bool had_fix = data_.gps.fix.valid;
         if (!applyGpsSnapshot(data_.gps, event.payload.gps)) return;
+        if(clock_acquire_pending_ && data_.gps.sample_at_ms-clock_acquire_started_ms_<ClockAcquisitionTimeoutMs &&
+           data_.gps.sample_seq!=clock_acquire_seq_ &&
+           (data_.gps.fix.fields & GpsTime) && data_.gps.fix.utc_epoch_ms!=UINT64_MAX) {
+            clock_sample_utc_ms_=data_.gps.fix.utc_epoch_ms;
+            clock_sample_at_ms_=data_.gps.sample_at_ms;
+            clock_acquire_ready_=true;
+        }
         if ((!data_.gps.fix.valid || !had_fix) && !viewingLogPoint(screen_)) refreshPlace();
         adoptLogSample();
         ++data_.revision;
@@ -322,6 +423,15 @@ void GpsApplication::readUiContent() {
         return;
     }
 
+    // Before the clock gate opens, only time entry and the deferred boot
+    // maintenance request are legal. Storage and mode operations start later.
+    if(!mode_started_ && action.kind!=ActionKind::SetClock &&
+       action.kind!=ActionKind::AcquireGpsClock && action.kind!=ActionKind::CancelGpsClock &&
+       action.kind!=ActionKind::Maintenance) {
+        finishUiAction(action.action_id,false);
+        return;
+    }
+
     if(action.kind==ActionKind::BootSetup && screen_==ScreenId::Boot &&
        gpsState().boot_stage_==BootStage::AwaitSdDecision && data_.boot.setup_prompt!=BootSetupPrompt::None) {
         const auto prompt=data_.boot.setup_prompt;
@@ -362,6 +472,56 @@ void GpsApplication::readUiContent() {
         finishUiAction(action.action_id,accepted);
         return;
     }
+    if(action.kind==ActionKind::AcquireGpsClock && screen_==ScreenId::Settings &&
+       content.page==SettingsPage::Clock && mode_==DisplayMode::View &&
+       data_.settings.clock_mode==SystemClockMode::Manual) {
+        const bool available=data_.boot.checks[static_cast<unsigned>(BootItem::GPS)].state==BootCheckState::Passed &&
+            data_.gps.reception!=GpsReception::Unavailable;
+        if(available) {
+            clock_acquire_pending_=true;clock_acquire_ready_=false;
+            clock_acquire_started_ms_=taskTimeMs();clock_acquire_seq_=data_.gps.sample_seq;
+            clock_acquire_offset_hours_=action.clock_offset_hours;
+            data_.clock_acquire=ClockAcquireState::Waiting;
+            ++data_.revision;ui_data_dirty_=true;
+        } else message("GPS UNAVAILABLE");
+        finishUiAction(action.action_id,available);
+        return;
+    }
+    if(action.kind==ActionKind::CancelGpsClock && screen_==ScreenId::Settings &&
+       content.page==SettingsPage::Clock) {
+        clock_acquire_pending_=clock_acquire_ready_=false;
+        data_.clock_acquire=ClockAcquireState::Idle;
+        ++data_.revision;ui_data_dirty_=true;
+        finishUiAction(action.action_id,true);
+        return;
+    }
+    if(action.kind==ActionKind::SetClock && screen_==ScreenId::Settings &&
+       content.page==SettingsPage::Clock && mode_==DisplayMode::View &&
+       (data_.settings.clock_mode==SystemClockMode::Manual ||
+        (data_.settings.clock_mode==SystemClockMode::Gps && action.clock_gps_fallback))) {
+        const auto& input=action.clock_input;
+        const LocalDateTime local{input.year,input.month,input.day,input.hour,input.minute,0};
+        uint64_t validated_utc=0;
+        const bool valid=localMinuteUtc(local,action.clock_offset_hours,validated_utc);
+        if(valid && !saveClockTimeZone(action.clock_offset_hours)) {
+            message("TIME ZONE SAVE FAILED");
+            finishUiAction(action.action_id,false);
+            return;
+        }
+        const bool accepted=valid && (action.clock_gps_fallback?
+            setGpsModeClockLocalFallback(local):setManualClockLocal(local));
+        if(accepted) {
+            data_.clock_acquire=ClockAcquireState::Idle;
+            StorageRequest request{};request.kind=MessageKind::SaveClockHint;request.payload.clock_hint=input;
+            SyncReturn saved{};
+            if(callTask(TaskId::Storage,storage_.inbox(),request,saved) && saved.status==OperationStatus::Ok)
+                applyStorage(saved.storage);
+            else message("CLOCK PRESET NOT SAVED");
+        }
+        if(!accepted)message("INVALID TIME");
+        finishUiAction(action.action_id,accepted);
+        return;
+    }
     if (action.kind == ActionKind::Maintenance && mode_ == DisplayMode::View && (screen_ == ScreenId::Boot || (screen_ == ScreenId::LivePlace && placeIssue(data_) != PlaceState::Ready))) {
         const bool allowed = datasetChangeReady() && !restart_pending_;
         if (allowed) {
@@ -370,7 +530,7 @@ void GpsApplication::readUiContent() {
             Console.println("[BOOT] maintenance requested; automatic GPS/GIS startup disabled");
         } else message("STOP LOGGER FIRST");
         finishUiAction(action.action_id,allowed);
-        if (allowed) enterMaintenance();
+        if (allowed && mode_started_) enterMaintenance();
         return;
     }
     if (action.kind == ActionKind::RestartLogger && data_.boot.maintenance && screen_ == ScreenId::Settings && content.page == SettingsPage::Root && action.confirmed && datasetChangeReady()) {
@@ -430,7 +590,7 @@ void GpsApplication::readUiContent() {
                         (screen_==ScreenId::LogExport && data_.browse().export_job.phase!=ExportPhase::Running &&
                          action.target==(data_.browse().export_from_properties?ScreenId::LogProperties:ScreenId::Logs)) ||
                         (screen_==ScreenId::LogStatistics && action.target==(data_.browse().statistics_from_point?ScreenId::LogPoint:ScreenId::LogProperties)));
-    if (valid && action.action_id != last_processed_action_) {
+    if (valid && mode_started_ && action.action_id != last_processed_action_) {
         if (!setScreen(action.target, action.action_id, ActionResult::Applied)) ui_changed_ = true;
     } else {
         // Acknowledge a rejected or already-processed action without executing it again.
@@ -464,7 +624,10 @@ void GpsApplication::applyStorage(const StorageSnapshot& state) {
     applyActivity(data_.storage.rg, rg);
     applyActivity(data_.storage.sd, sd);
     if (old_card != state.card_state && state.card_state == CardState::Mounted) { refreshPlace(); }
-    if (state.settings_state == SettingsState::Defaults || state.settings_state == SettingsState::Loaded || state.settings_state == SettingsState::Saved || (state.dataset_failure.revision && !state.settings.dataset)) data_.settings = state.settings;
+    if (state.settings_state == SettingsState::Defaults || state.settings_state == SettingsState::Loaded || state.settings_state == SettingsState::Saved || (state.dataset_failure.revision && !state.settings.dataset)) {
+        data_.settings = state.settings;
+        setSystemClockMode(data_.settings.clock_mode);
+    }
     if(state.dataset_failure.revision!=old_failure && screen_==ScreenId::Boot) data_.boot.settings(state.settings_state);
     if (!data_.settings.dataset) {
         data_.dataset.state = PlaceState::Unselected;
@@ -638,14 +801,8 @@ void GpsApplication::initializeGps() {
 }
 
 void GpsApplication::enterMaintenance() {
-    const bool loading_settings = gpsState().boot_stage_ == BootStage::NeedSettings || gpsState().boot_stage_ == BootStage::WaitSettings;
-    if (screen_ == ScreenId::Settings) {
-        if (!loading_settings) gpsState().boot_stage_ = BootStage::Complete;
-        return;
-    }
-    // Only pending NVS restoration may continue; do not start GPS/GIS.
-    // A running Storage job retains ownership while the menus are displayed.
-    if (!loading_settings) gpsState().boot_stage_ = BootStage::Complete;
+    gpsState().boot_stage_ = BootStage::Complete;
+    if (screen_ == ScreenId::Settings) return;
     if (screen_ == ScreenId::Boot) {
         if (data_.boot.checks[static_cast<unsigned>(BootItem::GPS)].state == BootCheckState::Checking)
             data_.boot.set(BootItem::GPS, BootCheckState::Warning, "SKIPPED");
@@ -656,13 +813,36 @@ void GpsApplication::enterMaintenance() {
     if (setScreen(ScreenId::Settings)) Console.println("[BOOT] maintenance settings ready; automatic GPS logging/GIS disabled");
 }
 
+void GpsApplication::advanceClockStartup() {
+    if (gpsState().boot_stage_ == BootStage::NeedSettings) {
+        StorageRequest request{};
+        request.kind=MessageKind::LoadSettings;
+        request.source=TaskId::Application;
+        request.request_id=BootSettingsRequest;
+        request.sent_at_ms=taskTimeMs();
+        if(sendSpeculative(storage_.inbox(),request)==SpeculativeResult::Queued) {
+            gpsState().boot_stage_=BootStage::WaitSettings;
+            data_.boot.set(BootItem::Settings,BootCheckState::Checking,"READING");
+            data_.storage.busy=true;
+            bootChanged();
+        }
+        return;
+    }
+    if (gpsState().boot_stage_ == BootStage::NeedClock) {
+        initializeGps();
+        gpsState().boot_stage_=BootStage::WaitClock;
+    }
+    // Retry if the UI did not accept the clock page on the first attempt.
+    if (gpsState().boot_stage_ == BootStage::WaitClock && screen_==ScreenId::Boot && !clockReady())
+        setScreen(ScreenId::Settings);
+}
+
 void GpsApplication::advanceBoot() {
-    if (data_.boot.maintenance && gpsState().boot_stage_ != BootStage::NeedSettings && gpsState().boot_stage_ != BootStage::WaitSettings) {
+    if (data_.boot.maintenance) {
         enterMaintenance();
         return;
     }
-    // Maintenance is shown immediately; only NVS loading continues behind it.
-    if (screen_ != ScreenId::Boot && !data_.boot.maintenance) return;
+    if (screen_ != ScreenId::Boot) return;
     if (gpsState().boot_stage_ == BootStage::NeedSdDecision) {
         const auto card=data_.storage.card_state;
         data_.boot.setup_prompt=card==CardState::Unsupported?BootSetupPrompt::Format:
@@ -673,23 +853,20 @@ void GpsApplication::advanceBoot() {
     }
     if (gpsState().boot_stage_ == BootStage::SelectMode) {
         if (taskTimeMs() - gpsState().boot_selection_at_ < config::BootMaintenanceWindowMs) return;
-        initializeGps();
         gpsState().boot_stage_ = BootStage::NeedDataset;
-        // A key may have arrived while waiting for GPS's synchronous result.
+        // Process a pending maintenance key before starting the dataset check.
         if (ui_changed_) return;
     }
-    if (gpsState().boot_stage_ == BootStage::NeedSettings || gpsState().boot_stage_ == BootStage::NeedDataset) {
-        const bool settings = gpsState().boot_stage_ == BootStage::NeedSettings;
+    if (gpsState().boot_stage_ == BootStage::NeedDataset) {
         StorageRequest request{};
-        request.kind = settings ? MessageKind::LoadSettings : MessageKind::CheckDataset;
+        request.kind = MessageKind::CheckDataset;
         request.source = TaskId::Application;
-        request.request_id = settings ? BootSettingsRequest : BootDatasetRequest;
+        request.request_id = BootDatasetRequest;
         request.sent_at_ms = taskTimeMs();
         if (sendSpeculative(storage_.inbox(), request) == SpeculativeResult::Queued) {
-            gpsState().boot_stage_ = settings ? BootStage::WaitSettings : BootStage::WaitDataset;
-            if (!settings) gpsState().dataset_check_waiting_ = request.request_id;
-            data_.boot.set(settings ? BootItem::Settings : BootItem::Dataset, BootCheckState::Checking,
-                           settings ? "READING" : "OPENING");
+            gpsState().boot_stage_ = BootStage::WaitDataset;
+            gpsState().dataset_check_waiting_ = request.request_id;
+            data_.boot.set(BootItem::Dataset,BootCheckState::Checking,"OPENING");
             data_.storage.busy = true;
             bootChanged();
         }
@@ -780,7 +957,7 @@ bool GpsApplication::queueLogAction(const UiAction& action) {
     if (data_.boot.maintenance || gpsState().dataset_applying_ || restart_pending_) return false;
     if (gpsState().log_control_.action_id) return action.action_id == gpsState().log_control_.action_id;
     const auto state = data_.recording.state;
-    const bool source = screen_ != ScreenId::Boot && true && action.confirmed && gpsControlAllowed(data_, action.log_action);
+    const bool source = screen_ != ScreenId::Boot && action.confirmed && gpsControlAllowed(data_, action.log_action);
     const bool valid = source && (
         (action.log_action == LogAction::Start && state == RecordingState::Stopped) ||
         (action.log_action == LogAction::Resume && state == RecordingState::Paused) ||
@@ -818,9 +995,18 @@ void GpsApplication::processLog() {
     updateLogElapsed();
     if (action.log_action == LogAction::Start) {
         ok = ensureGpsReception();
+        command.utc_offset_hours = data_.settings.utc_offset_hours;
         command.session_id = (static_cast<uint64_t>(esp_random()) << 32) | esp_random();
         if (!command.session_id) command.session_id = 1;
-        command.created_utc_ms = (data_.gps.fix.fields & GpsTime) ? data_.gps.fix.utc_epoch_ms : UINT64_MAX;
+        // Runtime starts this mode only after the clock is established. Keep
+        // an invalid sentinel so a failed read cannot become a 1970 filename.
+        command.created_utc_ms = UINT64_MAX;
+        if (ok) systemClockUtcNow(command.created_utc_ms);
+        char filename_time[32];
+        if (ok && !formatLocalFilenameTime(command.created_utc_ms, command.utc_offset_hours, filename_time, sizeof(filename_time))) {
+            message("TIME INVALID");
+            ok = false;
+        }
         if (ok) ok = logRequest(MessageKind::OpenLogSession, command);
         if (ok) {
             data_.recording = {};
@@ -872,6 +1058,7 @@ void GpsApplication::runOnce() {
         readUiContent();
         return;
     }
+    processClockAcquisition();
     advanceBoot();
     processDatasetCheck();
     processAlarm();
@@ -894,7 +1081,7 @@ void GpsApplication::runOnce() {
             const auto elapsed = taskTimeMs() - gpsState().boot_completed_at_;
             const auto hold = data_.boot.holdMs();
             wait = elapsed < hold ? pdMS_TO_TICKS(hold - elapsed) : 0;
-        } else if (gpsState().boot_stage_ == BootStage::NeedSettings || gpsState().boot_stage_ == BootStage::NeedSdDecision || gpsState().boot_stage_ == BootStage::SelectMode || gpsState().boot_stage_ == BootStage::NeedDataset) {
+        } else if (gpsState().boot_stage_ == BootStage::NeedSdDecision || gpsState().boot_stage_ == BootStage::SelectMode || gpsState().boot_stage_ == BootStage::NeedDataset) {
             wait = pdMS_TO_TICKS(50);  // Only retry requests that were not queued.
         }
     } else if (canSearchPlace()) {
@@ -910,6 +1097,8 @@ void GpsApplication::runOnce() {
     if(gpsState().alarm_audio_owned_ || (alarmAvailable() && gpsState().alarm_sample_seq_!=data_.gps.sample_seq)) {if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(20))wait=pdMS_TO_TICKS(20);}
     if(gpsState().dataset_pending_ || gpsState().dataset_ready_ || gpsState().dataset_progress_dirty_) {if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(20))wait=pdMS_TO_TICKS(20);}
     if(gpsState().dataset_check_needed_ && !gpsState().dataset_check_waiting_ && data_.storage.card_state == CardState::Mounted) { if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(50)) wait=pdMS_TO_TICKS(50); }
+    if(clock_acquire_pending_ &&
+       (wait==portMAX_DELAY || wait>pdMS_TO_TICKS(100)))wait=pdMS_TO_TICKS(100);
     if(browse_cancel_ || browse_release_generation_ || (screenResources().hasLogs() && screenResources().logs().need && !browse_waiting_)) { if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(50)) wait=pdMS_TO_TICKS(50); }
     if (notifications_.receive(event, wait)) handleNotification(event);
 }

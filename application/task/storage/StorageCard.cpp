@@ -1,6 +1,8 @@
 #include "StorageCard.h"
 #if defined(ARDUINO_ARCH_ESP32) && !defined(GEOPUTER_TEST_FATFS)
 #include "StorageFs.h"
+#include "../../utils/SystemClock.h"
+#include "../../utils/FatTime.h"
 #include <diskio.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -35,7 +37,10 @@ bool bind(CardContext& c,uint8_t drive) {
         [](void* p){xSemaphoreGive(static_cast<CardContext*>(p)->mutex);}};
     if(sd_fatfs_bind_device(drive,&device)!=SD_FATFS_FR_OK)return false;
     SD_FATFS_VolToPart[drive]={drive,0};
-    sd_fatfs_set_clock([](void*)->uint32_t{return ::get_fattime();},nullptr);
+    sd_fatfs_set_clock([](void*)->uint32_t{
+        uint64_t utc=0;
+        return systemClockUtcNow(utc)?fatLocalTime(utc,localUtcOffsetHours()):FatUnknownTime;
+    },nullptr);
     return c.bound=true;
 }
 }

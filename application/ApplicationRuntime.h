@@ -13,6 +13,7 @@ public:
  void runOnce();
 private:
  ApplicationMemory memory_;
+ bool mode_started_=false;
 };
 #if defined(ARDUINO_ARCH_ESP32)
 // The dataset browser's six full titles and Wordbook type list use 221744 bytes on Cardputer ADV.

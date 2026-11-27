@@ -6,6 +6,7 @@
 #include "task/storage/log/LogFormat.h"
 #include "task/ui/KeyBindings.h"
 #include "task/ui/AlarmText.h"
+#include "utils/SystemClock.h"
 #include <Arduino.h>
 #include <stdexcept>
 #include <cstring>
@@ -71,6 +72,13 @@ void route(QueueHandle_t queue) {
         if(hold_place_queries)return;
         StorageRequest command{};app->storage_.inbox().receive(command);calls.push_back(command.kind);
         prepareSyncReturn(reply,TaskId::Storage,command,1);auto& result=reply.payload.result;
+        if(command.kind==MessageKind::ActivateStorage) {
+            result.status=OperationStatus::Ok;
+            result.storage=app->data_.storage;
+            ++result.storage.revision;
+            check(app->results_.send(reply),"storage activation return");
+            return;
+        }
         if(command.kind==MessageKind::CancelLogRead)return;
         if(command.kind==MessageKind::ReleaseLogBrowse)return; // One-way, like cancellation.
         if(command.kind==MessageKind::CloseMapSession) {
@@ -92,7 +100,7 @@ void route(QueueHandle_t queue) {
             check(app->results_.send(reply),"read request return queue full");return;
         }
         const auto& log=command.payload.log;auto& writer=app->storage_.gpsState().log_writer_;
-        const auto error=command.kind==MessageKind::OpenLogSession ? (fail_open?LogError::Io:writer.open(log.session_id,log.created_utc_ms)) :
+        const auto error=command.kind==MessageKind::OpenLogSession ? (fail_open?LogError::Io:writer.open(log.session_id,log.created_utc_ms,log.utc_offset_hours)) :
             writer.requestFlush(log.session_id,log.sample_seq,command.kind==MessageKind::CloseLogSession);
         result.status=error==LogError::None?OperationStatus::Ok:OperationStatus::Unavailable;
         result.storage=app->data_.storage;++result.storage.revision;result.storage.log=writer.snapshot();result.storage.log_result=error;
@@ -135,9 +143,47 @@ int main(){
     GpsApplication instance;app=&instance;check(&app->storage_.gpsState().selected_dataset_==&app->storage_.gpsState().place_lookup_.selected_,
         "Storage owns one session borrowed by lookup; App stores no second session");app->storage_.gpsState().log_writer_.directory_=LogDirectory(log_directory);
     check(app->results_.initialize() && app->notifications_.initialize() && app->gps_.initialize() && app->ui_.initialize() && app->storage_.initialize(),"queues");
-    hostQueueHook=route;app->screen_=ScreenId::GpsLogger;app->generation_=1;app->data_.settings=defaultSettings();app->data_.settings.log_interval=0;
+    hostQueueHook=route;app->screen_=ScreenId::Boot;app->generation_=1;
+    app->data_.settings=defaultSettings();app->data_.settings.log_interval=0;
+    app->gpsState().boot_stage_=AppBootStage::NeedClock;
+    check(app->ui_.model_.setScreen({ScreenId::Boot,DisplayMode::View,1,app->data_,0,ActionResult::None})==OperationStatus::Ok,
+          "startup Boot UI is ready");
+    app->ui_.model_.keyPressed(UiKey::Escape,host_tick);app->readUiContent();
+    check(app->data_.boot.maintenance && app->gpsState().boot_stage_==AppBootStage::NeedClock &&
+          app->screen_==ScreenId::Boot,
+          "early maintenance request is deferred without skipping the clock gate");
+    app->data_.boot.maintenance=false;
+    app->screen_=ScreenId::GpsLogger;app->generation_=2;
     app->data_.storage.card_state=CardState::Mounted;app->data_.storage.revision=1;
-    app->ui_.model_.setScreen({app->screen_,DisplayMode::View,1,app->data_,0,ActionResult::None});
+    app->ui_.model_.setScreen({app->screen_,DisplayMode::View,2,app->data_,0,ActionResult::None});
+    check(!app->setScreen(ScreenId::LivePlace) && app->screen_==ScreenId::GpsLogger,
+          "clock unknown blocks normal GPS screen transitions");
+    setSystemClockMode(SystemClockMode::Manual);
+    check(!synchronizeGpsClock(1789309921000ull),"manual mode ignores GPS time");
+    uint64_t manual_utc=0;
+    check(!systemClockUtcNow(manual_utc) &&
+          setManualClockLocal({2026,11,26,10,45,38}) && systemClockUtcNow(manual_utc),
+          "manual local minute establishes the shared clock without GPS");
+    LocalDateTime manual_local{};
+    check(localDateTime(manual_utc,9,manual_local) && manual_local.second==0 && manual_local.minute==45,
+          "manual entry drops seconds before starting the clock");
+    const uint64_t gps_candidate=1789309921456ull;
+    check(setManualClockFromGps(gps_candidate) && systemClockUtcNow(manual_utc) &&
+          manual_utc>=gps_candidate && manual_utc<gps_candidate+1000,
+          "explicit GPS acquisition preserves subsecond UTC while remaining in manual mode");
+    setSystemClockMode(SystemClockMode::Gps);
+    calls.clear();
+    check(synchronizeGpsClock(1789309921000ull),"system clock accepts UTC before logging");
+    check(app->setScreen(ScreenId::Settings) && app->ui_.model_.snapshot().page==SettingsPage::ClockWait,
+          "a clock update during screen transition cannot expose normal settings before startup");
+    app->gpsState().boot_stage_=AppBootStage::WaitClock;
+    app->storage_started_=true;
+    check(app->clockReady() && app->beginMode() &&
+          app->screen_==ScreenId::Boot && app->gpsState().boot_stage_==AppBootStage::NeedSdDecision &&
+          calls.size()==1 && calls.front()==MessageKind::ActivateStorage,
+          "a valid clock returns to Boot and activates Storage before the SD checks");
+    check(app->setScreen(ScreenId::GpsLogger),"open GPS controls for recording tests");
+    calls.clear();
     operation(LogAction::Start);check(app->data_.recording.state==RecordingState::Starting && app->data_.storage.log.open,"Start opens session");
     check(calls.size()==2 && calls[0]==MessageKind::StartGpsReception && calls[1]==MessageKind::OpenLogSession,"GPS starts before session");
     sample(1);check(app->data_.recording.state==RecordingState::Recording && app->data_.storage.log.accepted==1,"next fixed sample records");
@@ -566,7 +612,7 @@ int main(){
     // and the display is dark. No test substitutes the App scheduling logic.
     static GpsApplication alarm_instance;app=&alarm_instance;
     check(app->results_.initialize() && app->notifications_.initialize() && app->ui_.initialize() && app->gps_.initialize() && app->storage_.initialize(),"alarm App queues");
-    app->screen_=ScreenId::LogPoint;app->generation_=1;
+    app->screen_=ScreenId::LogPoint;app->generation_=1;app->mode_started_=true;
     app->data_.settings=defaultSettings();app->data_.settings.dataset=1;
     app->data_.settings.power_level=power::Level::Maximum;
     app->setDisplayMode(DisplayMode::Background);
@@ -622,6 +668,21 @@ int main(){
     check(last_audio.tone==alarm::Tone::Falling && alarm_ui.snapshot().action.kind==ActionKind::None,"next tone replaces active preview and is acknowledged");
     app->stopAlarm();
     std::puts("PASS: production App alarms use live GPS on dark replay screen, async ownership, quiet baseline, cell thresholds/mute/wake, SD failure and audition");
+    setSystemClockMode(SystemClockMode::Manual);
+    app->screen_=ScreenId::Settings;app->data_.settings.clock_mode=SystemClockMode::Manual;
+    app->clock_acquire_pending_=app->clock_acquire_ready_=true;
+    app->clock_acquire_started_ms_=host_tick;
+    app->clock_sample_at_ms_=host_tick;app->clock_sample_utc_ms_=gps_candidate;
+    app->data_.clock_acquire=ClockAcquireState::Waiting;
+    app->processClockAcquisition();
+    check(!app->clock_acquire_pending_ && app->data_.clock_acquire==ClockAcquireState::Applied &&
+          systemClockUtcNow(manual_utc) && manual_utc>=gps_candidate && manual_utc<gps_candidate+1000,
+          "App applies a fresh GPS sample at full precision without leaving Manual mode");
+    app->clock_acquire_pending_=true;app->clock_acquire_ready_=false;
+    app->clock_acquire_started_ms_=host_tick-10000;app->data_.clock_acquire=ClockAcquireState::Waiting;
+    app->processClockAcquisition();
+    check(!app->clock_acquire_pending_ && app->data_.clock_acquire==ClockAcquireState::TimedOut,
+          "one-shot acquisition times out after ten seconds without changing the clock");
     hostQueueHook=nullptr;std::filesystem::remove_all(directory);
     std::puts("PASS: production App logging, GPS pause/stop/restart, fresh epochs, async close, filename, failures and wake");
 }

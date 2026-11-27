@@ -2,13 +2,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "../../utils/CivilTime.h"
 
 namespace geoputer {
-inline bool leapYear(unsigned year) { return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0); }
-inline unsigned monthDays(unsigned year, unsigned month) {
-    constexpr unsigned days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
-    return month >= 1 && month <= 12 ? days[month - 1] + (month == 2 && leapYear(year)) : 0;
-}
 inline bool nmeaEpochMs(const char* date, uint32_t utc_ms, uint64_t& out) {
     if (std::strlen(date) != 6 || utc_ms >= 86400000) return false;
     for (unsigned i = 0; i < 6; ++i) if (date[i] < '0' || date[i] > '9') return false;
@@ -23,17 +19,11 @@ inline bool nmeaEpochMs(const char* date, uint32_t utc_ms, uint64_t& out) {
     out = days * 86400000ull + utc_ms;
     return true;
 }
-inline bool formatJstFilenameTime(uint64_t utc_ms, char* out, size_t size) {
-    if (utc_ms == UINT64_MAX || utc_ms / 86400000ull >= 2932897) return false;
-    const uint64_t local = utc_ms / 1000 + 9 * 3600;
-    uint64_t days = local / 86400;
-    unsigned year = 1970, month = 1;
-    while (days >= (leapYear(year) ? 366u : 365u)) { days -= leapYear(year) ? 366 : 365; ++year; }
-    if (year > 9999) return false;
-    while (days >= monthDays(year, month)) { days -= monthDays(year, month); ++month; }
-    const unsigned seconds = static_cast<unsigned>(local % 86400);
-    std::snprintf(out, size, "%04u%02u%02u_%02u%02u%02u", year, month, static_cast<unsigned>(days+1),
-                  seconds/3600, seconds/60%60, seconds%60);
+inline bool formatLocalFilenameTime(uint64_t utc_ms, int8_t offset_hours, char* out, size_t size) {
+    LocalDateTime local{};
+    if (!localDateTime(utc_ms, offset_hours, local) || size < 16) return false;
+    std::snprintf(out, size, "%04u%02u%02u_%02u%02u%02u", local.year, local.month, local.day,
+                  local.hour, local.minute, local.second);
     return true;
 }
 }  // namespace geoputer

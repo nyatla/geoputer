@@ -23,6 +23,13 @@ struct UiSettingsResources {
     bool editing=false,card_info=false;
     uint8_t usb_mode=0; // BootMode candidate: 0 GPS, 1 USB, 2 Wi-Fi.
     uint8_t edit_value=0,edit_original=0;
+    ManualClockInput clock_input{};
+    int8_t clock_offset_hours=9;
+    uint8_t clock_field=0;
+    bool clock_prompt=false;
+    bool clock_gate=false;
+    bool clock_gps_fallback=false;
+    bool clock_attempted=false;
 };
 // UI alone owns these resources. Two image arrays remain at fixed addresses.
 // Screen entry hides old images and resets local state; pending loans survive.

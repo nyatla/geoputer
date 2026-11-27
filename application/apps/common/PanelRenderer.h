@@ -21,6 +21,7 @@ private:
  template<class Model>void present(const Model& model,bool wifi);
  void drawUsb(const UsbUiModel& model);
  void drawWifi(const WifiUiModel& model);
+ void drawClock(const ClockEntryModel& model, UiLanguage language);
  M5GFX& display_;UiCanvas frame_;PixelFont font_;const wifi::QrCode* wifi_qr_=nullptr;
 };
 }

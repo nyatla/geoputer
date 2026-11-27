@@ -98,6 +98,19 @@ void ui() {
     GpsUiModel leave; stageUsb(leave);leave.keyPressed(UiKey::Escape,30);leave.keyPressed(UiKey::Enter,31);
     check(!leave.systemUsbMode(),"leaving System discards unsaved draft");
     UsbUiModel usb; usb.update(UsbUiData{},0);
+    UsbUiData clock_wait{};
+    clock_wait.clock.required=true;
+    clock_wait.clock.waiting_gps=true;
+    clock_wait.clock.hint_valid=true;
+    clock_wait.clock.hint={2026,11,26,12,34};
+    UsbUiModel gated;gated.update(clock_wait,0);
+    gated.key(UiKey::Enter);
+    check(gated.action().kind==UsbActionKind::None,"USB export is blocked before clock acquisition");
+    gated.key(UiKey::Escape);
+    for(unsigned i=0;i<6;++i)gated.key(UiKey::Down);
+    gated.key(UiKey::Enter);
+    check(gated.action().kind==UsbActionKind::SetClock && gated.action().clock.time.year==2026,
+          "USB manual clock input is sent to the application");
     check(!usb.confirming() && usb.usbPage()==UsbPage::Menu, "USB boot shows menu independent of GIS");
     usb.tick(2); usb.tick(100000);
     check(usb.action().kind == UsbActionKind::None && !usb.confirming(), "USB menu never sleeps automatically");

@@ -5,6 +5,7 @@
 namespace geoputer {
 
 inline bool operationSettingEnabled(const UiData& data, unsigned row) {
+    if (row == OperationRowCount-1) return data.settings.clock_mode == SystemClockMode::Manual;
     return row < OperationRowCount && !data.storage.busy &&
         settingEditable(operationSettingIndex(row));
 }

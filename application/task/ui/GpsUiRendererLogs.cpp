@@ -82,14 +82,18 @@ void GpsUiRenderer::drawLogBrowser(const GpsUiModel& model, const UiSnapshot& co
         } else if(!view.loading) {
             text(4,43,"POINTS");std::snprintf(line,sizeof(line),"%lu",static_cast<unsigned long>(view.summary.records));valueText(68,236,43,line);
             text(4,55,"SIZE");std::snprintf(line,sizeof(line),"%llu B",static_cast<unsigned long long>(view.summary.bytes));valueText(68,236,55,line);
-            char date[24];formatLogDateTime(view.summary.first_utc,date,sizeof(date));text(4,67,"FROM");valueText(44,236,67,date);
-            formatLogDateTime(view.summary.last_utc,date,sizeof(date));text(4,79,"TO");valueText(44,236,79,date);
+            char date[24];formatLogDateTime(view.summary.first_utc,date,sizeof(date),settings.utc_offset_hours);text(4,67,"FROM");valueText(44,236,67,date);
+            formatLogDateTime(view.summary.last_utc,date,sizeof(date),settings.utc_offset_hours);text(4,79,"TO");valueText(44,236,79,date);
             text(4,91,"SPAN");
             if(view.summary.first_utc!=UINT64_MAX && view.summary.last_utc!=UINT64_MAX && view.summary.last_utc>=view.summary.first_utc) {
                 const auto seconds=(view.summary.last_utc-view.summary.first_utc)/1000;
                 std::snprintf(line,sizeof(line),"%llu:%02u:%02u",static_cast<unsigned long long>(seconds/3600),unsigned(seconds/60%60),unsigned(seconds%60));
             } else std::strcpy(line,"--");
-            valueText(44,236,91,line);text(4,103,view.summary.tail?"JST / INCOMPLETE TAIL":"JST / SAVED POINTS",view.summary.tail?TFT_YELLOW:TFT_LIGHTGREY);
+            valueText(44,236,91,line);
+            std::snprintf(line,sizeof(line),"UTC%c%02d / %s",settings.utc_offset_hours<0?'-':'+',
+                          settings.utc_offset_hours<0?-settings.utc_offset_hours:settings.utc_offset_hours,
+                          view.summary.tail?"INCOMPLETE TAIL":"SAVED POINTS");
+            text(4,103,line,view.summary.tail?TFT_YELLOW:TFT_LIGHTGREY);
         }
         if(!view.loading && view.error!=LogReadError::None) {
             if(statistics && view.error==LogReadError::Corrupt) {
@@ -124,8 +128,10 @@ void GpsUiRenderer::drawLogBrowser(const GpsUiModel& model, const UiSnapshot& co
         std::snprintf(line,sizeof(line),"%lu/%lu",static_cast<unsigned long>(view.summary.records?view.index+1:0),static_cast<unsigned long>(view.summary.records));
         valueText(52,gps_header::TitleRight,SettingsLayout::HeaderTextY,line);
         if(view.point.valid) {
-            char date[24]; formatLogDateTime(view.point.fields&GpsTime?view.point.utc_epoch_ms:UINT64_MAX,date,sizeof(date));
-            std::snprintf(line,sizeof(line),"%s%s",date,view.point.fields&GpsTime?" JST":""); text(4,27,line);
+            char date[24]; formatLogDateTime(view.point.fields&GpsTime?view.point.utc_epoch_ms:UINT64_MAX,date,sizeof(date),settings.utc_offset_hours);
+            std::snprintf(line,sizeof(line),"%s UTC%c%02d",date,settings.utc_offset_hours<0?'-':'+',
+                          settings.utc_offset_hours<0?-settings.utc_offset_hours:settings.utc_offset_hours);
+            text(4,27,line);
             text(4,43,"LAT");std::snprintf(line,sizeof(line),"%+.6f",view.point.latitude);valueText(28,116,43,line);
             text(124,43,"LON");std::snprintf(line,sizeof(line),"%+.6f",view.point.longitude);valueText(148,236,43,line);
             if(view.point.fields&GpsSpeed) std::snprintf(line,sizeof(line),"%.1f",view.point.speed_kmh); else std::snprintf(line,sizeof(line),"--");

@@ -17,7 +17,7 @@ public:
     LogWriter(const LogWriter&) = delete;
     LogWriter& operator=(const LogWriter&) = delete;
     void setDrive(uint8_t drive) { file_.setDrive(drive); }
-    LogError open(uint64_t session, uint64_t created);
+    LogError open(uint64_t session, uint64_t created, int8_t utc_offset_hours = 9);
     LogError append(const LogCommand& command, uint32_t now_ms = 0);
     LogError requestFlush(uint64_t session, uint32_t boundary, bool close);
     bool flush(uint32_t now);
@@ -37,7 +37,7 @@ public:
     TemporaryPath path() const {const auto name=retainedName();return name.empty()?TemporaryPath{}:directory_.path(name);}
     uint32_t retries = 0;
 private:
-    bool createFile(uint64_t session, uint64_t first_utc);
+    bool createFile(uint64_t created);
     [[gnu::noinline]] bool writeHeader(uint64_t session,uint64_t created);
     bool sameSessionExists(uint64_t session, bool& io_error);
     void changed() { if (!++state_.revision) ++state_.revision; }  // Caller holds lock_.
@@ -50,7 +50,8 @@ private:
     StorageObserver* observer_;
     LogFile file_;
     LogSnapshot state_{};
-    uint64_t created_ = UINT64_MAX, first_utc_ = UINT64_MAX;
+    uint64_t created_ = UINT64_MAX;
+    int8_t utc_offset_hours_ = 9;
     bool flush_requested_ = false, header_saved_ = false;
 };
 }  // namespace geoputer

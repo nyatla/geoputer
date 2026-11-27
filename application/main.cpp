@@ -5,7 +5,7 @@
 #include "utils/Console.h"
 #include "task/storage/usb/UsbStorage.h"
 #include "task/storage/SettingsStore.h"
-#include "utils/GpsClock.h"
+#include "utils/SystemClock.h"
 #include <USB.h>
 #include <esp_mac.h>
 #include <esp_heap_caps.h>
@@ -20,7 +20,7 @@ uint32_t memory_report_at = 0;
 
 void setup() {
     geoputer::holdUnusedLoraInReset(); // Before NVS, USB, UI, GPS or SD initialization.
-    geoputer::initializeGpsClock();
+    geoputer::initializeSystemClock();
     geoputer::BootMode mode;
     const bool valid_mode = geoputer::loadBootMode(mode);
     const bool usb_mode = mode == geoputer::BootMode::UsbStorage;
@@ -52,12 +52,7 @@ void setup() {
         if (usb_mode) tud_disconnect();
     }
     ready = application.begin(mode);
-    if (usb_mode) {
-        // Enumerate once SD initialization has completed, even on NO SD, so
-        // the host never caches the transient startup state as an empty drive.
-        vTaskDelay(pdMS_TO_TICKS(150));
-        tud_connect();
-    }
+    // USB mode enumerates from UsbApplication after the clock gate and SD setup.
     if (!valid_mode) geoputer::Console.println("[BOOT] invalid mode flag; using GPS logger");
     geoputer::Console.println(ready ? "[APP] selected boot mode started" : "[APP] initialization failed");
 }

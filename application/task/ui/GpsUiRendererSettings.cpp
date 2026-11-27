@@ -164,6 +164,8 @@ void GpsUiRenderer::drawSettings(const GpsUiModel& model, const UiSnapshot& cont
     const char* title = model.cardInfo() ? "CARD INFO" :
                         content.page == SettingsPage::Root ? (data.boot.maintenance ? "MAINTENANCE" : "SETTINGS") :
                         content.page == SettingsPage::Operation ? "OPERATION" :
+                        content.page == SettingsPage::Clock ? "SET CLOCK" :
+                        content.page == SettingsPage::ClockWait ? "TIME SYNC" :
                         content.page == SettingsPage::System ? "SYSTEM" :
                         content.page == SettingsPage::Storage ? "STORAGE" :
                         content.page == SettingsPage::Alarm ? "ALERTS" :
@@ -240,6 +242,46 @@ void GpsUiRenderer::drawSettings(const GpsUiModel& model, const UiSnapshot& cont
         if (help[0]) {
             notice(help);
         }
+    } else if (content.page == SettingsPage::ClockWait) {
+        item(4,29,japanese?"GPS時刻を待機中":"Waiting for GPS time",TFT_YELLOW);
+        item(4,57,japanese?"受信後に自動で開始":"Starts after reception",TFT_WHITE);
+        text(4,91,japanese?"ESC: 手動設定  0: 設定":"ESC: set time  0: settings",TFT_LIGHTGREY);
+    } else if (content.page == SettingsPage::Clock) {
+        static const char* ja[]={"タイムゾーン","年月日","時刻","GPS時刻取得","時刻を設定"};
+        static const char* en[]={"Time zone","Date","Time","Get GPS time","Set now"};
+        const auto& input=model.clockInput();
+        const unsigned first=SettingsLayout::firstVisible(content.selected_setting,5);
+        for(unsigned visible=0;visible<SettingsLayout::VisibleRows && first+visible<5;++visible) {
+            const unsigned row=first+visible;
+            const int y=SettingsLayout::FirstRowY+visible*SettingsLayout::RowStep;
+            const bool selected=row==content.selected_setting;
+            item(4,y,selected?">":" ",TFT_CYAN);
+            item(SettingsLayout::LabelX,y,row==3 && model.clockPrompt() && data.settings.clock_mode==SystemClockMode::Gps?
+                (japanese?"GPS時刻を待つ":"Wait for GPS"):(japanese?ja[row]:en[row]),selected?TFT_CYAN:TFT_WHITE);
+            if(row<3) {
+                if(row==0) {
+                    const int offset=model.clockOffsetHours();
+                    std::snprintf(line,sizeof(line),"UTC%c%02d:00",offset<0?'-':'+',offset<0?-offset:offset);
+                } else if(row==1) {
+                    std::snprintf(line,sizeof(line),"%04u-%02u-%02u",input.year,input.month,input.day);
+                } else {
+                    std::snprintf(line,sizeof(line),"%02u:%02u",input.hour,input.minute);
+                }
+                const int x=SettingsLayout::ValueRight-PixelFont::width(line,TextRole::Ascii8x16);
+                font_.draw(frame_,x,y,line,TextRole::Ascii8x16,selected?TFT_CYAN:TFT_WHITE);
+                if(selected && row>0) {
+                    const unsigned offset=row==1?(model.clockField()==0?0:model.clockField()==1?5:8):
+                        model.clockField()==0?0:3;
+                    const unsigned length=row==1 && model.clockField()==0?4:2;
+                    char field[5]{};
+                    std::memcpy(field,line+offset,length);
+                    font_.draw(frame_,x+static_cast<int>(offset)*8,y,field,TextRole::Ascii8x16,TFT_YELLOW);
+                }
+            }
+        }
+        text(4,110,data.clock_acquire==ClockAcquireState::Waiting?"WAIT GPS TIME (10S)":
+            data.clock_acquire==ClockAcquireState::TimedOut && model.clockAttempted()?"GPS TIMEOUT":
+            model.clockPrompt()?"TIME REQUIRED":"SECONDS = 00",TFT_LIGHTGREY);
     } else if (content.page == SettingsPage::Operation) {
         const unsigned first = SettingsLayout::firstVisible(content.selected_setting, OperationRowCount);
         for (unsigned visible = 0; visible < SettingsLayout::VisibleRows && first + visible < OperationRowCount; ++visible) {
@@ -251,10 +293,12 @@ void GpsUiRenderer::drawSettings(const GpsUiModel& model, const UiSnapshot& cont
             const uint16_t color = !enabled ? TFT_DARKGREY : selected ? (model.editDirty()?TFT_YELLOW:TFT_CYAN) : TFT_WHITE;
             item(4, y, selected ? ">" : " ", TFT_CYAN);
             item(SettingsLayout::LabelX, y, settingsOperationLabel(language, row), color);
-            char value[24];
-            settingsValueText(language, setting, selected && model.editing() ? model.editValue() : settingValue(settings, setting), value, sizeof(value));
-            const auto value_role = setting == static_cast<unsigned>(SettingId::Language) ? TextRole::Ascii8x16 : item_role;
-            font_.draw(frame_, SettingsLayout::ValueRight - PixelFont::width(value, value_role), y, value, value_role, !enabled?color:selected&&model.editDirty()?TFT_YELLOW:TFT_CYAN);
+            if(setting!=static_cast<unsigned>(SettingId::Count)) {
+                char value[24];
+                settingsValueText(language, setting, selected && model.editing() ? model.editValue() : settingValue(settings, setting), value, sizeof(value));
+                const auto value_role = setting == static_cast<unsigned>(SettingId::Language) || setting == static_cast<unsigned>(SettingId::UtcOffset) || setting == static_cast<unsigned>(SettingId::ClockMode) ? TextRole::Ascii8x16 : item_role;
+                font_.draw(frame_, SettingsLayout::ValueRight - PixelFont::width(value, value_role), y, value, value_role, !enabled?color:selected&&model.editDirty()?TFT_YELLOW:TFT_CYAN);
+            }
         }
         std::snprintf(line, sizeof(line), "%u/%u", content.selected_setting + 1u, OperationRowCount);
         text(4, LivePlaceLayout::LogY, line, TFT_WHITE);
@@ -284,7 +328,10 @@ void GpsUiRenderer::drawSettings(const GpsUiModel& model, const UiSnapshot& cont
                  licenseLine(model.licenseOffset() + row));
         }
     }
-    if (!model.confirming() && showsSettingsStatus(content.page)) {
+    if (content.page==SettingsPage::Clock && data.message[0]) {
+        frame_.fillRect(0,106,240,12,TFT_BLACK);
+        text(4,108,settingsMessage(language,data.message),TFT_YELLOW);
+    } else if (!model.confirming() && showsSettingsStatus(content.page)) {
         const bool settings_error = data.storage.settings_state == SettingsState::Failed ||
                                     data.storage.settings_state == SettingsState::Unavailable ||
                                     data.storage.settings_state == SettingsState::Invalid;

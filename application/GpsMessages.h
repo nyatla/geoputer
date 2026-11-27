@@ -42,6 +42,8 @@ union UiRequestPayload {
 };
 union StorageRequestPayload {
     StorageCommand storage_command;
+    ManualClockInput clock_hint;
+    int8_t clock_offset_hours;
     PlaceRequest place_request;
     LogCommand log;
     LogReadRequest log_read;

@@ -56,7 +56,7 @@ void statisticsTests(const std::string& dir) {
     LogStatisticsAccumulator one;one.add(a);check(one.value.distance_m==0,"one point has zero distance");
     a.latitude=90;one.add(a);check(std::isfinite(one.value.distance_m),"polar distances remain finite");
     // A retained writer uses its existing FIL. Closing it during the scan is safe.
-    LogWriter writer(dir);check(writer.open(654,UINT64_MAX)==LogError::None,"statistics active writer");
+    LogWriter writer(dir);check(writer.open(654,0)==LogError::None,"statistics active writer");
     for(unsigned n=0;n<25;++n) {LogCommand command{};command.session_id=654;command.sample_seq=n+1;command.fix=fix(n);check(writer.append(command)==LogError::None,"stats writer append");}
     check(writer.requestFlush(654,25,false)==LogError::None && writer.flush(1),"save statistics input");
     const auto active_name=std::filesystem::path(std::string(writer.path().view())).filename().string();std::strcpy(req.name,active_name.c_str());req.session_id=654;
@@ -166,8 +166,9 @@ void readTests(const std::string& dir) {
     check(!decodeLogRecord(record,decoded),"valid CRC does not permit noncanonical invalid fields");
     file(path,1);{ std::fstream out(path,std::ios::binary|std::ios::in|std::ios::out);uint8_t header[512];encodeLogHeader(header,100,0);logPut(header+8,2,2);logPut(header+508,logCrc32(header,508),4);out.write(reinterpret_cast<char*>(header),512); }
     req.kind=LogReadKind::Summary;check(run(reader,req).error==LogReadError::Unsupported,"future file version is not parsed as v1");
-    char text[32];formatLogDateTime(1789309921000ull,text,sizeof(text));check(std::strcmp(text,"2026-09-13 23:32:01")==0,"viewer dates use JST");
-    formatLogDateTime(UINT64_MAX,text,sizeof(text));check(std::strcmp(text,"--")==0,"unknown time is never replaced with current time");
+    char text[32];formatLogDateTime(1789309921000ull,text,sizeof(text),9);check(std::strcmp(text,"2026-09-13 23:32:01")==0,"viewer dates use configured UTC+9");
+    formatLogDateTime(1789309921000ull,text,sizeof(text),-5);check(std::strcmp(text,"2026-09-13 09:32:01")==0,"viewer uses configured negative offset");
+    formatLogDateTime(UINT64_MAX,text,sizeof(text),9);check(std::strcmp(text,"--")==0,"unknown time is never replaced with current time");
 }
 void activeTests(const std::string& dir) {
     LogWriter writer(dir);check(writer.open(100,0)==LogError::None,"active log opens");
@@ -251,7 +252,7 @@ void deleteTests(const std::string& dir) {
         check(failed.error==LogReadError::DeleteFailed && fs::exists(path) && !activity.depth,
               "unlink failure preserves the file and reports a delete-specific error");
     }
-    LogWriter writer(dir);check(writer.open(900,UINT64_MAX)==LogError::None,"writer for protected deletion");
+    LogWriter writer(dir);check(writer.open(900,0)==LogError::None,"writer for protected deletion");
     LogCommand initial{};initial.session_id=900;initial.sample_seq=1;initial.fix=fix(0);
     initial.fix.fields&=~GpsTime;initial.fix.utc_epoch_ms=UINT64_MAX;
     check(writer.append(initial)==LogError::None && writer.flush(500),"create and save an undated active log");

@@ -7,7 +7,8 @@ with tempfile.TemporaryDirectory(prefix='geoputer-logger-app-') as d:
         'application/task/gps/GpsReceiver.cpp','application/task/gps/NmeaParser.cpp',
         *[str(p.relative_to(r)) for p in sorted((r/'application/task/ui').glob('GpsUiModel*.cpp'))],
         'application/task/ui/SettingsText.cpp','application/task/ui/LicenseText.cpp','application/Settings.cpp',
-        'application/task/storage/log/LogWriter.cpp','application/task/storage/log/LogReader.cpp','application/task/storage/export/LogExporter.cpp']
+        'application/task/storage/log/LogWriter.cpp','application/task/storage/log/LogReader.cpp','application/task/storage/export/LogExporter.cpp',
+        'application/utils/SystemClock.cpp']
     binary=Path(d)/'logger-app'
     subprocess.run(['g++','-std=c++17','-O1','-Wall','-Wextra','-Werror','-pedantic','-fno-access-control',
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=undefined','-fno-sanitize-recover=all',

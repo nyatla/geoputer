@@ -5,9 +5,9 @@
 
 namespace geoputer {
 
-// GPS UTC is anchored to a monotonic timer. Reception loss does not erase the
-// clock. The boot path may restore this state from an RTC snapshot.
-class GpsClockState {
+// UTC from GPS or manual entry is anchored to a monotonic timer. Reception
+// loss does not erase the clock. Boot may restore an RTC snapshot.
+class SystemClockState {
 public:
     bool known() const { return known_; }
 

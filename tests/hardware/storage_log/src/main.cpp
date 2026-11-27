@@ -148,9 +148,9 @@ void setup() {
             check(writer.append(point)==LogError::None && writer.flush(millis()),"save same-second session"); created.push_back(std::string(writer.path().view()));
             check(std::string(writer.path().view()).find("_1.gps.dat")!=std::string::npos,"exclusive create suffix");
             check(writer.requestFlush(session+1,1,true)==LogError::None && writer.flush(millis()),"close second session");
-            check(writer.open(session+2,UINT64_MAX)==LogError::None,"open empty session");
+            check(writer.open(session+2,utc)==LogError::None,"open empty session");
             check(writer.requestFlush(session+2,0,true)==LogError::None && writer.flush(millis()) && std::string(writer.path().view()).empty(),"empty session has no file");
-            check(writer.open(session+3,UINT64_MAX)==LogError::None,"open concurrent ring session");
+            check(writer.open(session+3,utc)==LogError::None,"open concurrent ring session");
             point.session_id=session+3;
             for(unsigned n=1;n<=40;++n) {
                 point.sample_seq=n; point.fix.utc_epoch_ms=n*1000ull;

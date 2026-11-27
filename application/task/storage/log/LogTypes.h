@@ -26,6 +26,7 @@ struct LogCommand {
     uint64_t session_id;
     uint64_t created_utc_ms;
     uint32_t sample_seq;
+    int8_t utc_offset_hours = 9; // Captured when the session starts; point times remain UTC.
     GpsFix fix;
 };
 struct RecordingSnapshot {

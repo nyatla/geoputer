@@ -97,7 +97,7 @@ void settingsTests() {
     b[11]=0x20;invalid=hash(b,sizeof(b)-4);for(unsigned i=0;i<4;++i)b[sizeof(b)-4+i]=invalid>>(8*i);
     check(!decodeSettings(b,sizeof(b),result),"reject reserved upper bits");
     encodeSettings(s,id,b);uint8_t legacy[PreviousSettingsRecordSize];std::memcpy(legacy,b,sizeof(legacy));
-    legacy[2]=5;legacy[8]=1;auto crc=hash(legacy,sizeof(legacy)-4);for(unsigned i=0;i<4;++i)legacy[sizeof(legacy)-4+i]=crc>>(8*i);
+    legacy[2]=5;legacy[3]=9;legacy[8]=1;legacy[9]=s.gps_mode;auto crc=hash(legacy,sizeof(legacy)-4);for(unsigned i=0;i<4;++i)legacy[sizeof(legacy)-4+i]=crc>>(8*i);
     check(decodeSettings(legacy,sizeof(legacy),result,restored) && result.volume==4 && !result.dataset && restored.empty(),"v5 migration clears numeric selection and retains volume");
 }
 void uiTests() {

@@ -1,23 +1,26 @@
 #include "../../utils/Console.h"
 #include "GpsTask.h"
 #include "../../utils/SyncClient.h"
-#include "../../utils/GpsClock.h"
+#include "../../utils/SystemClock.h"
 
 namespace geoputer {
+
+void GpsTask::startReceiver() {
+    if (ready_) return;
+    // Fixed Mesh Kit wiring. No GNSS configuration/reset commands or LoRa initialization.
+    const bool buffer_ready = serial_.setRxBufferSize(2048) != 0;
+    if (buffer_ready) serial_.begin(115200, SERIAL_8N1, 15, 13);
+    ready_ = buffer_ready && static_cast<bool>(serial_);
+    if (ready_) receiver_.begin(taskTimeMs());
+    Console.printf("[GPS] UART %s RX=15 TX=13 baud=115200\n", ready_ ? "ready" : "failed");
+}
 
 void GpsTask::handle(const GpsRequest& request) {
     if (request.source != TaskId::Application || request.request_id == 0) return;
     prepareSyncReturn(pending_return_, TaskId::GPS, request, ++sequence_);
     auto& result = pending_return_.payload.result;
     if (request.kind == MessageKind::StartGpsReception) {
-        if (!ready_) {
-            // Fixed Mesh Kit wiring. No GNSS configuration/reset commands or LoRa initialization.
-            const bool buffer_ready = serial_.setRxBufferSize(2048) != 0;
-            if (buffer_ready) serial_.begin(115200, SERIAL_8N1, 15, 13);
-            ready_ = buffer_ready && static_cast<bool>(serial_);
-            if (ready_) receiver_.begin(taskTimeMs());
-            Console.printf("[GPS] UART %s RX=15 TX=13 baud=115200\n", ready_ ? "ready" : "failed");
-        }
+        startReceiver();
         result.status = ready_ ? OperationStatus::Ok : OperationStatus::Unavailable;
     } else if (request.kind == MessageKind::GetGpsStatus) {
         result.status = ready_ ? OperationStatus::Ok : OperationStatus::Unavailable;
@@ -28,12 +31,12 @@ void GpsTask::handle(const GpsRequest& request) {
 }
 
 void GpsTask::sendReturn() {
-    if (has_return_ && sendSpeculative(results_, pending_return_) == SpeculativeResult::Queued) has_return_ = false;
+    if (has_return_ && results_ && sendSpeculative(*results_, pending_return_) == SpeculativeResult::Queued) has_return_ = false;
     // Retain the completed value on queue-full; reception continues without repeating the operation.
 }
 
 void GpsTask::notify() {
-    if (!receiver_.changed()) return;
+    if (!notifications_ || !receiver_.changed()) return;
     AppNotification event{};
     event.kind = receiver_.sampleChanged() ? MessageKind::GpsSampleReady : MessageKind::GpsStatusChanged;
     event.source = TaskId::GPS;
@@ -44,7 +47,7 @@ void GpsTask::notify() {
         if constexpr (config::DetailedDiagnostics) ++coalesced_;  // Retain the latest snapshot when the notification queue is full.
         failed_revision_ = 0;
     }
-    if (sendSpeculative(notifications_, event) == SpeculativeResult::Queued) {
+    if (sendSpeculative(*notifications_, event) == SpeculativeResult::Queued) {
         failed_revision_ = 0;
         receiver_.notificationSent();
     } else {
@@ -53,13 +56,14 @@ void GpsTask::notify() {
 }
 
 void GpsTask::run() {
+    if (clock_only_) startReceiver();
     TickType_t wake = xTaskGetTickCount();
     uint32_t received_bytes = 0;
     uint32_t diagnostic_at = taskTimeMs();
     for (;;) {
-        sendReturn();
+        if (!clock_only_) sendReturn();
         GpsRequest request{};
-        if (!has_return_ && inbox().receive(request)) {
+        if (!clock_only_ && !has_return_ && inbox().receive(request)) {
             handle(request);
             sendReturn();
         }
@@ -80,7 +84,8 @@ void GpsTask::run() {
                 if ((sample.fix.fields & GpsTime) && sample.fix.utc_epoch_ms != UINT64_MAX)
                     synchronizeGpsClock(sample.fix.utc_epoch_ms);
             }
-            notify();
+            if (!clock_only_) notify();
+            else receiver_.notificationSent();
             if (config::DetailedDiagnostics && now - diagnostic_at >= 5000) {
                 diagnostic_at = now;
                 Console.printf("[GPS] RX=%lu NMEA=%lu rejected=%lu coalesced=%lu state=%s\n",
@@ -90,7 +95,7 @@ void GpsTask::run() {
                               static_cast<unsigned long>(coalesced_), gpsReceptionName(receiver_.snapshot().reception));
             }
         }
-        vTaskDelayUntil(&wake, pdMS_TO_TICKS(5));
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(20));
     }
 }
 

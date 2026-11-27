@@ -5,6 +5,7 @@
 #include "GpsUiRenderer.h"
 #include "KeyBindings.h"
 #include "../../utils/SyncClient.h"
+#include "../../utils/SystemClock.h"
 #include "../../hardware/AdvKeyboardReader.h"
 
 namespace geoputer {
@@ -197,11 +198,14 @@ void GpsUiTask::run() {
                 model_.keyPressed(up ? UiKey::Up : UiKey::Down, now);
                 repeat_at = now + 100;
             }
+            uint64_t utc_epoch_ms = 0;
+            const bool clock_known = systemClockUtcNow(utc_epoch_ms);
+            model_.setClockUtc(clock_known, utc_epoch_ms);
             model_.tick(now);
             if (!clock_reported && model_.clock().known()) {
                 char clock_text[9];
                 model_.clock().format(clock_text, sizeof(clock_text));
-                Console.printf("[UI] clock=%s JST (initial GPS time)\n", clock_text);
+                Console.printf("[UI] clock=%s local (system clock)\n", clock_text);
                 clock_reported = true;
             }
         }

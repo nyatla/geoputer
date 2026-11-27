@@ -1,13 +1,15 @@
 #pragma once
 #include "UsbMessages.h"
 #include "../common/PanelModel.h"
+#include "../common/ClockEntryModel.h"
 namespace geoputer {
 class UsbUiModel:public PanelModel<UsbUiData,UsbUiAction> {
 public:
  void update(const UsbUiData& next,uint32_t processed,ActionResult result=ActionResult::Applied){
   const auto previous=data_.storage.export_job.phase;const bool rejected=processed==action_.id && result==ActionResult::Rejected;
+  clock_.update(next.clock,rejected);
   if(await_page_&&!next.browse().loading&&next.browse().revision!=data_.browse().revision){selected_=page_direction_==LogListDirection::Older?0:next.browse().count?next.browse().count-1:0;await_page_=false;}
-  updateData(next,processed);if(rejected)page_=return_page_;
+  updateData(next,processed);if(next.clock.required)return;if(rejected)page_=return_page_;
   const auto phase=next.storage.export_job.phase;
   if(phase!=previous || (!pending() && page_==UsbPage::Busy)) {
    switch(phase){case ExportPhase::Idle:page_=UsbPage::Menu;selected_=0;break;case ExportPhase::Preparing:case ExportPhase::Publishing:page_=UsbPage::Busy;break;
@@ -16,9 +18,11 @@ public:
   if(page_==UsbPage::Files && !next.browse().loading && selected_>=next.browse().count)selected_=next.browse().count?next.browse().count-1:0;
  }
  UsbPage usbPage()const{return page_;}uint8_t usbFile()const{return file_;}
+ const ClockEntryModel& clockEntry()const{return clock_;}
  struct Snapshot{uint8_t selected_setting;};Snapshot snapshot()const{return {selected_};}
  bool accepting()const{return !pending() && !data_.storage.restart_ready;}
  UiShortcutGuide shortcutGuide()const {
+  if(data_.clock.required)return clock_.guide();
   const auto active=accepting();if(confirming())return dialogGuide(active);UiShortcutGuide row;
   if(page_==UsbPage::Busy||page_==UsbPage::Progress)return row;
   row.key(UiKey::Escape,active);row.group();const auto& view=data_.browse();
@@ -30,6 +34,7 @@ public:
   return row;
  }
  void key(UiKey k){if(k==UiKey::Back)k=UiKey::Escape;if(!accepting())return;
+  if(data_.clock.required){if(clock_.key(k)){beginAction();action_.kind=UsbActionKind::SetClock;action_.clock=clock_.value();}changed();return;}
   if(dialog_.active()){const auto kind=dialog_.kind();const auto v=dialog_.keyPressed(k);if(v!=DialogInput::Ignored)changed();if(v==DialogInput::Accepted)emit(kind==DialogKind::DisconnectUsbForExport?UsbActionKind::Begin:UsbActionKind::Exit);return;}
   const auto& view=data_.browse();
   if(page_==UsbPage::Menu){if(k==UiKey::Up){selected_=0;changed();}else if(k==UiKey::Down){selected_=1;changed();}else if(k==UiKey::Escape||(k==UiKey::Enter&&selected_)){dialog_.open(DialogKind::ExitUsbMode);changed();}else if(k==UiKey::Enter&&data_.storage.usb.ready){if(data_.storage.usb.connected&&!data_.storage.usb.ejected){dialog_.open(DialogKind::DisconnectUsbForExport);changed();}else emit(UsbActionKind::Begin);}}
@@ -44,5 +49,6 @@ private:
  void emit(UsbActionKind k){return_page_=page_;beginAction();action_.kind=k;if(k!=UsbActionKind::List)page_=UsbPage::Busy;}
  void emitList(LogListDirection d){emit(UsbActionKind::List);action_.direction=d;page_direction_=d;await_page_=true;}
  UsbPage page_=UsbPage::Menu,return_page_=UsbPage::Menu;uint8_t selected_=0,file_=0;bool await_page_=false;LogListDirection page_direction_=LogListDirection::Older;
+ ClockEntryModel clock_{};
 };
 }

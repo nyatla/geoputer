@@ -47,7 +47,7 @@ int main(){
         check(gps.screen_resources_.live_map.pixels==gps.code_images_.map.image().data() &&
               gps.screen_resources_.log_map.pixels==gps.code_images_.map.image().data(),"map sessions use a stable GPS raster");
         check(&app.storage_.work()==&gps.screen_resources_.work,"Reader workspace remains Storage-owned");
-        check(&app.ui_.notifications_==&app.notifications_ && &app.gps_.notifications_==&app.notifications_,"all GPS tasks belong to the GPS app");
+        check(&app.ui_.notifications_==&app.notifications_ && app.gps_.notifications_==&app.notifications_,"all GPS tasks belong to the GPS app");
     }
     {
         ApplicationMemory apps;check(apps.selectWifi() && !apps.selectUsb(),"independent Wi-Fi application");auto& app=apps.wifi();

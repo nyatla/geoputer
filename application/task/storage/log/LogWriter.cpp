@@ -54,10 +54,12 @@ bool LogWriter::needsFlush() const {
     ShortLock::Guard guard(lock_);
     return flush_requested_ || batch_count_ || state_.closing || state_.buffered==LogBufferCount;
 }
-LogError LogWriter::open(uint64_t session, uint64_t created) {
+LogError LogWriter::open(uint64_t session, uint64_t created, int8_t utc_offset_hours) {
     // Session/file controls have one consumer (Storage), and never hold lock_ during I/O.
     if (hasRetainedSession()) return LogError::Busy;
     if (!session) return LogError::Invalid;
+    char filename_time[32];
+    if (!formatLocalFilenameTime(created, utc_offset_hours, filename_time, sizeof(filename_time))) return LogError::Invalid;
     bool io_error=false;
     if (sameSessionExists(session,io_error)) return LogError::SessionExists;
     if (io_error) return LogError::Io;
@@ -65,7 +67,8 @@ LogError LogWriter::open(uint64_t session, uint64_t created) {
     ShortLock::Guard guard(lock_);
     const auto revision=state_.revision;
     state_={}; state_.revision=revision; state_.open=true; state_.session_id=session;
-    created_=created; first_utc_=UINT64_MAX;
+    created_=created;
+    utc_offset_hours_=utc_offset_hours;
     head_=batch_count_=0; flush_sequence_=batch_flush_sequence_=after_batch_since_ms_=0;
     flush_requested_=false;
     changed();
@@ -85,7 +88,6 @@ LogError LogWriter::append(const LogCommand& command, uint32_t now_ms) {
     const auto tail=(head_+state_.buffered)%LogBufferCount;
     std::memcpy(records_[tail],encoded,LogRecordBytes);
     sample_seqs_[tail]=command.sample_seq;
-    if (!state_.accepted) first_utc_=command.fix.fields & GpsTime ? command.fix.utc_epoch_ms : UINT64_MAX;
     if (!state_.buffered) state_.buffer_since_ms=now_ms;
     if (batch_count_ && state_.buffered==batch_count_) after_batch_since_ms_=now_ms;
     ++state_.buffered; ++state_.accepted; state_.accepted_seq=command.sample_seq;
@@ -102,14 +104,13 @@ LogError LogWriter::requestFlush(uint64_t session, uint32_t boundary, bool close
     changed();
     return LogError::None;
 }
-bool LogWriter::createFile(uint64_t session, uint64_t first_utc) {
+bool LogWriter::createFile(uint64_t created) {
     if(file_.opened())return true;
     if(!directory_.ensure())return false;
     const auto retained=retainedName();
     if(!retained.empty())return directory_.openWrite(file_,retained,false);
     char prefix[25];
-    if(!formatJstFilenameTime(first_utc,prefix,sizeof(prefix)))
-        std::snprintf(prefix,sizeof(prefix),"undated_%016llx",static_cast<unsigned long long>(session));
+    if(!formatLocalFilenameTime(created,utc_offset_hours_,prefix,sizeof(prefix))) {errno=EINVAL;return false;}
     for(uint32_t n=0;;++n) {
         char name[sizeof(state_.name)];
         const auto length=std::snprintf(name,sizeof(name),"%s_%lu.gps.dat",prefix,static_cast<unsigned long>(n));
@@ -127,7 +128,7 @@ bool LogWriter::writeHeader(uint64_t session,uint64_t created) {
 bool LogWriter::flush(uint32_t now) {
     uint8_t head=0, count=0;
     uint32_t saved=0;
-    uint64_t session=0, created=0, first_utc=0;
+    uint64_t session=0, created=0;
     bool finished=false;
     {
         ShortLock::Guard guard(lock_);
@@ -139,12 +140,12 @@ bool LogWriter::flush(uint32_t now) {
             // Retain the exact batch across failures. Producer can only append after it.
             if (!batch_count_) { batch_count_=state_.buffered; batch_flush_sequence_=flush_sequence_; }
             head=head_; count=batch_count_; saved=state_.saved;
-            session=state_.session_id; created=created_; first_utc=first_utc_;
+            session=state_.session_id; created=created_;
         }
     }
     if(finished)return true;
     SdAccessScope scope(observer_);
-    bool ok=createFile(session,first_utc);
+    bool ok=createFile(created);
     if (ok) {
         if (!header_saved_) {
             ok=writeHeader(session,created);

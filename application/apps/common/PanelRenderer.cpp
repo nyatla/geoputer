@@ -7,6 +7,7 @@
 namespace geoputer {
 constexpr int ViewHeaderTextY=4;
 void PanelRenderer::drawUsb(const UsbUiModel& model) {
+    if(model.data().clock.required){drawClock(model.clockEntry(),model.data().settings.language);return;}
     const auto page=model.usbPage();
     const auto& data=model.data();const auto& usb=data.storage.usb;
     const auto& job=data.storage.export_job;const auto& files=data.browse();
@@ -85,6 +86,7 @@ void PanelRenderer::drawUsb(const UsbUiModel& model) {
     }
 }
 void PanelRenderer::drawWifi(const WifiUiModel& model) {
+    if(model.data().clock.required){drawClock(model.clockEntry(),model.data().settings.language);return;}
     const auto& data=model.data();const auto& wifi=data.storage.wifi;const auto page=model.wifiPage();
     const bool ja=data.settings.language==UiLanguage::Japanese;
     text(4,ViewHeaderTextY,"WI-FI FILES");
@@ -120,6 +122,39 @@ void PanelRenderer::drawWifi(const WifiUiModel& model) {
     }
     const auto* state=wifi.phase==WifiPhase::Stopping?"RESTARTING...":wifi.phase==WifiPhase::Failed?"ERROR / TEXT >":wifi.clients?"CONNECTED":"NOT CONNECTED";
     text(110,109,state,wifi.phase==WifiPhase::Failed?TFT_RED:wifi.clients?TFT_GREEN:TFT_LIGHTGREY);
+}
+void PanelRenderer::drawClock(const ClockEntryModel& model,UiLanguage language) {
+    const bool ja=language==UiLanguage::Japanese;
+    frame_.fillSprite(TFT_BLACK);
+    text(4,4,model.waiting()?"TIME SYNC":"SET CLOCK",TFT_CYAN);
+    frame_.drawFastHLine(0,20,240,TFT_DARKGREY);
+    frame_.drawFastHLine(0,118,240,TFT_DARKGREY);
+    if(model.waiting()) {
+        font_.draw(frame_,8,34,ja?"GPS時刻を待機中":"Waiting for GPS time",ja?TextRole::UiLarge:TextRole::Ascii8x16,TFT_YELLOW);
+        font_.draw(frame_,8,61,ja?"受信後に自動で開始":"Starts after reception",ja?TextRole::UiLarge:TextRole::Ascii8x16,TFT_WHITE);
+        text(8,94,ja?"ESC: 手動で設定":"ESC: set time manually",TFT_LIGHTGREY);
+        return;
+    }
+    const auto& value=model.value();
+    const auto& t=value.time;
+    char values[6][16]{};
+    std::snprintf(values[0],sizeof(values[0]),"UTC%c%02d:00",value.offset_hours<0?'-':'+',value.offset_hours<0?-value.offset_hours:value.offset_hours);
+    std::snprintf(values[1],sizeof(values[1]),"%04u",t.year);
+    std::snprintf(values[2],sizeof(values[2]),"%02u",t.month);
+    std::snprintf(values[3],sizeof(values[3]),"%02u",t.day);
+    std::snprintf(values[4],sizeof(values[4]),"%02u",t.hour);
+    std::snprintf(values[5],sizeof(values[5]),"%02u",t.minute);
+    constexpr const char* en[]={"Time zone","Year","Month","Day","Hour","Minute","Set now"};
+    constexpr const char* jp[]={"タイムゾーン","年","月","日","時","分","時刻を設定"};
+    const unsigned first=model.row()>2?model.row()-2:0;
+    const unsigned base=first>2?2:first;
+    for(unsigned i=0;i<5 && base+i<7;++i){
+        const unsigned row=base+i;const int y=25+18*i;
+        text(3,y,row==model.row()?">":" ",TFT_CYAN);
+        font_.draw(frame_,18,y,ja?jp[row]:en[row],ja?TextRole::UiLarge:TextRole::Ascii8x16,row==model.row()?TFT_CYAN:TFT_WHITE);
+        if(row<6)font_.draw(frame_,232-PixelFont::width(values[row],TextRole::Ascii8x16),y,values[row],TextRole::Ascii8x16,row==model.row()?TFT_YELLOW:TFT_WHITE);
+    }
+    if(model.invalid())text(4,108,ja?"日時を確認":"Invalid date/time",TFT_RED);
 }
 void PanelRenderer::header(BatteryStatus battery,bool active) {
     frame_.fillRect(sd_icon::ReservedLeft,0,240-sd_icon::ReservedLeft,16,TFT_BLACK);

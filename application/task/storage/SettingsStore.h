@@ -13,6 +13,8 @@ public:
     bool available() const { return ready_; }
     SettingsState load(Settings& value, DatasetId& id);
     bool save(const Settings& value, const DatasetId& id);
+    bool loadClockHint(ManualClockInput& value);
+    bool saveClockHint(const ManualClockInput& value);
     SettingsState load(Settings& value) { DatasetId unused{};return load(value,unused); }
     bool save(const Settings& value) { return save(value,DatasetId{}); }
 private:

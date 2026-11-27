@@ -18,6 +18,23 @@ void testWifiMode() {
     ui.keyPressed(UiKey::Right,8);ui.keyPressed(UiKey::Enter,9);
     check(ui.snapshot().action.storage_operation==StorageOperation::EnterWifiMode && ui.snapshot().action.confirmed,"Wi-Fi mode operation is explicit");
     WifiUiModel wifi;wifi.update(WifiUiData{},0);
+    WifiUiData clock_wait{};
+    clock_wait.clock.required=true;
+    clock_wait.clock.waiting_gps=true;
+    clock_wait.clock.hint_valid=true;
+    clock_wait.clock.hint={2026,11,26,12,34};
+    WifiUiModel gated;gated.update(clock_wait,0);
+    check(gated.clockEntry().waiting(),"Wi-Fi waits for GPS clock before serving files");
+    gated.key(UiKey::Recalculate);
+    check(gated.action().kind==WifiActionKind::None,"Wi-Fi actions are blocked by the clock gate");
+    gated.key(UiKey::Escape);
+    check(!gated.clockEntry().waiting(),"Esc opens manual clock input");
+    for(unsigned i=0;i<6;++i)gated.key(UiKey::Down);
+    gated.key(UiKey::Enter);
+    check(gated.action().kind==WifiActionKind::SetClock && gated.action().clock.time.minute==34,
+          "manual clock action preserves the saved input candidate");
+    gated.update(clock_wait,gated.action().id,ActionResult::Rejected);
+    check(gated.clockEntry().invalid(),"rejected clock input remains on the gate with an error");
     for(auto key:{UiKey::OpenMap,UiKey::OpenLivePlace,UiKey::GpsControl,UiKey::ScreenOff,UiKey::Tab})wifi.key(key);
     check(wifi.action().kind==WifiActionKind::None,"Wi-Fi cannot activate GPS or sleep shortcuts");
     wifi.tick(999999);check(wifi.action().kind==WifiActionKind::None,"Wi-Fi does not autosleep");

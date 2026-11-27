@@ -15,9 +15,10 @@ namespace geoputer {
 
 inline bool isLogBrowser(ScreenId screen) { return screen==ScreenId::Logs || screen==ScreenId::LogPoint || screen==ScreenId::LogProperties || screen==ScreenId::LogStatistics || screen==ScreenId::LogExport; }
 
-enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, MapScale, SaveAlarm, ReloadAlarm, PreviewAlarm, SilenceAlarm, BootSetup };
+enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, MapScale, SaveAlarm, ReloadAlarm, PreviewAlarm, SilenceAlarm, BootSetup, SetClock, AcquireGpsClock, CancelGpsClock };
+enum class ClockAcquireState : uint8_t { Idle, Waiting, Applied, TimedOut };
 enum class BrowseAction : uint8_t { OpenFile, Older, Newer, Reload, Point, Delete, Playback, PausePlayback, OpenPoint, Text, Map, Statistics, Recalculate, ReplayFaster, ReplaySlower, ReplayForward, ReplayReverse, Export, StartExport };
-enum class SettingsPage : uint8_t { Root, Operation, Storage, Reset, Licenses, DatasetList, DatasetChoice, DatasetDetail, About, DatasetIndex, DatasetMenu, System, Alarm };
+enum class SettingsPage : uint8_t { Root, Operation, Storage, Reset, Licenses, DatasetList, DatasetChoice, DatasetDetail, About, DatasetIndex, DatasetMenu, System, Alarm, Clock, ClockWait };
 inline constexpr bool isDatasetBrowserPage(SettingsPage page) {
     return page == SettingsPage::DatasetList || page == SettingsPage::DatasetChoice ||
         page == SettingsPage::DatasetDetail;
@@ -52,6 +53,9 @@ struct UiAction {
     uint16_t dataset_page=0;
     uint32_t browse_index, browse_revision;
     uint8_t map_scale;
+    ManualClockInput clock_input{};
+    int8_t clock_offset_hours=9;
+    bool clock_gps_fallback=false;
     alarm::Settings alarm_settings{};
     uint32_t alarm_identity=0;
 };
@@ -68,6 +72,7 @@ struct UiData {
     map::RegionCode place_region=0;
     GpsSnapshot gps;
     Settings settings;
+    ClockAcquireState clock_acquire=ClockAcquireState::Idle;
     StorageSnapshot storage;
     RecordingSnapshot recording;
     char message[40];
@@ -79,7 +84,7 @@ struct UiData {
         if(!keep_datasets || !hasDatasets()) {*this=other;return;}
         revision=other.revision;map=other.map;boot=other.boot;
         std::memcpy(place,other.place,sizeof(place));place_state=other.place_state;dataset=other.dataset;
-        place_fix=other.place_fix;place_region=other.place_region;gps=other.gps;settings=other.settings;
+        place_fix=other.place_fix;place_region=other.place_region;gps=other.gps;settings=other.settings;clock_acquire=other.clock_acquire;
         storage=other.storage;recording=other.recording;std::memcpy(message,other.message,sizeof(message));message_at_ms=other.message_at_ms;
     }
     void clearPage() { page_kind_ = PageKind::None; }
@@ -148,6 +153,7 @@ struct SetUiScreen {
     UiData data;
     uint32_t processed_action_id;
     ActionResult action_result;
+    bool clock_required=false; // App's boot-time decision; independent of UI clock update timing.
 };
 
 struct UpdateUiContent {

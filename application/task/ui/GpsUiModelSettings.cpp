@@ -5,8 +5,10 @@
 #include "DatasetPresentation.h"
 #include "SettingsAvailability.h"
 #include "ScreenNavigation.h"
+#include "../../utils/CivilTime.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace geoputer {
 
@@ -15,6 +17,7 @@ unsigned GpsUiModel::selectionCount() const {
     switch (screen_resources_.settings.page) {
         case SettingsPage::Root: return SettingsRootCount;
         case SettingsPage::Operation: return OperationRowCount;
+        case SettingsPage::Clock: return 5;
         case SettingsPage::System: return SettingsSystemCount;
         case SettingsPage::Storage: return SettingsStorageCount;
         case SettingsPage::Reset: return 1;
@@ -48,7 +51,8 @@ unsigned GpsUiModel::editableSettingChoices() const {
     const auto& settings=screen_resources_.settings;
     switch(settings.page) {
         case SettingsPage::Operation:
-            return operationSettingEnabled(data_,selection_)?settingChoices(operationSettingIndex(selection_)):0;
+            return operationSettingEnabled(data_,selection_) && selection_<OperationRowCount-1?
+                settingChoices(operationSettingIndex(selection_)):0;
         case SettingsPage::System:
             return selection_==0 && systemSettingEnabled(data_,settings.usb_mode,selection_)?3:0;
         case SettingsPage::Alarm:
@@ -85,6 +89,27 @@ bool GpsUiModel::commitSettingEdit() {
         // Dataset language is a local candidate. Apply still owns persistence/restart.
     }
     settings.editing=false;changed();return true;
+}
+
+void GpsUiModel::openClockInput(bool startup) {
+    auto& settings=screen_resources_.settings;
+    LocalDateTime local{};
+    if(data_.storage.clock_hint_valid) {
+        settings.clock_input=data_.storage.clock_hint;
+    } else if(clock_.known() && localDateTime(clock_.utc(),data_.settings.utc_offset_hours,local)) {
+        settings.clock_input={static_cast<uint16_t>(local.year),static_cast<uint8_t>(local.month),
+            static_cast<uint8_t>(local.day),static_cast<uint8_t>(local.hour),static_cast<uint8_t>(local.minute)};
+    } else {
+        char month[4]={};unsigned day=1,year=2026;
+        std::sscanf(__DATE__,"%3s %u %u",month,&day,&year);
+        constexpr const char* months[]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+        unsigned m=1;for(;m<12 && std::strcmp(month,months[m-1]);++m){}
+        settings.clock_input={static_cast<uint16_t>(year),static_cast<uint8_t>(m),static_cast<uint8_t>(day),0,0};
+    }
+    settings.page=SettingsPage::Clock;settings.clock_prompt=startup;settings.clock_attempted=false;
+    settings.clock_gps_fallback=false;
+    settings.clock_offset_hours=data_.settings.utc_offset_hours;settings.clock_field=0;
+    selection_=0;changed();
 }
 
 void GpsUiModel::alarmSettingsKey(UiKey key) {
@@ -185,6 +210,67 @@ void GpsUiModel::datasetSettingsKey(UiKey key) {
 
 void GpsUiModel::settingsKey(UiKey key) {
     auto& edit=screen_resources_.settings;
+    if(edit.page==SettingsPage::Clock) {
+        if(data_.clock_acquire==ClockAcquireState::Waiting) {
+            if(key==UiKey::Escape)action(ActionKind::CancelGpsClock);
+            return;
+        }
+        if(key==UiKey::Escape) {
+            if(edit.clock_gate && !edit.clock_gps_fallback)return;
+            edit.page=edit.clock_gps_fallback?SettingsPage::ClockWait:
+                edit.clock_prompt?SettingsPage::Root:SettingsPage::Operation;
+            edit.clock_prompt=false;selection_=edit.page==SettingsPage::Root?0:OperationRowCount-1;changed();return;
+        }
+        if(key==UiKey::Up && selection_>0){--selection_;edit.clock_field=0;changed();return;}
+        if(key==UiKey::Down && selection_<4){++selection_;edit.clock_field=0;changed();return;}
+        if((key==UiKey::Left || key==UiKey::Right) && selection_<3) {
+            auto& value=edit.clock_input;
+            const int step=key==UiKey::Right?1:-1;
+            auto wrap=[step](unsigned current,unsigned first,unsigned last){return static_cast<unsigned>(
+                current==first && step<0?last:current==last && step>0?first:int(current)+step);};
+            switch(selection_) {
+                case 0:edit.clock_offset_hours=static_cast<int8_t>(
+                    static_cast<int>(wrap(static_cast<unsigned>(edit.clock_offset_hours+12),0,26))-12);break;
+                case 1:
+                    if(edit.clock_field==0)value.year=wrap(value.year,1980,2107);
+                    else if(edit.clock_field==1)value.month=wrap(value.month,1,12);
+                    else value.day=wrap(value.day,1,monthDays(value.year,value.month));
+                    break;
+                case 2:
+                    if(edit.clock_field==0)value.hour=wrap(value.hour,0,23);
+                    else value.minute=wrap(value.minute,0,59);
+                    break;
+            }
+            const auto max_day=monthDays(value.year,value.month);
+            if(value.day>max_day)value.day=max_day;
+            changed();return;
+        }
+        if(key==UiKey::Enter) {
+            if(selection_==0){selection_=1;edit.clock_field=0;changed();return;}
+            if(selection_==1){
+                if(edit.clock_field<2)++edit.clock_field;
+                else {selection_=2;edit.clock_field=0;}
+                changed();return;
+            }
+            if(selection_==2){
+                if(edit.clock_field<1)++edit.clock_field;
+                else {selection_=3;edit.clock_field=0;}
+                changed();return;
+            }
+            if(selection_==3) {
+                if(edit.clock_gps_fallback) {
+                    edit.page=SettingsPage::ClockWait;edit.clock_prompt=false;selection_=0;changed();return;
+                }
+                edit.clock_attempted=true;
+                action(ActionKind::AcquireGpsClock);
+                action_.clock_offset_hours=edit.clock_offset_hours;return;
+            }
+            action(ActionKind::SetClock);action_.clock_input=edit.clock_input;
+            action_.clock_offset_hours=edit.clock_offset_hours;
+            action_.clock_gps_fallback=edit.clock_gps_fallback;
+        }
+        return;
+    }
     if(edit.editing) {
         if(key==UiKey::Escape) {
             const bool dirty=editDirty();edit.editing=false;
@@ -272,6 +358,9 @@ void GpsUiModel::settingsKey(UiKey key) {
         }
         selection_ = 0; screen_resources_.settings.license_offset = 0;
         changed();
+    } else if (screen_resources_.settings.page == SettingsPage::Operation &&
+               selection_==OperationRowCount-1 && data_.settings.clock_mode==SystemClockMode::Manual) {
+        openClockInput(false);
     } else if (screen_resources_.settings.page == SettingsPage::Reset && !data_.storage.busy) {
         dialog_.open(DialogKind::ResetSettings); changed();
     } else if (screen_resources_.settings.page == SettingsPage::Storage && !data_.storage.busy) {

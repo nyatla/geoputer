@@ -1,6 +1,7 @@
 #pragma once
 
 #include <SPI.h>
+#include <atomic>
 #include <memory>
 #include "SettingsStore.h"
 #include "galuchat/PlaceLookup.h"
@@ -80,6 +81,7 @@ private:
     bool nvs_ready_ = false;
     bool mounted_ = false;
     bool initialized_ = false;
+    std::atomic<bool> card_activated_{false};
     JobKind job_kind_ = JobKind::None;
     // Destroy readers/writers while observer state and SPI are still alive.
     GpsStorageResources resources_;

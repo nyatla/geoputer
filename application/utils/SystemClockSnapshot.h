@@ -6,7 +6,7 @@ namespace geoputer {
 
 // Stored in RTC no-init memory. The RTC counter is kept as raw ticks so a
 // recalibration during startup cannot change the elapsed-time origin.
-struct GpsClockSnapshot {
+struct SystemClockSnapshot {
     uint64_t utc_epoch_ms;
     uint64_t rtc_ticks;
     uint32_t checksum;

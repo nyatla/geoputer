@@ -6,42 +6,37 @@
 
 namespace geoputer {
 
-// UI-owned display clock. GPS supplies its initial UTC; monotonic ticks keep
-// it running independently of position validity and subsequent GPS messages.
+// Formatting snapshot of the shared system clock; this object does not run a clock.
 class DisplayClock {
 public:
-    static constexpr uint32_t DayMs = 86400000u;
     bool known() const { return known_; }
+    uint64_t utc() const { return utc_epoch_ms_; }
+    void setOffsetHours(int8_t hours) { utc_offset_hours_ = hours; }
 
-    bool setInitialUtc(uint32_t utc_ms, uint32_t now_ms) {
-        if (known_ || utc_ms >= DayMs) return false;
-        utc_ms_ = utc_ms;
-        last_tick_ms_ = now_ms;
-        known_ = true;
-        return true;
+    void setUtc(bool known, uint64_t utc_epoch_ms) {
+        known_ = known && utc_epoch_ms != UINT64_MAX;
+        utc_epoch_ms_ = known_ ? utc_epoch_ms : 0;
     }
 
-    void tick(uint32_t now_ms) {
-        if (known_)
-            utc_ms_ = (static_cast<uint64_t>(utc_ms_) + static_cast<uint32_t>(now_ms - last_tick_ms_)) % DayMs;
-        last_tick_ms_ = now_ms;
-    }
-
-    uint32_t secondsJst() const {
-        return known_ ? (utc_ms_ / 1000u + 9u * 3600u) % 86400u : UINT32_MAX;
+    uint32_t secondsLocal() const {
+        if (!known_) return UINT32_MAX;
+        int32_t seconds = static_cast<int32_t>((utc_epoch_ms_ / 1000u) % 86400u) + int32_t(utc_offset_hours_) * 3600;
+        if (seconds < 0) seconds += 86400;
+        if (seconds >= 86400) seconds -= 86400;
+        return static_cast<uint32_t>(seconds);
     }
 
     void format(char* out, size_t size) const {
         if (!known_) { std::snprintf(out, size, "--:--:--"); return; }
-        const auto seconds = secondsJst();
-        std::snprintf(out, size, "%02u:%02u:%02u", static_cast<unsigned>(seconds / 3600u),
+        const auto seconds = secondsLocal();
+        std::snprintf(out, size, "%02u:%02u:%02u", static_cast<unsigned>(seconds / 3600u % 24u),
                       static_cast<unsigned>(seconds / 60u % 60u), static_cast<unsigned>(seconds % 60u));
     }
 
 private:
-    uint32_t utc_ms_ = 0;
-    uint32_t last_tick_ms_ = 0;
+    uint64_t utc_epoch_ms_ = 0;
     bool known_ = false;
+    int8_t utc_offset_hours_ = 9;
 };
 
 }  // namespace geoputer

@@ -58,7 +58,7 @@ void fileTests(const std::string& directory) {
     check(writer.flush(15000),"retry pending bytes at the same offset");
     check(writer.snapshot().buffered==0 && writer.snapshot().saved==64 && writer.snapshot().error==LogError::None,
           "confirmed persistence releases RAM and clears error");
-    check(std::string(writer.path().view()).find("20261015_000001_0.gps.dat")!=std::string::npos,"filename uses first point JST across midnight");
+    check(std::string(writer.path().view()).find("20261015_000000_0.gps.dat")!=std::string::npos,"filename uses session start JST across midnight");
     auto file=bytes(std::string(writer.path().view()));
     check(file.size()==512+64*32 && validLogHeader(file.data()),"512-byte header and 64 exact records after partial-write retry");
     check(logGet(file.data()+24,8)==utc-1000 && logGet(file.data()+16,8)==0x1234,"header keeps session start time and ID");
@@ -72,18 +72,26 @@ void fileTests(const std::string& directory) {
     check(writer.requestFlush(0x1234,64,true)==LogError::None && writer.flush(16000),"stop flushes and closes");
     check(std::string(writer.path().view()).empty() && writer.snapshot().name[0],"completed close releases path storage and preserves the filename snapshot");
     check(writer.open(0x1234,utc)==LogError::SessionExists,"persisted session cannot be overwritten");
-    check(writer.open(0x1235,utc)==LogError::None,"new session after close");
+    check(writer.open(0x1235,utc-1000)==LogError::None,"new session after close in the same second");
     point.session_id=0x1235; point.sample_seq=1;
     check(writer.append(point)==LogError::None && writer.flush(17000),"save second session in same second");
     check(std::string(writer.path().view()).find("_1.gps.dat")!=std::string::npos,"filename collisions advance suffix");
     check(writer.requestFlush(0x1235,1,true)==LogError::None && writer.flush(18000),"close second session");
-    check(writer.open(0x1236,UINT64_MAX)==LogError::None,"unknown datetime allowed");
+    check(writer.open(0x1236,UINT64_MAX)==LogError::Invalid,"session requires a valid start time");
+    check(writer.open(0x1236,utc+2000,15)==LogError::Invalid,"invalid UTC offset is rejected");
+    check(writer.open(0x1236,utc+2000)==LogError::None,"valid start permits a point without GPS date");
     point.session_id=0x1236; point.fix.fields=0;
     check(writer.append(point)==LogError::None && writer.flush(19000),"save point with unknown optional data");
-    check(std::string(writer.path().view()).find("undated_0000000000001236_0.gps.dat")!=std::string::npos,"unknown datetime stable session filename");
+    check(std::string(writer.path().view()).find("20261015_000003_0.gps.dat")!=std::string::npos,"session start names point without GPS date");
     file=bytes(std::string(writer.path().view())); const auto* record=file.data()+512;
     check(record[27]==1 && logGet(record,8)==UINT64_MAX && logGet(record+16,8)==0 && logGet(record+24,3)==0,
           "missing metadata uses validity flags and canonical empty values");
+    check(writer.requestFlush(0x1236,1,true)==LogError::None && writer.flush(20000),"close third session");
+    check(writer.open(0x1237,utc,-5)==LogError::None,"negative local offset opens");
+    point.session_id=0x1237;point.sample_seq=1;
+    check(writer.append(point)==LogError::None && writer.flush(21000),"negative offset session saves");
+    check(std::string(writer.path().view()).find("20261014_100001_0.gps.dat")!=std::string::npos,
+          "negative offset names the prior local day while point UTC is unchanged");
     check(activity.depth==0,"all physical I/O scopes balanced");
 }
 void uiTests() {
@@ -139,7 +147,7 @@ void uiTests() {
 void testLogging() {
     const std::string oversized_directory(config::TemporaryPathBytes,'x');
     LogWriter oversized(oversized_directory);
-    check(oversized.open(1,UINT64_MAX)==LogError::Io && !oversized.hasRetainedSession(),"oversized log directory fails without a session");
+    check(oversized.open(1,0)==LogError::Io && !oversized.hasRetainedSession(),"oversized log directory fails without a session");
     check(logCrc32(reinterpret_cast<const uint8_t*>("123456789"),9)==0xcbf43926u,"standard CRC32 test vector");
     uint64_t time;
     check(!nmeaEpochMs("290225",0,time) && nmeaEpochMs("290224",0,time),"GPS calendar leap date validation");

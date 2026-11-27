@@ -197,7 +197,7 @@ int main() {
         const auto log_directory=writer_dir.string();
         LogWriter writer(log_directory);LogCommand point{};point.session_id=777;point.sample_seq=1;point.fix={35.0,140.0,0,true};
         allocations=0;track=true;
-        const bool written=writer.open(777,UINT64_MAX)==LogError::None && writer.append(point)==LogError::None && writer.flush(1);
+        const bool written=writer.open(777,0)==LogError::None && writer.append(point)==LogError::None && writer.flush(1);
         track=false;check(written && !allocations,"first filename/create/write needs no C++ path allocation");
         const auto old_path=std::string(writer.path().view());check(!old_path.empty(),"writer has retry identity");
         check(writer.requestFlush(777,1,true)==LogError::None,"request writer close");fail_close=true;

@@ -52,6 +52,11 @@ public:
     bool editing() const { return screen_resources_.settings.editing; }
     bool editDirty() const;
     uint8_t editValue() const { return screen_resources_.settings.edit_value; }
+    const ManualClockInput& clockInput() const { return screen_resources_.settings.clock_input; }
+    int8_t clockOffsetHours() const { return screen_resources_.settings.clock_offset_hours; }
+    uint8_t clockField() const { return screen_resources_.settings.clock_field; }
+    bool clockPrompt() const { return screen_resources_.settings.clock_prompt; }
+    bool clockAttempted() const { return screen_resources_.settings.clock_attempted; }
     void setAudioActive(bool active) {if(active!=audio_active_){audio_active_=active;redraw_=true;}if(!active)audio_preview_=false;}
     void setAudioPreview(bool preview) {if(preview!=audio_preview_){audio_preview_=preview;redraw_=true;}}
     bool confirming() const { return dialog_.active(); }
@@ -71,6 +76,7 @@ public:
     bool viewingLicenses() const { return screen_ == ScreenId::Settings && screen_resources_.settings.page == SettingsPage::Licenses; }
     bool cardInfo() const { return screen_resources_.settings.card_info; }
     const DisplayClock& clock() const { return clock_; }
+    void setClockUtc(bool known, uint64_t utc_epoch_ms);
     static constexpr uint32_t AccessLampMinMs = 150;
     bool sdAccessLit() const {
         return sd_seen_ && (data_.storage.sd.active || last_tick_ms_ - access_started_ms_ < AccessLampMinMs);
@@ -94,6 +100,7 @@ private:
     void datasetSettingsKey(UiKey key);
     unsigned editableSettingChoices() const;
     bool commitSettingEdit();
+    void openClockInput(bool startup);
 
     void updateScreenName();
     void copyData(const UiData& data);

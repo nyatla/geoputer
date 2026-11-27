@@ -2,6 +2,7 @@
 #include "GpsStorageTask.h"
 #include "../../hardware/CardSpi.h"
 #include "../../utils/ElapsedTime.h"
+#include "../../utils/SystemClock.h"
 #include "../../utils/HeapDiagnostics.h"
 #include "DatasetSelection.h"
 #include "dataset/DatasetIndex.h"
@@ -20,8 +21,26 @@
 
 namespace geoputer {
 
-LogError GpsStorageTask::tryAppendLog(const LogCommand& command, LogSnapshot& snapshot) {
+namespace {
+bool allowedBeforeCardActivation(MessageKind kind) {
+    switch (kind) {
+    case MessageKind::InitializeStorage:
+    case MessageKind::ActivateStorage:
+    case MessageKind::GetStorageStatus:
+    case MessageKind::SaveClockHint:
+    case MessageKind::SaveClockTimeZone:
+        return true;
+    default:
+        return false;
+    }
+}
+}
 
+LogError GpsStorageTask::tryAppendLog(const LogCommand& command, LogSnapshot& snapshot) {
+    if (!card_activated_.load(std::memory_order_acquire)) {
+        snapshot = logSnapshot();
+        return LogError::Io;
+    }
     const auto error = gpsState().log_writer_.append(command, taskTimeMs());
     snapshot = logSnapshot();
     return error;
@@ -140,6 +159,8 @@ void GpsStorageTask::releaseDataset(PlaceState reason) {
 
 bool GpsStorageTask::loadSettings() {
     state_.settings_state = settings_store_.load(state_.settings,gpsState().selected_dataset_.id);
+    state_.clock_hint_valid=settings_store_.loadClockHint(state_.clock_hint);
+    setLocalUtcOffsetHours(state_.settings.utc_offset_hours);
     configureDataset();
     if (state_.settings_state != SettingsState::Loaded && state_.settings_state != SettingsState::Defaults) {
         state_.nvs_error = state_.error = -20;
@@ -161,6 +182,7 @@ bool GpsStorageTask::saveSettings(const Settings& value,const DatasetId* id) {
         gpsState().selected_dataset_.id!=selected ||
         std::strcmp(state_.settings.wordbook_language, value.wordbook_language);
     state_.settings = value;
+    setLocalUtcOffsetHours(value.utc_offset_hours);
     state_.selected_dataset = selected;
     state_.dataset_failure.save_failed = false;
     if (selection_changed) {
@@ -175,13 +197,17 @@ bool GpsStorageTask::saveSettings(const Settings& value,const DatasetId* id) {
 void GpsStorageTask::handle(const StorageRequest& request) {
     if (request.source != TaskId::Application || request.request_id == 0) return;
     if(request.kind==MessageKind::ReleaseLogBrowse) {
+        if (!card_activated_.load(std::memory_order_acquire)) return;
         browse_release_generation_=std::max(browse_release_generation_,request.payload.log_read.screen_generation);
         return;
     }
     if(request.kind==MessageKind::CancelLogRead) {
+        if (!card_activated_.load(std::memory_order_acquire)) return;
         if(has_read_ && work().logs().result().request.kind!=LogReadKind::Delete && request.payload.log_read.token==work().logs().result().request.token) work().logs().cancel();
         return;
     }
+    // Speculative reads still produce a completion when the card is inactive;
+    // the App must be able to return any UI-owned result buffer it lent us.
     if (request.kind == MessageKind::LoadSettings || request.kind == MessageKind::SearchPlace || request.kind == MessageKind::CheckDataset) {
         if (!hasJob() && !replies_.completionPending() && !work().mapBusy()) {
             job_kind_ = request.kind == MessageKind::LoadSettings ? JobKind::LoadSettings :
@@ -190,6 +216,16 @@ void GpsStorageTask::handle(const StorageRequest& request) {
             job_ = {}; job_request_id_ = request.request_id;
             state_.busy = true;
         }
+        return;
+    }
+    if (!card_activated_.load(std::memory_order_acquire) && !allowedBeforeCardActivation(request.kind)) {
+        auto& pending = replies_.beginReturn();
+        prepareSyncReturn(pending, TaskId::Storage, request, ++sequence_);
+        pending.payload.result.status = OperationStatus::Unavailable;
+        pending.payload.result.storage = state_;
+        if (request.kind == MessageKind::OpenLogSession || request.kind == MessageKind::FlushLog ||
+            request.kind == MessageKind::CloseLogSession)
+            pending.payload.result.storage.log_result = LogError::Io;
         return;
     }
     auto& pending_return = replies_.beginReturn();
@@ -231,20 +267,44 @@ void GpsStorageTask::handle(const StorageRequest& request) {
         } else result.status = OperationStatus::Unavailable;
     } else if (request.kind == MessageKind::InitializeStorage) {
         if (!initialized_) {
-            initializeCardHardware();
             nvs_ready_ = settings_store_.begin();
             state_.settings = defaultSettings();
             configureDataset();
             state_.settings_state = nvs_ready_ ? SettingsState::Defaults : SettingsState::Unavailable;
             state_.nvs_error = nvs_ready_ ? 0 : -20;
-            mountCard();
             state_.revision = 1;
             initialized_ = true;
-            Console.printf("[STORAGE] NVS=%s SD=%s spi_hz=%lu spi_actual_hz=%lu\n", nvs_ready_ ? "ready" : "error", cardStateName(state_.card_state), static_cast<unsigned long>(config::SdSpiHz), static_cast<unsigned long>(spiClockDivToFrequency(spi_.getClockDivider())));
+            Console.printf("[STORAGE] NVS=%s SD=pending clock\n",nvs_ready_ ? "ready" : "error");
         }
-        result.status = OperationStatus::Ok;  // Individual backend outcomes are in the snapshot.
+        result.status = OperationStatus::Ok;  // Clock setup needs NVS only.
+    } else if (request.kind == MessageKind::ActivateStorage) {
+        uint64_t utc = 0;
+        const bool clock_ready = systemClockUtcNow(utc);
+        if (initialized_ && clock_ready && !card_activated_.load(std::memory_order_relaxed)) {
+            initializeCardHardware();
+            mountCard();
+            card_activated_.store(true, std::memory_order_release);
+            ++state_.revision;
+            Console.printf("[STORAGE] SD=%s spi_hz=%lu spi_actual_hz=%lu\n",cardStateName(state_.card_state),static_cast<unsigned long>(config::SdSpiHz),static_cast<unsigned long>(spiClockDivToFrequency(spi_.getClockDivider())));
+        }
+        result.status = initialized_ && clock_ready ? OperationStatus::Ok : OperationStatus::Unavailable;
     } else if (request.kind == MessageKind::GetStorageStatus) {
         result.status = initialized_ ? OperationStatus::Ok : OperationStatus::Unavailable;
+    } else if (request.kind == MessageKind::SaveClockHint) {
+        const auto& hint=request.payload.clock_hint;
+        if (initialized_ && nvs_ready_ && settings_store_.saveClockHint(hint)) {
+            state_.clock_hint=hint;state_.clock_hint_valid=true;++state_.revision;
+            result.status=OperationStatus::Ok;
+        } else result.status=OperationStatus::Unavailable;
+    } else if (request.kind == MessageKind::SaveClockTimeZone) {
+        Settings candidate=state_.settings;
+        candidate.utc_offset_hours=request.payload.clock_offset_hours;
+        if (initialized_ && nvs_ready_ && !hasJob() && !has_read_ &&
+            !replies_.completionPending() && !work().mapBusy() &&
+            validSettings(candidate) && saveSettings(candidate)) {
+            ++state_.revision;
+            result.status=OperationStatus::Ok;
+        } else result.status=OperationStatus::Unavailable;
     } else if(request.kind==MessageKind::ListLogs || request.kind==MessageKind::ReadLogSummary || request.kind==MessageKind::ReadLogRecords || request.kind==MessageKind::DeleteLog || request.kind==MessageKind::ReadLogStatistics) {
         if(initialized_ && !has_read_ && !hasJob() && !replies_.completionPending() && !work().mapBusy()) {
             auto read=request.payload.log_read;
@@ -273,7 +333,7 @@ void GpsStorageTask::handle(const StorageRequest& request) {
         LogError error = LogError::Invalid;
         if (state_.card_state != CardState::Mounted) error = LogError::Io;
         else if (request.kind == MessageKind::OpenLogSession) {
-            error = gpsState().log_writer_.open(command.session_id, command.created_utc_ms);
+            error = gpsState().log_writer_.open(command.session_id, command.created_utc_ms, command.utc_offset_hours);
         } else error = gpsState().log_writer_.requestFlush(command.session_id, command.sample_seq,
                                                 request.kind == MessageKind::CloseLogSession);
         state_.log = logSnapshot();
@@ -432,7 +492,13 @@ void GpsStorageTask::completeJob() {
     const uint32_t started_us = config::DetailedDiagnostics ? micros() : 0;
     const auto cache_before = config::DetailedDiagnostics ? gpsState().place_lookup_.cacheStats() : MapCacheStats{};
     const auto wordbook_before = config::DetailedDiagnostics ? gpsState().place_lookup_.wordBookCacheStats() : WordBookCacheStats{};
-    if (search_job || dataset_job) {
+    if ((search_job || dataset_job) && !card_activated_.load(std::memory_order_acquire)) {
+        place.request = gpsState().place_request_;
+        place.state = PlaceState::NoCard;
+        place.dataset = gpsState().place_lookup_.datasetInfo();
+        place.dataset.state = PlaceState::NoCard;
+        ok = false;
+    } else if (search_job || dataset_job) {
         if(search_job && gpsState().screen_resources_.retainedMapBytes())reportMapHeap("place-begin-retained",job_request_id_,gpsState().screen_resources_.retainedMapBytes());
         if(search_job && !borrowed_place) {
             place.request=gpsState().place_request_;place.state=PlaceState::DataError;place.dataset=gpsState().place_lookup_.datasetInfo();
@@ -459,7 +525,7 @@ void GpsStorageTask::completeJob() {
             std::snprintf(state_.settings.wordbook_language, sizeof(state_.settings.wordbook_language), "%s",
                           gpsState().place_lookup_.selectedLanguage().data());
         if(dataset_job && place.state==PlaceState::Ready)loadAlarmProfile();
-    } else if (load_job) ok = loadSettings();
+    } else if (load_job) ok = initialized_ && loadSettings();
     else switch (job_.operation) {
         case StorageOperation::SaveSettings: ok = saveSettings(job_.settings); break;
         case StorageOperation::SaveAlarm:ok=saveAlarmProfile();break;
@@ -646,6 +712,7 @@ void GpsStorageTask::notifyActivity() {
     }
 }
 void GpsStorageTask::flushLog(bool force) {
+    if (!card_activated_.load(std::memory_order_acquire)) return;
     const auto log = logSnapshot();
     const auto now = taskTimeMs();  // Sample time after the producer-published timestamp.
     const bool due = log.buffered && now - log.buffer_since_ms >= FlushIntervals[state_.settings.flush_interval] * 1000u;

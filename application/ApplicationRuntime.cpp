@@ -8,7 +8,7 @@ extern "C" {extern char _bss_start[],_bss_end[];}
 namespace geoputer {
 bool ApplicationRuntime::begin(BootMode mode){
  if(memory_.selected()) return false;
- if(mode==BootMode::UsbStorage){memory_.selectUsb();return memory_.usb().begin();}
+ if(mode==BootMode::UsbStorage){memory_.selectUsb();return memory_.usb().beginClock();}
  if(mode==BootMode::WifiManagement){
   memory_.selectWifi();
 #if defined(ARDUINO_ARCH_ESP32)
@@ -21,13 +21,21 @@ bool ApplicationRuntime::begin(BootMode mode){
    Console.printf("[WIFI-HEAP] region_bytes=%u result=%d heap=%u\n",static_cast<unsigned>(tail.bytes()),status,ESP.getFreeHeap());
   }else Console.println("[WIFI-HEAP] static boot-lifetime tail unavailable");
 #endif
-  return memory_.wifi().begin();
+  return memory_.wifi().beginClock();
  }
- memory_.selectGps();return memory_.gps().begin();
+ memory_.selectGps();return memory_.gps().beginClock();
 }
 void ApplicationRuntime::runOnce(){
- if(memory_.isWifi())memory_.wifi().runOnce();
- else if(memory_.isUsb())memory_.usb().runOnce();
- else if(memory_.selected())memory_.gps().runOnce();
+ const auto step = [this](auto& app) {
+  if(mode_started_) {
+   app.runOnce();
+  }else{
+   app.runClockOnce();
+   if(app.clockReady())mode_started_=app.beginMode();
+  }
+ };
+ if(memory_.isWifi())step(memory_.wifi());
+ else if(memory_.isUsb())step(memory_.usb());
+ else if(memory_.selected())step(memory_.gps());
 }
 }

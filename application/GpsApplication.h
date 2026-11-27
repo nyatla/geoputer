@@ -16,7 +16,10 @@ namespace geoputer {
 class GpsApplication {
 public:
     GpsApplication() : sync_(results_), ui_(notifications_, results_), storage_(notifications_, results_),gps_(notifications_,results_) {}
-    bool begin();
+    bool beginClock();
+    bool clockReady() const;
+    bool beginMode();
+    void runClockOnce();
     void runOnce();
 
 private:
@@ -58,6 +61,7 @@ private:
     void requestPlace();
     [[gnu::noinline]] void processPlace();
     [[gnu::noinline]] bool placeUiCommand(MessageKind kind,const PlaceRequest& request,map::BufferLease* buffer=nullptr);
+    void advanceClockStartup();
     void advanceBoot();
     void processDatasetCheck();
     void initializeGps();
@@ -69,6 +73,8 @@ private:
     void processLog();
     void updateLogElapsed();
     void updateCpuClock();
+    void processClockAcquisition();
+    bool saveClockTimeZone(int8_t offset_hours);
     void setDisplayMode(DisplayMode mode);
     bool logRequest(MessageKind kind, const LogCommand& command);
     bool queueLogAction(const UiAction& action);
@@ -102,6 +108,11 @@ private:
     bool browse_cancel_=false,restart_pending_=false;
     uint32_t active_cpu_mhz_=0;
     bool cpu_reduced_=false;
+    bool clock_acquire_pending_=false,clock_acquire_ready_=false;
+    bool storage_started_=false,mode_started_=false;
+    int8_t clock_acquire_offset_hours_=9;
+    uint32_t clock_acquire_started_ms_=0,clock_acquire_seq_=0,clock_sample_at_ms_=0;
+    uint64_t clock_sample_utc_ms_=0;
     using BootStage=AppBootStage;
     GpsAppState& gpsState(){return state_;}
     const GpsAppState& gpsState()const{return state_;}
