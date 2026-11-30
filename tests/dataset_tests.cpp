@@ -8,6 +8,7 @@
 #include "task/ui/GpsUiModel.h"
 #include "task/storage/dataset/SelectedDataset.h"
 #include "task/ui/DatasetPresentation.h"
+#include "task/storage/dataset/DatasetReadMemory.h"
 using namespace geoputer;
 namespace {
 void check(bool ok,const char* message) {if(!ok) throw std::runtime_error(message);}
@@ -216,9 +217,6 @@ void navigationAndGate() {
     char types[config::MaxDatasetLanguages*config::DatasetLanguageBytes]{};
     datasetWordbookList(data.editDatasets(),types,sizeof(types));
     check(!std::strcmp(types,"ja/en"),"Details lists Wordbook types separated by slashes");
-    model.keyPressed(UiKey::Enter,40);
-    check(model.snapshot().page==SettingsPage::DatasetDetail && model.snapshot().action.kind==ActionKind::None,
-          "Enter does not select or change a Wordbook in read-only details");
     model.keyPressed(UiKey::Right,41);
     const auto last=count>DatasetDetailVisibleRows?count-DatasetDetailVisibleRows:0;
     check(model.snapshot().selected_setting==std::min<unsigned>(DatasetDetailVisibleRows,last) &&
@@ -246,6 +244,87 @@ void navigationAndGate() {
         model.keyPressed(UiKey::Enter,100001);
         check(model.snapshot().action.dataset_action==DatasetAction::Apply,"index or selection-save failure allows explicit retry");
     }
+    const auto enterHintIs = [&](ShortcutTone expected) {
+        const auto row = model.shortcutGuide();
+        for (unsigned i = 0; i < row.size(); ++i)
+            if (row[i].key == UiKey::Enter) return row[i].tone == expected;
+        return false;
+    };
+    data.editDatasets().error = DatasetError::None;
+    publish();
+    model.keyPressed(UiKey::Up, 100002);
+    check(model.snapshot().selected_setting == 2, "details row is selected before the error");
+    data.editDatasets().error = DatasetError::NotStopped;
+    data.recording.state = RecordingState::Recording;
+    publish();
+    check(datasetChoiceApplyBlock(model.data()) == DatasetError::NotStopped && enterHintIs(ShortcutTone::Disabled),
+          "retry is disabled while the logger is recording");
+    model.keyPressed(UiKey::Up, 100003);
+    model.keyPressed(UiKey::Right, 100004);
+    model.keyPressed(UiKey::Enter, 100005);
+    check(model.snapshot().action.kind == ActionKind::None && model.snapshot().selected_setting == 2 &&
+          model.datasetWordbookIndex() == 1, "the error page keeps the selection and original Wordbook");
+    data.recording.state = RecordingState::Stopped;
+    data.storage.log.closing = true;
+    publish();
+    check(enterHintIs(ShortcutTone::Disabled), "retry waits for log close");
+    data.storage.log.closing = false;
+    publish();
+    check(enterHintIs(ShortcutTone::Normal), "retry is enabled when log close finishes");
+    model.keyPressed(UiKey::Enter, 100006);
+    const auto retry = model.snapshot().action;
+    check(retry.kind == ActionKind::Dataset && retry.dataset_action == DatasetAction::Apply &&
+          retry.dataset_id == data.datasets().id && !std::strcmp(retry.settings.wordbook_language, "en"),
+          "Enter retries the original dataset and Wordbook without a visible Apply row");
+    model.keyPressed(UiKey::Enter, 100007);
+    check(model.snapshot().action.action_id == retry.action_id, "a pending retry is issued only once");
+    data.editDatasets().error = DatasetError::Metadata;
+    publish();
+    check(!enterHintIs(ShortcutTone::Normal) && !enterHintIs(ShortcutTone::Disabled),
+          "invalid metadata has no retry shortcut");
+    model.keyPressed(UiKey::Enter, 100008);
+    check(model.snapshot().action.kind == ActionKind::None, "invalid metadata never retries");
+    model.keyPressed(UiKey::Escape, 100009);
+    check(model.snapshot().page == SettingsPage::DatasetList &&
+          model.snapshot().action.dataset_action == DatasetAction::Open, "Escape returns to the dataset list");
+    // Enter a fresh candidate after the previous action and error fixtures.
+    data.editDatasets()={};data.editDatasets().count=1;data.editDatasets().rows[0].id.assign("jp-tokyo");publish();
+    model.keyPressed(UiKey::Enter,100010);
+    check(model.snapshot().action.dataset_action==DatasetAction::Detail,"candidate opens for the measurement scenario");
+    data.editDatasets()={};data.editDatasets().detail=true;data.editDatasets().id.assign("jp-tokyo");
+    auto& details=data.editDatasets().info;
+    details.language_count=2;std::strcpy(details.language,"ja");std::strcpy(details.wordbook_types[0],"ja");
+    std::strcpy(details.wordbook_types[1],"en");std::strcpy(details.title,"Measurement fixture");publish();
+    model.keyPressed(UiKey::Down,100011);model.keyPressed(UiKey::Right,100012);
+    model.keyPressed(UiKey::Down,100013);model.keyPressed(UiKey::Enter,100014);
+    check(model.snapshot().page==SettingsPage::DatasetDetail,"open data info for the measurement scenario");
+    model.keyPressed(UiKey::Down,100015);
+    data.recording.state=RecordingState::Paused;publish();
+    model.keyPressed(UiKey::Enter,100016);
+    check(model.snapshot().action.kind==ActionKind::None,"measurement requires a fully stopped logger");
+    data.recording.state=RecordingState::Stopped;publish();
+    model.keyPressed(UiKey::Enter,100017);
+    const auto measure=model.snapshot().action;
+    check(model.snapshot().page==SettingsPage::DatasetDetail && measure.dataset_action==DatasetAction::MeasureRegions &&
+          measure.dataset_id.view()=="jp-tokyo" && model.datasetWordbookIndex()==1,
+          "Enter measures the candidate while preserving the unapplied Wordbook");
+    DatasetRequest query{};query.id=measure.dataset_id;query.action=measure.dataset_action;query.screen_generation=1;query.token=73;
+    const auto scroll=model.snapshot().selected_setting;
+    check(model.beginDatasetRead(query,query.buffer)==OperationStatus::Ok,"measurement borrows the UI workspace");
+    publish();
+    model.keyPressed(UiKey::Escape,100018);model.keyPressed(UiKey::ScreenOff,100019);
+    check(model.snapshot().page==SettingsPage::DatasetDetail && model.snapshot().action.kind==ActionKind::None,
+        "measurement keeps progress visible whether Esc or S is pressed");
+    auto& result=*datasetResultMemory(query);result.revision=query.token;result.info.regions={4321,DatasetError::None,true};
+    check(model.commitDatasetRead({query,DatasetError::None})==OperationStatus::Ok &&
+          model.data().datasets().info.regions.count==4321 && model.data().datasets().info.regions.measured &&
+          model.snapshot().selected_setting==scroll && model.datasetWordbookIndex()==1 &&
+          !std::strcmp(model.data().datasets().info.title,data.datasets().info.title),
+          "only the measured count is merged on return to the same scroll position");
+    const auto& measured=model.data().datasets();
+    const auto measured_title_lines=datasetTextLines(measured.info.title,true,UINT32_MAX,title_line,sizeof(title_line));
+    datasetDetailLine(measured,measured_title_lines+1,true,title_line,sizeof(title_line));
+    check(!std::strcmp(title_line,"4321"),"data information renders the measured count");
     GpsUiModel boot;UiData missing{};missing.settings=defaultSettings();missing.boot.complete=true;
     missing.boot.dataset(PlaceState::DatasetMissing);
     boot.setScreen({ScreenId::Boot,DisplayMode::View,1,missing,0,ActionResult::None});

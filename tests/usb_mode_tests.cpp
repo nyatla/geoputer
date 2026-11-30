@@ -107,9 +107,10 @@ void ui() {
     gated.key(UiKey::Enter);
     check(gated.action().kind==UsbActionKind::None,"USB export is blocked before clock acquisition");
     gated.key(UiKey::Escape);
-    for(unsigned i=0;i<6;++i)gated.key(UiKey::Down);
+    for(unsigned i=0;i<4;++i)gated.key(UiKey::Down);
     gated.key(UiKey::Enter);
-    check(gated.action().kind==UsbActionKind::SetClock && gated.action().clock.time.year==2026,
+    check(gated.action().kind==UsbActionKind::Clock && gated.action().clock.command==ModeClockCommand::SetLocal &&
+          gated.action().clock.time.year==2026,
           "USB manual clock input is sent to the application");
     check(!usb.confirming() && usb.usbPage()==UsbPage::Menu, "USB boot shows menu independent of GIS");
     usb.tick(2); usb.tick(100000);

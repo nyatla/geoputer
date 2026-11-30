@@ -49,5 +49,18 @@ int main(int argc,char** argv) {
     std::memset(view.ssid,'x',sizeof(view.ssid));assert(!wifi::connectionPayload(view,text,sizeof(text)));
     assert(wifi::canonicalHost("192.168.4.1","192.168.4.1"));assert(wifi::canonicalHost("192.168.4.1:80","192.168.4.1"));
     assert(!wifi::canonicalHost("192.168.4.1.evil","192.168.4.1"));assert(!wifi::canonicalHost("evil","192.168.4.1"));
+    assert(wifi::captiveProbe("captive.apple.com","/hotspot-detect.html"));
+    assert(wifi::captiveProbe("www.apple.com:80","/library/test/success.html"));
+    assert(wifi::captiveProbe("connectivitycheck.gstatic.com","/generate_204"));
+    assert(wifi::captiveProbe("www.msftconnecttest.com","/connecttest.txt"));
+    assert(!wifi::captiveProbe("captive.apple.com","/api/download"));
+    assert(!wifi::captiveProbe("192.168.4.1","/connect"));
+    assert(!wifi::captiveProbe("captive.apple.com.evil","/hotspot-detect.html"));
+    assert(wifi::captiveWindow("CaptiveNetworkSupport-1.0 wispr"));
+    assert(wifi::captiveWindow("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148"));
+    assert(wifi::captiveWindow("Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36"));
+    assert(!wifi::captiveWindow("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"));
+    assert(!wifi::captiveWindow("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/130.0 Mobile/15E148"));
+    assert(!wifi::captiveWindow("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"));
     std::puts("PASS Wi-Fi setup: persistent random credentials, regeneration, NVS failures, same-password rejection, bounded QR encoding/quiet zones, payload escaping and canonical host validation");
 }

@@ -30,7 +30,7 @@ void testSettingsLanguage() {
     SettingsStore store;
     check(store.begin() && store.load(restored) == SettingsState::Loaded, "existing NVS record is accepted");
     restored.language = UiLanguage::English;
-    check(store.save(restored), "language selection saves a v2 NVS record");
+    check(store.save(restored), "language selection saves the current NVS record");
     SettingsStore rebooted; Settings after_reboot{};
     check(rebooted.begin() && rebooted.load(after_reboot) == SettingsState::Loaded && sameSettings(restored, after_reboot),
           "reboot retains the selected language and original settings");
@@ -39,22 +39,22 @@ void testSettingsLanguage() {
     check(store.saveClockHint({2026,11,26,10,45}) && rebooted.loadClockHint(hint) &&
           hint.year==2026 && hint.minute==45,"last confirmed manual input survives reboot as an input candidate");
     check(!store.saveClockHint({2025,2,29,0,0}),"invalid calendar date is not saved as a clock candidate");
-    check(Preferences::records["geoputer/config"][2] == 8 && Preferences::records["geoputer/config"][3] == SettingCount,
+    check(Preferences::records["geoputer/config"][2] == 9 && Preferences::records["geoputer/config"][3] == SettingCount,
           "saved record carries the new version and field count");
     uint8_t record[SettingsRecordSize]; encodeSettings(restored,DatasetId{}, record);
-    record[2] = 6; record[3] = 9; record[9] &= 1; updateChecksum(record);
+    record[2] = 6; record[3] = 9; record[9] &= 1; record[10] &= 1; record[11] &= 0x1fu; updateChecksum(record);
     Settings migrated{};
     check(decodeSettings(record,sizeof(record),migrated) && migrated.utc_offset_hours == 9 &&
           migrated.language == restored.language, "v6 record migrates to the default UTC offset");
     encodeSettings(restored,DatasetId{},record);
-    record[2]=7;record[3]=10;record[9]&=0x3fu;updateChecksum(record);
+    record[2]=7;record[3]=10;record[9]&=0x3fu;record[10]&=1;record[11]&=0x1fu;updateChecksum(record);
     check(decodeSettings(record,sizeof(record),migrated) && migrated.clock_mode==SystemClockMode::Gps,
           "v7 record migrates to GPS clock synchronization");
     encodeSettings(restored,DatasetId{},record);
-    record[10] = 2; updateChecksum(record);
+    record[10] = 8; updateChecksum(record);
     check(!decodeSettings(record, sizeof(record), after_reboot) && sameSettings(after_reboot, restored),
-          "invalid language is rejected even with a valid checksum, without changing active settings");
-    encodeSettings(restored,DatasetId{}, record); record[2] = 9; updateChecksum(record);
+          "invalid alert judgement is rejected even with a valid checksum, without changing active settings");
+    encodeSettings(restored,DatasetId{}, record); record[2] = 10; updateChecksum(record);
     check(!decodeSettings(record, sizeof(record), after_reboot), "unsupported future format is rejected");
     encodeSettings(restored,DatasetId{}, record); record[11] = 5; updateChecksum(record);
     check(!decodeSettings(record, sizeof(record), after_reboot), "invalid volume remains rejected");
@@ -86,11 +86,11 @@ void testSettingsLanguage() {
     check(std::strcmp(settingsRootLabel(UiLanguage::Japanese,SettingsSystemRow),"システム設定")==0 &&
           std::strcmp(settingsRootLabel(UiLanguage::English,SettingsSystemRow),"System settings")==0,
           "System is localized on the root menu");
-    check(OperationRowCount==10 && SettingCount==11 && operationSettingIndex(7)==static_cast<unsigned>(SettingId::UtcOffset) &&
-          operationSettingIndex(8)==static_cast<unsigned>(SettingId::ClockMode) &&
+    check(OperationRowCount==9 && SettingCount==11 && operationSettingIndex(6)==static_cast<unsigned>(SettingId::UtcOffset) &&
+          operationSettingIndex(7)==static_cast<unsigned>(SettingId::ClockMode) &&
           std::strcmp(settingsOperationLabel(UiLanguage::English,OperationRowCount),"--")==0,
           "clock mode follows UTC offset and manual entry is the final Operation row");
-    check(std::strcmp(settingsRootLabel(UiLanguage::Japanese,settingsRootIndex(SettingsRootItem::Dataset)),"データセット選択")==0 &&
+    check(std::strcmp(settingsRootLabel(UiLanguage::Japanese,settingsRootIndex(SettingsRootItem::Dataset)),"データセット")==0 &&
           std::strcmp(settingsRootLabel(UiLanguage::English,settingsRootIndex(SettingsRootItem::Dataset)),"Datasets")==0,
           "dataset selection is localized on the root menu");
     check(std::strcmp(settingsSystemLabel(UiLanguage::Japanese,0),"モード")==0 &&

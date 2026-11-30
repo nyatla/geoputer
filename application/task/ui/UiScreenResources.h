@@ -2,6 +2,7 @@
 #include "../../ScreenGroup.h"
 #include "../../map/MapFrameReceiver.h"
 #include "../../map/MapTracking.h"
+#include "ClockEditor.h"
 
 namespace geoputer {
 struct UiMapResources {
@@ -23,9 +24,7 @@ struct UiSettingsResources {
     bool editing=false,card_info=false;
     uint8_t usb_mode=0; // BootMode candidate: 0 GPS, 1 USB, 2 Wi-Fi.
     uint8_t edit_value=0,edit_original=0;
-    ManualClockInput clock_input{};
-    int8_t clock_offset_hours=9;
-    uint8_t clock_field=0;
+    ClockEditor clock_editor;
     bool clock_prompt=false;
     bool clock_gate=false;
     bool clock_gps_fallback=false;

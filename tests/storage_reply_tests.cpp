@@ -25,7 +25,8 @@ void testStorageReplies() {
     auto& completion=replies.beginCompletion();check(area==&completion,"return and completion share storage");
     completion.kind=MessageKind::ReadCompleted;completion.request_id=202;
     completion.payload.storage_completion.read_kind=StorageReadKind::LogBrowse;
-    auto& read=completion.payload.storage_completion.logs;read.count=10;
+    LogReadReply read{};read.count=10;
+    completion.payload.storage_completion.logs=&read;
     std::memset(read.data.records,0x5a,sizeof(read.data.records));
     replies.notifyCompletion(notifications);replies.sendReturn(results);
     check(replies.completionPending(),"full notification queue must retain the complete payload");
@@ -34,8 +35,26 @@ void testStorageReplies() {
     AppNotification event{};notifications.receive(event);replies.notifyCompletion(notifications);
     check(replies.idle(),"notification retry releases the area exactly once");
     for(unsigned i=0;i<7;++i)check(notifications.receive(event) && event.sequence==9,"existing notifications remain ordered");
-    check(notifications.receive(event) && event.request_id==202 && event.payload.storage_completion.logs.count==10 &&
-          event.payload.storage_completion.logs.data.records[9][31]==0x5a,"large completion survives backpressure");
+    check(notifications.receive(event) && event.request_id==202 && event.payload.storage_completion.logs==&read &&
+          event.payload.storage_completion.logs->count==10 && event.payload.storage_completion.logs->data.records[9][31]==0x5a,"large completion survives backpressure");
+    for(unsigned i=0;i<8;++i)check(notifications.send(sentinel),"fill queue before regional observation");
+    auto& region=replies.beginCompletion();
+    check(area==&region,"regional observation uses the same reply area");
+    region.kind=MessageKind::AlarmRegionReady;region.request_id=303;
+    new (&region.payload.alarm_region) alarm::Observation{14,7,9};
+    replies.notifyCompletion(notifications);
+    check(!replies.idle(),"full queue retains the observation before the name can be read");
+    notifications.receive(event);replies.notifyCompletion(notifications);
+    check(replies.idle(),"name read can resume once the observation is queued");
+    for(unsigned i=0;i<7;++i)notifications.receive(event);
+    auto& name=replies.beginCompletion();
+    name.kind=MessageKind::ReadCompleted;name.request_id=303;
+    replies.notifyCompletion(notifications);
+    check(notifications.receive(event) && event.kind==MessageKind::AlarmRegionReady && event.request_id==303 &&
+          event.payload.alarm_region.center==14 && event.payload.alarm_region.agreeing==7,
+          "region observation remains intact and precedes name completion");
+    check(notifications.receive(event) && event.kind==MessageKind::ReadCompleted && event.request_id==303 &&
+          replies.idle(),"name completion releases the existing reply area");
     for(unsigned i=0;i<100;++i) {
         request.kind=MessageKind::GetStorageStatus;request.request_id=1000+i;
         auto& next=replies.beginReturn();prepareSyncReturn(next,TaskId::Storage,request,i,OperationStatus::Ok);

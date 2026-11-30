@@ -12,9 +12,11 @@ void WifiStorageTask::controls(){WifiChannels::StorageRequest request{};if(inbox
 void WifiStorageTask::handle(const WifiChannels::StorageRequest& request){
  if(request.source!=TaskId::Application || !request.request_id)return;
  WifiChannels::reply(reply_,TaskId::Storage,request,OperationStatus::InvalidRequest);
- if(request.kind==MessageKind::InitializeStorage && !initialized_){
-  initializeCardSpi(spi_);WifiDeviceInfo info{};info.card_state=CardState::NoCard;info.settings=defaultSettings();if(settings_.begin())settings_.load(info.settings);
-  state_.settings={info.settings.language,static_cast<uint8_t>(Brightnesses[info.settings.brightness])};
+ if(request.kind==MessageKind::InitializeStorage && !initialized_ && request.command.startup_settings){
+  WifiDeviceInfo info{};
+  info.settings=*request.command.startup_settings;
+  info.card_state=CardState::NoCard;
+  initializeCardSpi(spi_);
   {SdAccessScope access(this);drive_=initStorageCard(12,&spi_,config::SdSpiHz);if(drive_!=0xff){
    const bool mounted=mountStorageCard(drive_,"/sd",config::SdMaxOpenFiles,false);info.card_state=mounted?CardState::Unsupported:CardState::NoCard;
    char volume[]={static_cast<char>('0'+drive_),':',0};DWORD free=0;FATFS* fs=nullptr;

@@ -30,14 +30,19 @@ private:
     void stepMap();
     void completeDatasetJob();
     void clearDatasetSelection(DatasetView& view);
+    void measureDatasetRegions(DatasetView& view);
     void maintainDatasetIndex(DatasetView& view);
     void applyDatasetSelection(DatasetView& view);
 
-    enum class JobKind : uint8_t { None, LoadSettings, SearchPlace, CheckDataset, BrowseDatasets, Operation, Export };
+    enum class JobKind : uint8_t { None, LoadSettings, SearchPlace, ReadPlaceName, CheckDataset, BrowseDatasets, Operation, Export };
     bool hasJob() const { return job_kind_ != JobKind::None; }
     void handle(const StorageRequest& request);
     void sendReturn();
     void completeJob();
+    void completePlaceJob(StorageReadKind kind);
+    bool readPlace(PlaceResult& result);
+    void publishJobCompletion(StorageReadKind kind,bool ok,const PlaceCompletion* place=nullptr);
+    void reportPlaceJob(const PlaceCompletion& place,const char* detail,const PlaceReadTiming* timing);
     void notifyActivity();
     static void indexProgress(void*,const IndexProgress&);
     void sdBegin() override;
@@ -52,8 +57,6 @@ private:
     bool formatCard();
     bool prepareDirectories();
     void configureDataset();
-    void loadAlarmProfile();
-    bool saveAlarmProfile();
     void releaseDataset(PlaceState reason);
     bool loadSettings();
     bool saveSettings(const Settings& value,const DatasetId* id=nullptr);

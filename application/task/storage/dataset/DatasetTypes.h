@@ -7,15 +7,16 @@
 
 namespace geoputer {
 enum class DatasetPurpose : uint8_t { Select, Rebuild, Verify };
-enum class DatasetAction : uint8_t { Open, Older, Newer, Detail, Apply, RebuildIndex, VerifyIndex, Clear };
+enum class DatasetAction : uint8_t { Open, Older, Newer, Detail, Apply, RebuildIndex, VerifyIndex, Clear, MeasureRegions };
 enum class DatasetError : uint8_t { None, Missing, Metadata, Version, Data, Encoding, TooManyChunks, NoMemory, NotStopped, SaveFailed, IndexFailed, IndexRestoreFailed, Busy, IndexMismatch, Unselected, CardUnavailable, AlreadyUnselected, SettingsUnavailable };
-enum class IndexPhase : uint8_t { Idle, Preparing, Map, TI, TT, TM, Structure, Publish, Complete, Failed };
+enum class IndexPhase : uint8_t { Idle, Preparing, Map, TI, TT, TM, Structure, Publish, Complete, Failed, Measure };
 struct IndexProgress {
     uint32_t token, elapsed_ms;
     IndexPhase phase;
     uint8_t percent;
     bool verifying;
     char language[config::DatasetLanguageBytes];
+    uint16_t chunks_read, chunks_total, pass;
 };
 using IndexProgressCallback=void (*)(void*,const IndexProgress&);
 struct DatasetRequest {
@@ -30,6 +31,12 @@ struct DatasetRequest {
     map::BufferLease buffer{};
 };
 struct DatasetRow { DatasetId id; DatasetError error; };
+struct DatasetWordBookStats {uint32_t bytes, records, depth;};
+struct DatasetRegionStats {
+    uint32_t count;
+    DatasetError error;
+    bool measured;
+};
 struct DatasetDetail {
     char title[config::DatasetLineBytes], description[config::DatasetLineBytes], language[config::DatasetLanguageBytes];
     char wordbook_types[config::MaxDatasetLanguages][config::DatasetLanguageBytes];
@@ -37,6 +44,12 @@ struct DatasetDetail {
     uint64_t chunks;
     uint32_t unit_inv_x, unit_inv_y;
     uint16_t language_index, language_count;
+    uint64_t blocks;
+    uint32_t map_bytes;
+    uint64_t index_bytes;
+    bool has_index;
+    DatasetWordBookStats books[config::MaxDatasetLanguages];
+    DatasetRegionStats regions;
 };
 struct DatasetView {
     uint32_t revision;
@@ -56,6 +69,9 @@ struct DatasetCompletion {
 inline bool datasetMutation(DatasetAction action) {
     return action==DatasetAction::Apply || action==DatasetAction::Clear ||
         action==DatasetAction::RebuildIndex || action==DatasetAction::VerifyIndex;
+}
+inline bool datasetExclusive(DatasetAction action) {
+    return datasetMutation(action) || action==DatasetAction::MeasureRegions;
 }
 inline bool sameDatasetRequest(const DatasetRequest& a,const DatasetRequest& b) {
     return a.token && a.token==b.token && a.screen_generation==b.screen_generation &&

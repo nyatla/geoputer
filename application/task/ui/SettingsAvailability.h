@@ -6,13 +6,11 @@ namespace geoputer {
 
 inline bool operationSettingEnabled(const UiData& data, unsigned row) {
     if (row == OperationRowCount-1) return data.settings.clock_mode == SystemClockMode::Manual;
-    return row < OperationRowCount && !data.storage.busy &&
-        settingEditable(operationSettingIndex(row));
+    return row < OperationRowCount && !data.storage.busy;
 }
 
 inline bool alarmSettingEnabled(const UiData& data, unsigned row) {
-    if (row >= AlarmRows || data.storage.busy || data.storage.nvs_error) return false;
-    return row == AlarmReloadRow ? logMapAvailable(data) : data.storage.alarm.usable();
+    return row < AlarmRows && !data.storage.busy && !data.storage.nvs_error;
 }
 
 inline bool systemSettingEnabled(const UiData& data, uint8_t mode, unsigned row) {

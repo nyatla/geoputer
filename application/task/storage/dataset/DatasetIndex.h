@@ -54,9 +54,10 @@ public:
     void checkWordBook(const DatasetWordBookIndex& index,std::string_view book,
                               FileIoTiming* timing=nullptr,BorrowedReadBuffer* work=nullptr) const;
     // Candidate validation before an index exists. Retains no chunk array.
-    DatasetMapIndex inspectMap(std::string_view map) const;
+    DatasetMapIndex inspectMap(std::string_view map,uint64_t* blocks=nullptr,uint32_t* bytes=nullptr) const;
+    uint32_t measureRegions(std::string_view map) const;
     // Candidate standard-header checks without an existing index or metadata copy.
-    void inspectWordBook(std::string_view path) const;
+    DatasetWordBookStats inspectWordBook(std::string_view path) const;
 private:
     DatasetError build(std::string_view,const DatasetMetadata&,SaveSelection,void*) const;
     IndexProgressCallback progress_;

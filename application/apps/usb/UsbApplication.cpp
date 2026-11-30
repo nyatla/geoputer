@@ -28,7 +28,7 @@ void UsbApplication::handleEvent(const Channels::Event& event){
  if(event.source==TaskId::UI)ui_changed_=true;
  else if(event.source==TaskId::Storage)apply(event.storage);
 }
-void UsbApplication::apply(const UsbState& state){if(!data_.storage.revision||newerRevision(state.revision,data_.storage.revision)){const auto previous=data_.storage.export_job.phase;data_.storage=state;data_.settings=state.settings;if(previous!=ExportPhase::Selecting&&state.export_job.phase==ExportPhase::Selecting)need_list_=true;dirty_=true;}else if(newerRevision(state.sd.revision,data_.storage.sd.revision)){data_.storage.sd=state.sd;dirty_=true;}}
+void UsbApplication::apply(const UsbState& state){if(!data_.storage.revision||newerRevision(state.revision,data_.storage.revision)){const auto previous=data_.storage.export_job.phase;data_.storage=state;if(previous!=ExportPhase::Selecting&&state.export_job.phase==ExportPhase::Selecting)need_list_=true;dirty_=true;}else if(newerRevision(state.sd.revision,data_.storage.sd.revision)){data_.storage.sd=state.sd;dirty_=true;}}
 void UsbApplication::serviceUi(bool clock_only){
  const bool handled=action_receipt_.process<Channels::Result>(ui_changed_,
   [this](Channels::Result& reply) {
@@ -48,9 +48,13 @@ void UsbApplication::serviceUi(bool clock_only){
 }
 ActionResult UsbApplication::executeAction(Channels::Result& reply,bool clock_only){
  const auto action=reply.action;
- if(clock_only)
-  return action.kind==UsbActionKind::SetClock&&clock_.setLocal(action.clock)?ActionResult::Applied:ActionResult::Rejected;
- if(action.kind==UsbActionKind::SetClock)return ActionResult::Rejected;
+ if(action.kind==UsbActionKind::Clock){
+  if(!clock_only)return ActionResult::Rejected;
+  const bool applied=clock_.execute(action.clock);
+  data_.clock=clock_.view();
+  return applied?ActionResult::Applied:ActionResult::Rejected;
+ }
+ if(clock_only)return ActionResult::Rejected;
  Channels::StorageRequest request{};
  request.kind=MessageKind::UsbExportOperation;
  auto& command=request.command;
@@ -70,7 +74,11 @@ ActionResult UsbApplication::executeAction(Channels::Result& reply,bool clock_on
  apply(reply.storage);
  return ActionResult::Applied;
 }
-void UsbApplication::runClockOnce(){drain();serviceUi(true);}
+void UsbApplication::runClockOnce(){
+ drain();
+ serviceUi(true);
+ if(!ui_changed_ && clock_.poll()){data_.clock=clock_.view();dirty_=true;}
+}
 void UsbApplication::runOnce(){drain();if(data_.storage.restart_ready){publish();tud_disconnect();vTaskDelay(pdMS_TO_TICKS(150));ESP.restart();return;}
  if(need_list_&&!data_.storage.busy){need_list_=false;Channels::StorageRequest request{};request.kind=MessageKind::ListLogs;request.command.action=UsbActionKind::List;Channels::Result result{};if(call(TaskId::Storage,storage_.inbox(),request,result))apply(result.storage);}
  serviceUi(false);

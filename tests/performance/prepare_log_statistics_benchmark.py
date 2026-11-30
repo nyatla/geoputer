@@ -80,7 +80,7 @@ s=replace_once(s,'        sendReturn();\n        notify();','''        sendRetur
         if(initialized_ && state_.card_state==CardState::Mounted && !hasJob() && !has_read_ && !state_.busy && taskTimeMs()>5000 && benchmark::ready==0)benchmark::fixtures(drive_);
         if(benchmark::cleanup==1 && !has_read_ && !replies_.completionPending())benchmark::removeFixtures();''')
 s=replace_once(s,'        reader.step(&log_writer_);','        reader.step(&log_writer_);benchmark::sample();')
-s=replace_once(s,'    result.logs=read;','''    result.logs=read;
+s=replace_once(s,'    result.logs=&read;','''    result.logs=&read;
     if(read.request.kind==LogReadKind::Statistics)Console.printf("[STATS-STORAGE] error=%u points=%lu stack_free=%u heap=%u largest=%u\\n",unsigned(read.error),(unsigned long)read.data.statistics.processed,unsigned(uxTaskGetStackHighWaterMark(nullptr)),ESP.getFreeHeap(),unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));''')
 p.write_text(s)
 p=app/'task/storage/log/LogReader.cpp';s=replace_once(p.read_text(),'#include "LogReader.h"','#include "LogReader.h"\n#include "../../../benchmark/StatisticsBenchmark.h"')

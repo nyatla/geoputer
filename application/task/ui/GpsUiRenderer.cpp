@@ -1,8 +1,9 @@
 #include "LogPresentation.h"
 #include "GpsUiRenderer.h"
+#include "GpsUiScreens.h"
+#include "ScreenPainter.h"
 #include "SdCardIcon.h"
-#include "EscapeIcon.h"
-#include "EnterIcon.h"
+#include "ShortcutRenderer.h"
 #include "ScreenNavigation.h"
 #include "GpsControls.h"
 #include "../../LogReplay.h"
@@ -17,16 +18,13 @@
 #include "GpsPresentation.h"
 #include "PlacePresentation.h"
 #include "DatasetPresentation.h"
+#include <algorithm>
 #include <cstdio>
 
 namespace geoputer {
 namespace {
 constexpr int ViewHeaderTextY = SettingsLayout::HeaderTextY;
 constexpr int ViewHeaderBottom = SettingsLayout::HeaderBottom;
-}
-
-TextRole GpsUiRenderer::placeRole(PlaceTextMode mode) {
-    return mode==PlaceTextMode::Japanese16 ? TextRole::Place : TextRole::Ascii8x16;
 }
 
 bool GpsUiRenderer::begin(uint8_t color_depth, void* buffer, size_t capacity) {
@@ -37,28 +35,14 @@ bool GpsUiRenderer::begin(uint8_t color_depth, void* buffer, size_t capacity) {
 }
 
 void GpsUiRenderer::text(int x, int y, const char* value, uint16_t color) {
-    font_.draw(frame_, x, y, value, TextRole::UI, color);
+    ScreenPainter{frame_, font_}.text(x, y, value, color);
 }
 
-void GpsUiRenderer::valueText(int left, int right, int y, const char* value, uint16_t color) {
-    // UI ASCII is 8 pixels wide. Never let oversized values cover neighbouring fields.
-    const int width = static_cast<int>(std::strlen(value)) * 8;
-    if (width > right - left) value = "OVR";
-    text(right - static_cast<int>(std::strlen(value)) * 8, y, value, color);
-}
-
-void GpsUiRenderer::largeText(int x, int y, const char* value, uint16_t color) {
-    font_.draw(frame_, x, y, value, TextRole::UiLarge, color);
-}
-
-void GpsUiRenderer::speedText(const char* value) {
-    int x = LivePlaceLayout::SpeedRight - speedTextWidth(value);
-    for (; *value; ++value) {
-        const char character[] = {*value, '\0'};
-        // Keep the native period bitmap and center its left-hand ink in
-        // an eight-dot advance; the digit bitmaps remain sixteen dots wide.
-        largeText(*value == '.' ? x + 2 : x, LivePlaceLayout::SpeedY, character);
-        x += *value == '.' ? 8 : 16;
+void ScreenPainter::paintProgress(int x, int y, int width, int height, uint32_t completed, uint32_t total) {
+    canvas_.drawRect(x, y, width, height, TFT_DARKGREY);
+    if (total && width > 2 && height > 2) {
+        const int filled = uint64_t(width - 2) * std::min(completed, total) / total;
+        canvas_.fillRect(x + 1, y + 1, filled, height - 2, TFT_CYAN);
     }
 }
 
@@ -192,9 +176,9 @@ void GpsUiRenderer::draw(const GpsUiModel& model) {
     const auto content = model.snapshot();
     const auto& data = model.data();
     if (model.mode() == DisplayMode::Background) { display_.setBrightness(0); return; }
-    const auto settings = validSettings(data.settings) ? data.settings : defaultSettings();
+    const Settings fallback = defaultSettings();
+    const auto& settings = validSettings(data.settings) ? data.settings : fallback;
     display_.setBrightness(Brightnesses[settings.brightness] * 255 / 100);
-    const auto language = settings.language;
     frame_.setDimmed(model.confirming());
     frame_.fillSprite(TFT_BLACK);
     const bool live = content.screen == ScreenId::LivePlace || showingMap(content.screen,data);
@@ -203,32 +187,29 @@ void GpsUiRenderer::draw(const GpsUiModel& model) {
     frame_.drawFastHLine(0, live ? LivePlaceLayout::FooterTop : 118, 240, live ? TFT_WHITE : TFT_DARKGREY);
 
 
-    if (content.screen == ScreenId::Boot) {
-        drawBoot(model, settings);
-    } else if(content.screen==ScreenId::Map) {
-        drawLivePlace(model,content,settings);
-        drawMap(model,content);
-    } else if (content.screen == ScreenId::LivePlace) {
-        drawLivePlace(model, content, settings);
-    } else if(viewingLogPoint(content.screen) && data.browse().map_mode) {
-        drawMap(model,content);
-        if(!data.browse().loading && data.browse().error!=LogReadError::None)text(4,48,logReadErrorName(data.browse().error),TFT_RED);
-    } else if(isLogBrowser(content.screen)) {
-        drawLogBrowser(model, content, settings);
-    } else if (content.screen == ScreenId::Menu) {
-        text(4,7,"MENU",TFT_LIGHTGREY);
-        const auto role = language == UiLanguage::Japanese ? TextRole::UiLarge : TextRole::Ascii8x16;
-        for (unsigned row=0; row<MenuCount; ++row) {
-            const auto color = content.selected_setting == row ? TFT_CYAN : TFT_WHITE;
-            font_.draw(frame_,4,25+row*18,content.selected_setting==row?">":" ",role,color);
-            font_.draw(frame_,20,25+row*18,menuLabel(row,language==UiLanguage::Japanese),role,color);
-        }
-    } else if (content.screen == ScreenId::GpsLogger) {
-        drawGpsLogger(model);
-    } else {
-        drawSettings(model, content, settings);
+    drawBody(model, content, settings);
+    present(model, content, settings.language);
+}
+
+void GpsUiRenderer::drawBody(const GpsUiModel& model, const UiSnapshot& content, const Settings& settings) {
+    ScreenPainter painter{frame_, font_};
+    const auto& data = model.data();
+    switch (content.screen) {
+        case ScreenId::Boot: BootScreen::draw(painter, model, settings); break;
+        case ScreenId::LivePlace: LivePlaceScreen::draw(painter, model, settings); break;
+        case ScreenId::Map: MapScreen::draw(painter, model); break;
+        case ScreenId::GpsLogger: GpsLoggerScreen::draw(painter, model); break;
+        case ScreenId::Menu: MenuScreen::draw(painter, content.selected_setting, settings.language); break;
+        case ScreenId::Logs: LogListScreen::draw(painter, model, content.selected_setting); break;
+        case ScreenId::LogProperties: LogPropertiesScreen::draw(painter, data.browse(), settings); break;
+        case ScreenId::LogExport: LogExportScreen::draw(painter, data.browse(), content.selected_setting, settings.language); break;
+        case ScreenId::LogPoint: LogPointScreen{model}.draw(painter); break;
+        case ScreenId::LogStatistics: LogStatisticsScreen{data.browse(), logMapAvailable(data)}.draw(painter); break;
+        case ScreenId::Settings: SettingsScreen::draw(painter, model, content, settings); break;
+        case ScreenId::UsbStorage:
+        case ScreenId::WifiManagement:
+            break;
     }
-    present(model,content,language);
 }
 
 // GPS screens share status icons; dialogs retain priority over transient names.
@@ -239,8 +220,9 @@ void GpsUiRenderer::present(const GpsUiModel& model,const UiSnapshot& content,Ui
     frame_.setDimmed(false);
     if(model.screenNameVisible())drawScreenName(model);
     if(model.confirming())drawDialog(model,content,language);
-    frame_.fillRect(0,121,240,14,TFT_BLACK);
-    drawScreenGuide(model);
+    const char* enter_label=!model.confirming() && content.screen==ScreenId::Settings &&
+        content.page==SettingsPage::DatasetDetail?(language==UiLanguage::Japanese?"区域数を計測":"Count regions"):nullptr;
+    drawShortcutGuide(frame_,font_,model.shortcutGuide(),enter_label);
     drawHeaderStatus(model);
     frame_.pushSprite(0,0);
 }
@@ -289,39 +271,7 @@ void GpsUiRenderer::drawHeaderStatus(const GpsUiModel& model) {
         for (unsigned i = 0; i < bars; ++i) frame_.fillRect(182 + i * 4, 5, 3, 6, battery_fill);
         std::snprintf(line, sizeof(line), "%d%%", battery.percent);
     } else std::snprintf(line, sizeof(line), "--%%");
-    valueText(204,236,4,line,battery.percent >= 0 && battery.percent <= 20 ? battery_fill : TFT_WHITE);
-}
-
-void GpsUiRenderer::drawKeyArrow(int x, int y, UiKey direction, bool enabled) {
-    const auto color = enabled ? TFT_WHITE : TFT_DARKGREY;
-    auto pixel = [&](int col,int row) {
-        if(direction==UiKey::Down) row=6-row;
-        else if(direction==UiKey::Left) std::swap(col,row);
-        else if(direction==UiKey::Right) { std::swap(col,row);col=6-col; }
-        frame_.drawPixel(x+col,y+row,color);
-    };
-    for(int i=0;i<7;++i)pixel(3,i);
-    for(int i=1;i<4;++i){pixel(3-i,i);pixel(3+i,i);}
-}
-
-void GpsUiRenderer::drawScreenGuide(const GpsUiModel& model) {
-    const auto row=model.shortcutGuide();
-    int x=4;
-    for(unsigned i=0;i<row.size();++i) {
-        const auto hint=row[i];
-        const auto color=hint.tone==ShortcutTone::Disabled?TFT_DARKGREY:
-                         hint.tone==ShortcutTone::Accent?TFT_CYAN:TFT_WHITE;
-        if(hint.key==UiKey::Escape) {
-            for(unsigned y=0;y<escape_icon::Height;++y)for(unsigned col=0;col<escape_icon::Width;++col)
-                if(escape_icon::Rows[y]&((1u<<(escape_icon::Width-1))>>col))frame_.drawPixel(x+col,122+y,color);
-        } else if(hint.key==UiKey::Enter) {
-            for(unsigned y=0;y<enter_icon::Height;++y)for(unsigned col=0;col<enter_icon::Width;++col)
-                if(enter_icon::Rows[y]&((1u<<(enter_icon::Width-1))>>col))frame_.drawPixel(x+col,122+y,color);
-        } else if(const auto character=shortcutCharacter(hint.key)) {
-            const char text_value[]={character,0};text(x,124,text_value,color);
-        } else drawKeyArrow(x,124,hint.key,hint.tone!=ShortcutTone::Disabled);
-        x+=shortcutWidth(hint.key);
-    }
+    ScreenPainter{frame_, font_}.valueText(204,236,4,line,battery.percent >= 0 && battery.percent <= 20 ? battery_fill : TFT_WHITE);
 }
 
 }  // namespace geoputer

@@ -3,9 +3,25 @@
 #include <HardwareSerial.h>
 #include "../../GpsMessages.h"
 #include "../../utils/Task.h"
+#include "../../utils/ShortLock.h"
 #include "GpsReceiver.h"
 
 namespace geoputer {
+
+class GpsClockSlot {
+public:
+    void publish(const GpsClockSample& sample) {
+        ShortLock::Guard guard(lock_);
+        latest_ = sample;
+    }
+    GpsClockSample read() {
+        ShortLock::Guard guard(lock_);
+        return latest_;
+    }
+private:
+    ShortLock lock_;
+    GpsClockSample latest_{};
+};
 
 class GpsTask final : public Task<GpsRequest, 1> {
 public:
@@ -13,7 +29,7 @@ public:
     GpsTask() = default;
     GpsTask(Queue<AppNotification, 8>& notifications, Queue<ReturnMessage, 1>& results)
         : notifications_(&notifications), results_(&results) {}
-    void clockOnly() { clock_only_ = true; }
+    void clockOnly(GpsClockSlot& slot) { clock_slot_ = &slot; }
 
 protected:
     void run() override;
@@ -26,7 +42,7 @@ private:
 
     Queue<AppNotification, 8>* notifications_ = nullptr;
     Queue<ReturnMessage, 1>* results_ = nullptr;
-    bool clock_only_ = false;
+    GpsClockSlot* clock_slot_ = nullptr;
     HardwareSerial serial_{1};
     GpsReceiver receiver_;
     ReturnMessage pending_return_{};

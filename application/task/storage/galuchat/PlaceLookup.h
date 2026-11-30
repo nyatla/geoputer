@@ -15,6 +15,11 @@ namespace geoputer {
 class BorrowedReadBuffer;
 class ReadFileSlots;
 
+struct DatasetPreparation {
+    DatasetInfo dataset{};
+    decltype(PlaceResult::detail) detail{};
+};
+
 // Owned and called exclusively by GpsStorageTask. No file handles cross task queues.
 class PlaceLookup {
 public:
@@ -28,12 +33,13 @@ public:
     PlaceLookup& operator=(const PlaceLookup&) = delete;
     void setFiles(ReadFileSlots* files) {files_=files;} // Stable Storage owner; never a screen/job member.
     void setObserver(StorageObserver* observer) { observer_ = observer; }
-    void searchInto(const PlaceRequest& request,PlaceResult& result,BorrowedReadBuffer* work,WordBookWorkspace* scratch);
-    void observeAlarmInto(const PlaceRequest&,PlaceResult&,const alarm::Settings&,BorrowedReadBuffer*);
+    // True means the region is ready and a Wordbook miss still needs to be read.
+    bool searchRegionInto(const PlaceRequest& request,PlaceResult& result,BorrowedReadBuffer* work);
+    void finishNameInto(PlaceResult& result,BorrowedReadBuffer* work,WordBookWorkspace& scratch);
     void configure(std::string_view id,std::string_view language = ""); // Empty ID disables lookup.
     void setDrive(uint8_t drive) { drive_=drive; }
     std::string_view selectedLanguage() const { return selected_.language; }
-    void prepareInto(PlaceResult& result,BorrowedReadBuffer* work);
+    void prepareInto(DatasetPreparation& result,BorrowedReadBuffer* work);
     void close(); // Explicit revalidation boundary; clears a latched failure.
     DatasetInfo datasetInfo() const { return selected_.info; }
     MapCacheStats cacheStats() const { return map_ ? map_->stats() : MapCacheStats{}; }
@@ -44,6 +50,7 @@ private:
     PlaceState open(BorrowedReadBuffer* work);
     void releaseReaders();
     PlaceState reject(PlaceState state);
+    void discardFailedPlace(PlaceResult& result);
     CodeCacheBuffer& pixels_;
     SelectedDataset& selected_;
     std::string_view root_;
@@ -58,7 +65,7 @@ private:
     // One deterministic cell observation; the full-resolution plane remains shared.
     alarm::Observation alarm_observation_{};
     int alarm_cell_x_=0,alarm_cell_y_=0;
-    alarm::Judgement alarm_judgement_=alarm::Judgement::Standard;
+    bool alarm_neighborhood_=false;
     bool alarm_cell_valid_=false;
 };
 

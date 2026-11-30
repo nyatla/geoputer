@@ -15,8 +15,7 @@ namespace geoputer {
 
 inline bool isLogBrowser(ScreenId screen) { return screen==ScreenId::Logs || screen==ScreenId::LogPoint || screen==ScreenId::LogProperties || screen==ScreenId::LogStatistics || screen==ScreenId::LogExport; }
 
-enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, MapScale, SaveAlarm, ReloadAlarm, PreviewAlarm, SilenceAlarm, BootSetup, SetClock, AcquireGpsClock, CancelGpsClock };
-enum class ClockAcquireState : uint8_t { Idle, Waiting, Applied, TimedOut };
+enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, MapScale, PreviewAlarm, BootSetup, SetClock, AcquireGpsClock, CancelGpsClock };
 enum class BrowseAction : uint8_t { OpenFile, Older, Newer, Reload, Point, Delete, Playback, PausePlayback, OpenPoint, Text, Map, Statistics, Recalculate, ReplayFaster, ReplaySlower, ReplayForward, ReplayReverse, Export, StartExport };
 enum class SettingsPage : uint8_t { Root, Operation, Storage, Reset, Licenses, DatasetList, DatasetChoice, DatasetDetail, About, DatasetIndex, DatasetMenu, System, Alarm, Clock, ClockWait };
 inline constexpr bool isDatasetBrowserPage(SettingsPage page) {
@@ -56,17 +55,14 @@ struct UiAction {
     ManualClockInput clock_input{};
     int8_t clock_offset_hours=9;
     bool clock_gps_fallback=false;
-    alarm::Settings alarm_settings{};
-    uint32_t alarm_identity=0;
 };
 
-// Fixed-size value copies. No pointers into another task's mutable data.
-struct UiData {
+struct UiState {
     uint32_t revision;
     map::ViewState map;
     BootStatus boot;
-    char place[2][config::PlaceCachedLineBytes];  // Logical rows; each screen lays them out.
     PlaceState place_state;
+    bool place_has_text = false;
     DatasetInfo dataset;
     GpsFix place_fix;
     map::RegionCode place_region=0;
@@ -77,21 +73,29 @@ struct UiData {
     RecordingSnapshot recording;
     char message[40];
     uint32_t message_at_ms;
+};
 
-    // Only one page payload is retained. Readers never activate a different
-    // member; an unused page reads as empty. Owners explicitly select on write.
-    void copyFrom(const UiData& other,bool keep_datasets) {
-        if(!keep_datasets || !hasDatasets()) {*this=other;return;}
-        revision=other.revision;map=other.map;boot=other.boot;
-        std::memcpy(place,other.place,sizeof(place));place_state=other.place_state;dataset=other.dataset;
-        place_fix=other.place_fix;place_region=other.place_region;gps=other.gps;settings=other.settings;clock_acquire=other.clock_acquire;
-        storage=other.storage;recording=other.recording;std::memcpy(message,other.message,sizeof(message));message_at_ms=other.message_at_ms;
-    }
+inline constexpr LogBrowserView EmptyBrowse{};
+inline constexpr DatasetView EmptyDatasets{};
+
+struct UiPlaceText {
+    char place[2][config::PlaceCachedLineBytes]{};
+};
+
+// UI owns the place text and keeps its dataset page in the log page's slot.
+struct NoUiDisplayData {};
+template<bool IsUi>
+struct UiPageState : UiState, std::conditional_t<IsUi, UiPlaceText, NoUiDisplayData> {
     void clearPage() { page_kind_ = PageKind::None; }
     bool hasBrowse() const { return page_kind_ == PageKind::Browse; }
-    bool hasDatasets() const { return page_kind_ == PageKind::Datasets; }
+    bool hasDatasets() const { return IsUi && page_kind_ == PageKind::Datasets; }
     const LogBrowserView& browse() const { return hasBrowse() ? page_.browse : EmptyBrowse; }
-    const DatasetView& datasets() const { return hasDatasets() ? page_.datasets : EmptyDatasets; }
+    const DatasetView& datasets() const {
+        if constexpr (IsUi) {
+            if (hasDatasets()) return page_.datasets;
+        }
+        return EmptyDatasets;
+    }
     LogBrowserView& editBrowse() {
         if (!hasBrowse()) {
             new (&page_.browse) LogBrowserView{};
@@ -100,6 +104,7 @@ struct UiData {
         return page_.browse;
     }
     DatasetView& editDatasets() {
+        static_assert(IsUi, "Dataset display data belongs to UI");
         if (!hasDatasets()) {
             new (&page_.datasets) DatasetView{};
             page_kind_ = PageKind::Datasets;
@@ -109,29 +114,54 @@ struct UiData {
 
 private:
     enum class PageKind : uint8_t { None, Browse, Datasets };
+    struct NoDatasetPage {};
     union PageData {
         LogBrowserView browse;
-        DatasetView datasets;
+        std::conditional_t<IsUi, DatasetView, NoDatasetPage> datasets;
         constexpr PageData() : browse{} {}
     } page_{};
     PageKind page_kind_ = PageKind::None;
-    inline static constexpr LogBrowserView EmptyBrowse{};
-    inline static constexpr DatasetView EmptyDatasets{};
 };
 
-static_assert(std::is_trivially_copyable<UiData>::value, "UI page data must remain safe for value-copy queues");
+using UiData = UiPageState<true>;
+using AppUiData = UiPageState<false>;
+
+// App publishes a const snapshot on its stack. UI takes its copy before
+// returning the synchronous reply and never retains these pointers.
+struct UiFrame {
+    const UiState* state = nullptr;
+    const LogBrowserView* logs = nullptr;
+    const DatasetView* datasets = nullptr;
+    const UiPlaceText* place_text = nullptr;
+
+    UiFrame() = default;
+    template<bool IsUi>
+    UiFrame(const UiPageState<IsUi>& data)
+        : state(&data), logs(data.hasBrowse() ? &data.browse() : nullptr) {
+        if constexpr (IsUi) {
+            if (data.hasDatasets()) datasets = &data.datasets();
+            place_text = &data;
+        }
+    }
+    template<bool IsUi>
+    UiFrame(UiPageState<IsUi>&&) = delete;
+    const LogBrowserView& browse() const { return logs ? *logs : EmptyBrowse; }
+};
 
 inline bool viewingLogPoint(ScreenId screen) { return screen==ScreenId::LogPoint; }
-inline bool showingMap(ScreenId screen,const UiData& data) {
+template<bool OwnsDataset>
+inline bool showingMap(ScreenId screen,const UiPageState<OwnsDataset>& data) {
     return screen==ScreenId::Map || (viewingLogPoint(screen) && data.browse().map_mode);
 }
-inline const GpsFix& displayedFix(ScreenId screen,const UiData& data) {
+template<bool OwnsDataset>
+inline const GpsFix& displayedFix(ScreenId screen,const UiPageState<OwnsDataset>& data) {
     return viewingLogPoint(screen)?data.browse().point:data.gps.fix;
 }
-inline bool logMapAvailable(const UiData& data) {
+inline bool logMapAvailable(const UiState& data) {
     return data.storage.card_state==CardState::Mounted && data.settings.dataset && data.dataset.state==PlaceState::Ready;
 }
-inline bool usbEntryAllowed(const UiData& data) {
+template<bool OwnsDataset>
+inline bool usbEntryAllowed(const UiPageState<OwnsDataset>& data) {
     return loggerStopped(data.recording, data.storage.log) && !data.storage.busy &&
         !data.datasets().loading && !data.datasets().applying && data.storage.settings_state != SettingsState::Unavailable;
 }
@@ -150,7 +180,7 @@ struct SetUiScreen {
     ScreenId screen;
     DisplayMode mode;
     uint32_t generation;
-    UiData data;
+    UiFrame data;
     uint32_t processed_action_id;
     ActionResult action_result;
     bool clock_required=false; // App's boot-time decision; independent of UI clock update timing.
@@ -159,7 +189,7 @@ struct SetUiScreen {
 struct UpdateUiContent {
     DisplayMode mode;
     uint32_t generation;
-    UiData data;
+    UiFrame data;
     uint32_t processed_action_id;
     ActionResult action_result;
 };

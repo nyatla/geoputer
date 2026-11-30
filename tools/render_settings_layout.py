@@ -33,6 +33,10 @@ int width(const char* text,bool english){
     }
     return result;
 }
+bool narrowOperationValue(unsigned setting,bool english) {
+    return english || setting==static_cast<unsigned>(SettingId::Language) ||
+        setting==static_cast<unsigned>(SettingId::UtcOffset) || setting==static_cast<unsigned>(SettingId::ClockMode);
+}
 int main(int argc,char** argv){
     check(argc==3,"usage: scene language");
     const char* mode=argv[1];const bool english=!std::strcmp(argv[2],"en");
@@ -49,7 +53,7 @@ int main(int argc,char** argv){
         const auto setting=operationSettingIndex(n);
         for(unsigned choice=0;choice<settingChoices(setting);++choice){
             char value[32];settingsValueText(language,setting,choice,value,sizeof(value));
-            const int value_x=236-width(value,english||n==0);
+            const int value_x=236-width(value,narrowOperationValue(setting,english));
             check(20+width(settingsOperationLabel(language,n),english)+8<=value_x,"setting label overlaps right-aligned value");
         }
     }
@@ -70,10 +74,13 @@ int main(int argc,char** argv){
     if(!std::strcmp(mode,"timeout-never"))data.settings.screen_timeout=4;
     data.storage.settings_state=SettingsState::Defaults;
     if(!std::strncmp(mode,"alarms",6)){
-        auto& a=data.storage.alarm;a.dataset=1;a.depth=5;a.identity=123;a.state=alarm::State::Ready;a.settings.enabled=true;
+        data.settings.alert.enabled=true;
         data.settings.dataset=1;data.dataset.state=PlaceState::Ready;
-        if(!std::strcmp(mode,"alarms-repaired")){a.state=alarm::State::Repaired;a.settings.enabled=false;}
-        if(!std::strcmp(mode,"alarms-unavailable")){a={};data.dataset.state=PlaceState::Unselected;data.settings.dataset=0;}
+        data.storage.card_state=CardState::Mounted;
+        if(!std::strcmp(mode,"alarms-unavailable")){
+            data.settings.dataset=0;data.dataset.state=PlaceState::Unselected;
+            data.storage.card_state=CardState::NoCard;
+        }
     }
     if(!std::strcmp(mode,"mode-blocked"))data.recording.state=RecordingState::Recording;
     if(!std::strncmp(mode,"dataset-",8)) {
@@ -202,11 +209,12 @@ int main(int argc,char** argv){
                 if(choice!=static_cast<unsigned>(language))model.keyPressed(UiKey::Right,11);
             }
             model.tick(2000);renderer.draw(model);
-            const auto color=settingEditable(setting)?(model.editDirty()?TFT_YELLOW:TFT_CYAN):TFT_DARKGREY;
+            const auto color=model.editDirty()?TFT_YELLOW:TFT_CYAN;
             const int y=27+(row-SettingsLayout::firstVisible(row,OperationRowCount))*20;
             verifyText(20,y,settingsOperationLabel(language,row),english,color);
             char value[32];settingsValueText(language,setting,choice,value,sizeof(value));
-            verifyText(236-width(value,english||!row),y,value,english||!row,color);
+            const bool narrow=narrowOperationValue(setting,english);
+            verifyText(236-width(value,narrow),y,value,narrow,color);
             for(int yy=y;yy<y+16;++yy)for(int x=236;x<240;++x)
                 check(display.pixels.at(yy*240+x)==TFT_BLACK,"value crossed the right margin");
         }
@@ -300,7 +308,7 @@ def main():
     for name in sorted(set(re.findall(r"\bTFT_[A-Z]+\b", SCENE + renderer))):
         value = re.search(rf"\b{name}\s*=\s*(0x[0-9A-Fa-f]+)", enum_source)[1]
         colors.append(f"inline constexpr uint16_t {name}={value};")
-    modes = ("dataset-menu", "dataset-list", "dataset-choice", "dataset-wordbook", "dataset-detail", "dataset-blocked", "alarms", "alarms-bottom", "alarms-edit", "alarms-repaired", "alarms-unavailable", "mode", "mode-confirm", "mode-blocked", "root", "root-bottom", "operation", "operation-bottom", "language-edit", "timeout-never", "storage", "card", "reset", "reset-confirm", "format-confirm", "licenses", "license-first", "license-last", "about", "about-busy")
+    modes = ("dataset-menu", "dataset-list", "dataset-choice", "dataset-wordbook", "dataset-detail", "dataset-blocked", "alarms", "alarms-bottom", "alarms-edit", "alarms-unavailable", "mode", "mode-confirm", "mode-blocked", "root", "root-bottom", "operation", "operation-bottom", "language-edit", "timeout-never", "storage", "card", "reset", "reset-confirm", "format-confirm", "licenses", "license-first", "license-last", "about", "about-busy")
     with tempfile.TemporaryDirectory(prefix="geoputer-settings-") as directory:
         work = Path(directory)
         write_metadata(work / "BuildMetadata.h", ROOT)

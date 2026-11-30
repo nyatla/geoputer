@@ -6,22 +6,24 @@
 #include <cstdint>
 #include "Config.h"
 #include "DatasetId.h"
+#include "alarm/AlarmTypes.h"
 #include "power/PowerManager.h"
 #include "utils/SystemClockMode.h"
 
 namespace geoputer {
 
 enum class UiLanguage : uint8_t { Japanese, English };
-enum class SettingId : uint8_t { Language, LogInterval, FlushInterval, ScreenTimeout, Brightness, Dataset, Volume, PowerSaving, GpsMode, UtcOffset, ClockMode, Count };
+enum class SettingId : uint8_t { Language, LogInterval, FlushInterval, ScreenTimeout, Brightness, Dataset, AlertVolume, PowerSaving, GpsMode, UtcOffset, ClockMode, Count };
 constexpr unsigned SettingCount = static_cast<unsigned>(SettingId::Count);
-// Operation rows omit Dataset; persisted SettingId values stay unchanged.
-constexpr unsigned OperationRowCount = SettingCount - 1; // Dataset/GPS source omitted; final row opens manual clock input.
+// Final row opens manual clock input. Persisted SettingId values stay unchanged.
+constexpr SettingId OperationSettings[] = {
+    SettingId::Language, SettingId::LogInterval, SettingId::FlushInterval, SettingId::ScreenTimeout,
+    SettingId::Brightness, SettingId::PowerSaving, SettingId::UtcOffset, SettingId::ClockMode, SettingId::Count
+};
+constexpr unsigned OperationRowCount = sizeof(OperationSettings)/sizeof(OperationSettings[0]);
 constexpr unsigned operationSettingIndex(unsigned row) {
-    if (row == OperationRowCount - 1) return static_cast<unsigned>(SettingId::Count);
-    return row < static_cast<unsigned>(SettingId::Dataset) ? row :
-           row < static_cast<unsigned>(SettingId::GpsMode)-1 ? row+1 : row+2;
+    return static_cast<unsigned>(row < OperationRowCount ? OperationSettings[row] : SettingId::Count);
 }
-constexpr bool settingEditable(unsigned index) { return index < static_cast<unsigned>(SettingId::Dataset) || index==static_cast<unsigned>(SettingId::Volume) || index==static_cast<unsigned>(SettingId::PowerSaving) || index==static_cast<unsigned>(SettingId::UtcOffset) || index==static_cast<unsigned>(SettingId::ClockMode); }
 
 struct Settings {
     uint8_t log_interval;
@@ -33,7 +35,7 @@ struct Settings {
     UiLanguage language;
     char wordbook_language[config::DatasetLanguageBytes]{}; // Empty means the dataset default at first boot.
     power::Level power_level=power::Level::Maximum;
-    uint8_t volume=1; // Shared system volume, UI levels 1..5.
+    alarm::Settings alert{};
     int8_t utc_offset_hours=9; // Fixed local-time offset, UTC-12:00 through UTC+14:00.
     SystemClockMode clock_mode=SystemClockMode::Gps;
 };

@@ -42,7 +42,7 @@ void testBoot() {
         data.revision=1;
         check(setup.setScreen({ScreenId::Boot,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,"boot setup screen");
         // The App publishes the prompt after its first Boot screen acknowledgement.
-        UpdateUiContent update{};update.generation=1;update.mode=DisplayMode::View;update.data=data;update.data.revision=2;
+        UpdateUiContent update{};update.generation=1;update.mode=DisplayMode::View;data.revision=2;update.data=data;
         check(setup.updateContent(update)==OperationStatus::Ok && setup.confirming(),"boot setup opens confirmation");
         setup.keyPressed(UiKey::Enter,1);
         check(setup.snapshot().action.kind==ActionKind::BootSetup && !setup.snapshot().action.confirmed,
@@ -93,19 +93,21 @@ void testBoot() {
     }
 
     GpsUiModel ui;
+    UiData screen_data{};
     SetUiScreen command{};
+    command.data = screen_data;
     command.screen = ScreenId::Boot;
     command.mode = DisplayMode::View;
     command.generation = 1;
-    command.data.revision = 1;
-    command.data.settings = defaultSettings();
+    screen_data.revision = 1;
+    screen_data.settings = defaultSettings();
     check(ui.setScreen(command) == OperationStatus::Ok, "Boot is a valid screen");
     ui.tick(100); ui.tick(100000);
     for (auto key : {UiKey::Enter, UiKey::Back, UiKey::Other, UiKey::OpenSettings, UiKey::Up, UiKey::Down, UiKey::Left, UiKey::Right}) ui.keyPressed(key, 100001);
     check(ui.snapshot().action.kind == ActionKind::None, "unfinished boot neither sleeps nor accepts screen/menu actions");
     UpdateUiContent update{};
-    update.generation = 1; update.mode = DisplayMode::View; update.data = command.data;
-    update.data.revision = 2; update.data.boot = ready(); update.data.boot.finish();
+    update.generation = 1; update.mode = DisplayMode::View; UiData update_data = screen_data; update.data = update_data;
+    update_data.revision = 2; update_data.boot = ready(); update_data.boot.finish();
     check(ui.updateContent(update) == OperationStatus::Ok, "App can publish completed startup checks");
     ui.keyPressed(UiKey::OpenSettings, 100002);
     check(ui.snapshot().action.kind == ActionKind::None, "2 cannot bypass boot acknowledgement");
@@ -113,7 +115,7 @@ void testBoot() {
     const auto action = ui.snapshot().action;
     check(action.kind == ActionKind::ChangeScreen && action.target == ScreenId::LivePlace, "Enter requests Live Place only after completion");
     command.screen = ScreenId::LivePlace; command.generation = 2;
-    command.data = update.data; command.processed_action_id = action.action_id;
+    screen_data = update_data; command.processed_action_id = action.action_id;
     command.action_result = ActionResult::Applied;
     check(ui.setScreen(command) == OperationStatus::Ok, "App acknowledges boot completion and sets Live Place");
     ui.tick(200000);
@@ -123,30 +125,30 @@ void testBoot() {
     // A held ESC can precede the first App screen, and must survive that setup.
     GpsUiModel held;
     held.keyPressed(UiKey::Escape, 1);
-    command = {}; command.screen=ScreenId::Boot;command.mode=DisplayMode::View;
-    command.generation=1;command.data.settings=defaultSettings();
+    command = {}; command.data = screen_data; command.screen=ScreenId::Boot;command.mode=DisplayMode::View;
+    command.generation=1;screen_data.settings=defaultSettings();
     check(held.setScreen(command)==OperationStatus::Ok, "early ESC does not block the initial screen");
     check(held.snapshot().action.kind==ActionKind::Maintenance && held.notificationPending(),
           "ESC held before Boot is retained and notifies App");
     const auto held_action=held.snapshot().action;
-    command.screen=ScreenId::Settings;command.generation=2;command.data.boot.maintenance=true;
-    command.data.storage.busy=true; // Settings have not been read yet.
+    command.screen=ScreenId::Settings;command.generation=2;screen_data.boot.maintenance=true;
+    screen_data.storage.busy=true; // Settings have not been read yet.
     command.processed_action_id=held_action.action_id;command.action_result=ActionResult::Applied;
     check(held.setScreen(command)==OperationStatus::Ok && !held.confirming(),
           "startup ESC can show maintenance while NVS/SD initialization is pending");
     held.keyPressed(UiKey::Enter,2);held.keyPressed(UiKey::Enter,3);
     check(!held.editing() && held.snapshot().action.kind==ActionKind::None,
           "settings cannot be saved before startup NVS restoration completes");
-    command={};command.screen=ScreenId::Boot;command.mode=DisplayMode::View;command.generation=1;
-    command.data.settings=defaultSettings();
+    command={};command.data=screen_data;command.screen=ScreenId::Boot;command.mode=DisplayMode::View;command.generation=1;
+    screen_data.settings=defaultSettings();
     for(const auto key:{UiKey::Other,UiKey::Back}) {
         GpsUiModel unrelated;unrelated.keyPressed(key,1);unrelated.setScreen(command);unrelated.keyPressed(key,2);
         check(unrelated.snapshot().action.kind==ActionKind::None,"Unmapped keys and Del cannot select maintenance at boot");
     }
     for (const bool fatal : {false,true}) {
         GpsUiModel recovery;
-        command.data.boot={};command.data.boot.complete=false;
-        if(fatal) command.data.boot.dataset(PlaceState::DatasetMissing);
+        screen_data.boot={};screen_data.boot.complete=false;
+        if(fatal) screen_data.boot.dataset(PlaceState::DatasetMissing);
         check(recovery.setScreen(command)==OperationStatus::Ok,"boot/error screen setup");
         recovery.keyPressed(UiKey::Enter,2);
         check(recovery.snapshot().action.kind==ActionKind::None,"unfinished/fatal Boot cannot enter Live Place");
@@ -155,8 +157,8 @@ void testBoot() {
         check(entry.kind==ActionKind::Maintenance && entry.target==ScreenId::Settings,
               "ESC requests maintenance during checks and fatal startup errors");
         command.screen=ScreenId::Settings;command.generation=2;
-        command.data.boot.maintenance=true;
-        command.data.dataset={PlaceState::TooManyChunks,2000,1500};
+        screen_data.boot.maintenance=true;
+        screen_data.dataset={PlaceState::TooManyChunks,2000,1500};
         command.processed_action_id=entry.action_id;command.action_result=ActionResult::Applied;
         check(recovery.setScreen(command)==OperationStatus::Ok,
               "maintenance menus remain accessible even with an unusable dataset");
@@ -174,7 +176,7 @@ void testBoot() {
         check(recovery.snapshot().action.kind==ActionKind::RestartLogger && recovery.snapshot().action.confirmed,
               "confirmed maintenance exit requests reboot instead of entering the faulty dataset");
         command.screen=ScreenId::Boot;command.generation=1;command.processed_action_id=0;command.action_result=ActionResult::None;
-        command.data={};command.data.settings=defaultSettings();
+        screen_data={};screen_data.settings=defaultSettings();
     }
     GpsUiModel usb;
     usb.keyPressed(UiKey::Escape,1);
@@ -184,8 +186,8 @@ void testBoot() {
     for (const bool recording : {false,true}) {
         GpsUiModel runtime;
         command.screen=ScreenId::LivePlace;
-        command.data.storage.card_state=CardState::NoCard;
-        command.data.recording.state=recording?RecordingState::Recording:RecordingState::Stopped;
+        screen_data.storage.card_state=CardState::NoCard;
+        screen_data.recording.state=recording?RecordingState::Recording:RecordingState::Stopped;
         runtime.setScreen(command);runtime.keyPressed(UiKey::Back,8);runtime.keyPressed(UiKey::Other,9);
         check(runtime.snapshot().action.kind==ActionKind::None,"runtime Del/unmapped keys do not enter maintenance");
         runtime.keyPressed(UiKey::Escape,10);
@@ -193,8 +195,8 @@ void testBoot() {
               "runtime errors use maintenance when stopped and normal settings while recording");
     }
     GpsUiModel healthy;
-    command.data.storage.card_state=CardState::Mounted;command.data.recording.state=RecordingState::Stopped;
-    command.data.gps.fix.valid=true;command.data.gps.reception=GpsReception::Fix;
+    screen_data.storage.card_state=CardState::Mounted;screen_data.recording.state=RecordingState::Stopped;
+    screen_data.gps.fix.valid=true;screen_data.gps.reception=GpsReception::Fix;
     healthy.setScreen(command);healthy.keyPressed(UiKey::Escape,20);
     check(healthy.snapshot().action.kind==ActionKind::ChangeScreen && healthy.snapshot().action.target==ScreenId::Menu,"healthy Live Place opens Settings with ESC");
 

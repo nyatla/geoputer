@@ -626,30 +626,91 @@ void DatasetIndex::checkWordBook(const DatasetWordBookIndex& info,std::string_vi
     require(header.depth==get16(w + Wordbook::Depth) && header.records==get(w + Wordbook::RecordCount) &&
             header.code_bits==w[Wordbook::CodeBits] && header.roots==get(w + Wordbook::RootCount));
 }
-void DatasetIndex::inspectWordBook(std::string_view path) const {
+DatasetWordBookStats DatasetIndex::inspectWordBook(std::string_view path) const {
     Source source(drive_,path,observer_,false,nullptr,nullptr,available(files_),work_);
-    (void)WordBookHeaderReader::read(source);
+    const auto header=WordBookHeaderReader::read(source);
+    return {source.length(),header.records,header.depth};
 }
 
-DatasetMapIndex DatasetIndex::inspectMap(std::string_view map) const {
+DatasetMapIndex DatasetIndex::inspectMap(std::string_view map,uint64_t* blocks,uint32_t* bytes) const {
     Source origins(drive_,map,observer_,false,nullptr,nullptr,available(files_),work_); const auto metadata=mapHeader(origins);
     Source chunks(drive_,map,observer_,false,nullptr,nullptr,available(files_),work_); chunks.seek(metadata.chunk.end);
     const auto next=u32(chunks.pos());
     if (matchesTag(chunks,"LAYO")) { const auto bytes=chunks.number(); chunks.skipInByte(bytes); }
     else chunks.seek(next);
     int64_t west=INT32_MAX,south=INT32_MAX,east=INT32_MIN,north=INT32_MIN;
+    uint64_t block_count=0;
     for (uint32_t i=0;i<metadata.count;++i) {
         require(origins.pos()<metadata.chunk.end);
         const auto x=origins.readMbInt(),y=origins.readMbInt();
         require(x>=INT32_MIN && x<=INT32_MAX && y>=INT32_MIN && y<=INT32_MAX);
         galuchat::GaluchatImageDataChunk01Reader image(chunks);
         require(x+image.width<=INT32_MAX && y+image.height<=INT32_MAX);
+        block_count+=uint64_t(image.hus)*image.vus;
         west=std::min(west,x); south=std::min(south,y); east=std::max(east,x+image.width); north=std::max(north,y+image.height);
         image.skipToEnd();
     }
     require(origins.pos()==metadata.chunk.end && chunks.atEnd() && east-west<=INT32_MAX && north-south<=INT32_MAX);
     DatasetMapIndex info; put(info.header.data() + Header::ChunkCount,metadata.count); put(info.header.data() + Header::UnitInvX,metadata.unit_x); put(info.header.data() + Header::UnitInvY,metadata.unit_y);
-    info.west=west; info.south=south; info.width=east-west; info.height=north-south; return info;
+    info.west=west; info.south=south; info.width=east-west; info.height=north-south;
+    if(blocks)*blocks=block_count;
+    if(bytes)*bytes=chunks.length();
+    return info;
+}
+
+uint32_t DatasetIndex::measureRegions(std::string_view map) const {
+    require(work_);
+    Source source(drive_,map,observer_,false,nullptr,nullptr,available(files_),work_);
+    const auto metadata=mapHeader(source);
+    source.seek(metadata.chunk.end);
+    const auto next=u32(source.pos());
+    if (matchesTag(source,"LAYO")) source.skipInByte(source.number());
+    else source.seek(next);
+    const auto first_chunk=u32(source.pos());
+    auto& bits=work_->regionBits();
+    uint32_t count=0;
+    for(uint64_t first_code=1, pass=1;first_code<=UINT32_MAX;++pass) {
+        bits.fill(0);
+        uint64_t next_code=uint64_t(UINT32_MAX)+1;
+        struct RegionRaster {
+            decltype(bits)& seen;
+            uint64_t first;
+            uint64_t& next;
+            uint32_t& count;
+            int width=0,height=0;
+            void set(int,int,int64_t value) {
+                require(value>=0 && value<=UINT32_MAX);
+                const auto code=static_cast<uint64_t>(value);
+                if(code<first)return;
+                const auto index=code-first;
+                if(index>=seen.size()*8) {
+                    next=std::min(next,code);
+                    return;
+                }
+                auto& byte=seen[index/8];
+                const auto mask=static_cast<uint8_t>(1u<<(index%8));
+                if(!(byte&mask)) {byte|=mask;++count;}
+            }
+            void setSpan(int,int,int,int,int,int64_t value) {set(0,0,value);}
+        } raster{bits,first_code,next_code,count};
+        source.seek(first_chunk);
+        for(uint32_t i=0;i<=metadata.count;++i) {
+            if(progress_) {
+                IndexProgress update{};
+                update.phase=IndexPhase::Measure;
+                update.chunks_read=i;update.chunks_total=metadata.count;update.pass=pass;
+                update.percent=i*100/metadata.count;
+                progress_(context_,update);
+            }
+            if(i==metadata.count)break;
+            galuchat::GaluchatImageDataChunk01Reader image(source);
+            raster.width=image.width;raster.height=image.height;
+            image.readRect(0,0,raster);
+        }
+        require(source.atEnd());
+        first_code=next_code;
+    }
+    return count;
 }
 
 bool DatasetIndex::validate(std::string_view path) const {

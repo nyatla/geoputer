@@ -15,7 +15,7 @@ const char* at(UiLanguage language, const Translation (&table)[N], unsigned row)
 }
 
 const char* settingsRootLabel(UiLanguage language, unsigned row) {
-    static const Translation values[] = {{"動作設定", "Operation"}, {"システム設定", "System settings"}, {"アラート", "Alerts"}, {"データセット選択", "Datasets"}, {"ストレージ操作", "Storage"},
+    static const Translation values[] = {{"動作設定", "Operation"}, {"システム設定", "System settings"}, {"アラート", "Alerts"}, {"データセット", "Datasets"}, {"ストレージ操作", "Storage"},
         {"バージョン情報", "About"}, {"ライセンス情報", "Licenses"}};
     return at(language, values, row);
 }
@@ -38,7 +38,7 @@ const char* systemModeBlockText(const UiData& data, bool changed, UiLanguage lan
 const char* settingsOperationLabel(UiLanguage language, unsigned row) {
     static const Translation values[] = {{"表示言語", "Language"}, {"記録間隔", "Log interval"},
         {"SD保存間隔", "SD flush interval"}, {"消灯時間", "Screen timeout"}, {"明るさ", "Brightness"},
-        {"音量", "Volume"}, {"省電力", "Power saving"}, {"タイムゾーン", "Time zone"},
+        {"省電力", "Power saving"}, {"タイムゾーン", "Time zone"},
         {"時計同期", "Clock sync"}, {"時刻を設定", "Set clock"}};
     return row < OperationRowCount ? at(language, values, row) : "--";
 }
@@ -93,7 +93,6 @@ void settingsValueText(UiLanguage language, unsigned row, uint8_t choice, char* 
             if(choice) std::snprintf(out, size, "%s", language == UiLanguage::English ? "Selected" : "選択中");
             else std::snprintf(out, size, "%s", language == UiLanguage::English ? "None" : "未選択");
             break;
-        case SettingId::Volume: std::snprintf(out,size,"%u",choice+1u);break;
         case SettingId::PowerSaving: {
             static constexpr const char* ja[]={"しない","通常","最大限"};
             static constexpr const char* en[]={"Off","Normal","Maximum"};
@@ -110,7 +109,7 @@ void settingsValueText(UiLanguage language, unsigned row, uint8_t choice, char* 
         case SettingId::ClockMode: std::snprintf(out,size,"%s",choice==0?
             (language==UiLanguage::Japanese?"GPS":"GPS"):
             (language==UiLanguage::Japanese?"手動":"Manual"));break;
-        case SettingId::Count: std::snprintf(out, size, "--"); break;
+        case SettingId::AlertVolume: case SettingId::Count: std::snprintf(out, size, "--"); break;
     }
 }
 

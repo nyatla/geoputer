@@ -56,14 +56,14 @@ void GpsTask::notify() {
 }
 
 void GpsTask::run() {
-    if (clock_only_) startReceiver();
+    if (clock_slot_) startReceiver();
     TickType_t wake = xTaskGetTickCount();
     uint32_t received_bytes = 0;
     uint32_t diagnostic_at = taskTimeMs();
     for (;;) {
-        if (!clock_only_) sendReturn();
+        if (!clock_slot_) sendReturn();
         GpsRequest request{};
-        if (!clock_only_ && !has_return_ && inbox().receive(request)) {
+        if (!clock_slot_ && !has_return_ && inbox().receive(request)) {
             handle(request);
             sendReturn();
         }
@@ -81,10 +81,13 @@ void GpsTask::run() {
             const auto& sample = receiver_.snapshot();
             if (sample.sample_seq != clock_sample_seq_) {
                 clock_sample_seq_ = sample.sample_seq;
-                if ((sample.fix.fields & GpsTime) && sample.fix.utc_epoch_ms != UINT64_MAX)
-                    synchronizeGpsClock(sample.fix.utc_epoch_ms);
+                const auto clock_sample = GpsClockSample::from(sample);
+                if (clock_sample.utc_ms != UINT64_MAX) {
+                    synchronizeGpsClock(clock_sample.utc_ms);
+                    if (clock_slot_) clock_slot_->publish(clock_sample);
+                }
             }
-            if (!clock_only_) notify();
+            if (!clock_slot_) notify();
             else receiver_.notificationSent();
             if (config::DetailedDiagnostics && now - diagnostic_at >= 5000) {
                 diagnostic_at = now;

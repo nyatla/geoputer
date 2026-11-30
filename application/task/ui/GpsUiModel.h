@@ -13,6 +13,8 @@
 
 namespace geoputer {
 
+class ScreenKeys;
+
 // Owned exclusively by UITask. This state has no LCD/RTOS dependency.
 class GpsUiModel {
 public:
@@ -40,11 +42,11 @@ public:
     static constexpr uint32_t ScreenNameMs=1000;
     bool screenNameVisible()const {
         return screen_name_active_ && mode_==DisplayMode::View && !dialog_.active() &&
-            !(audio_active_ && !audio_preview_) && last_tick_ms_-screen_name_started_ms_<ScreenNameMs;
+            last_tick_ms_-screen_name_started_ms_<ScreenNameMs;
     }
     const char* screenNameText()const {return screenName(screen_);}
-    bool alarmSet()const {const auto& p=data_.storage.alarm;return p.usable() && p.settings.enabled &&
-        data_.settings.dataset && p.dataset==data_.settings.dataset;}
+    bool alarmSet()const {return data_.settings.alert.enabled && !data_.storage.nvs_error &&
+        data_.storage.card_state==CardState::Mounted && data_.settings.dataset && data_.dataset.state==PlaceState::Ready;}
     bool alarmRinging()const {return audio_active_ && !audio_preview_;}
     bool notificationPending() const { return notification_pending_; }
     void notificationSent() { notification_pending_ = false; }
@@ -52,9 +54,9 @@ public:
     bool editing() const { return screen_resources_.settings.editing; }
     bool editDirty() const;
     uint8_t editValue() const { return screen_resources_.settings.edit_value; }
-    const ManualClockInput& clockInput() const { return screen_resources_.settings.clock_input; }
-    int8_t clockOffsetHours() const { return screen_resources_.settings.clock_offset_hours; }
-    uint8_t clockField() const { return screen_resources_.settings.clock_field; }
+    const ClockEditor& clockEditor() const { return screen_resources_.settings.clock_editor; }
+    const ManualClockInput& clockInput() const { return clockEditor().time; }
+    int8_t clockOffsetHours() const { return clockEditor().offset_hours; }
     bool clockPrompt() const { return screen_resources_.settings.clock_prompt; }
     bool clockAttempted() const { return screen_resources_.settings.clock_attempted; }
     void setAudioActive(bool active) {if(active!=audio_active_){audio_active_=active;redraw_=true;}if(!active)audio_preview_=false;}
@@ -90,26 +92,31 @@ public:
     }
 
 private:
-    UiKey nextNumericKey() const;
-    void appendEnterShortcut(UiShortcutGuide& row,bool accepting) const;
+    enum class ClockInputSource { Settings, Startup, GpsFallback };
+
+    friend class BootScreen;
+    friend class GpsLoggerScreen;
+    friend class MapScreen;
+    friend class MenuScreen;
+    friend class LogListScreen;
+    friend class LogPropertiesScreen;
+    friend class LogExportScreen;
+    friend class SettingsScreen;
+    friend class DatasetSettingsScreen;
+    friend class GpsClockScreen;
+
+    UiKey nextNumericKey(const UiKeyGuide& guide) const;
+    ScreenKeys logViewKeys() const;
     void openGpsControls();
-    void gpsLoggerKey(UiKey key);
-    void logBrowserKey(UiKey key);
-    void settingsKey(UiKey key);
-    void alarmSettingsKey(UiKey key);
-    void datasetSettingsKey(UiKey key);
-    unsigned editableSettingChoices() const;
-    bool commitSettingEdit();
-    void openClockInput(bool startup);
+    void openClockInput(ClockInputSource source);
 
     void updateScreenName();
-    void copyData(const UiData& data);
+    void copyData(const UiFrame& frame);
     void datasetChanged();
+    void suppressDatasetResult();
     void updateDialogState();
     bool canDeleteLog() const;
     bool canExportLog() const;
-    unsigned selectionCount() const;
-    uint32_t licenseTarget(UiKey key) const;
     void acknowledge(uint32_t action_id, ActionResult result);
     void changed();
     void datasetAction(DatasetAction kind, uint32_t index = 0);

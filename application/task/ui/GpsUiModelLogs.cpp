@@ -1,7 +1,6 @@
-#include "GpsUiModel.h"
+#include "GpsUiScreens.h"
 #include "ScreenNavigation.h"
 #include "GpsControls.h"
-#include <algorithm>
 
 namespace geoputer {
 
@@ -24,83 +23,91 @@ void GpsUiModel::openGpsControls() {
     changed();
 }
 
-void GpsUiModel::gpsLoggerKey(UiKey key) {
-    if (key == UiKey::Escape) action(ActionKind::ChangeScreen, ScreenId::LivePlace);
-    else if (key == UiKey::Enter) openGpsControls();
+void LogListScreen::guide(const GpsUiModel& model, UiKeyGuide& guide) {
+    const auto& view = model.data_.browse();
+    guide.vertical = true;
+    guide.up = !view.loading && (model.selection_ > 0 || view.has_newer);
+    guide.down = !view.loading && (model.selection_ + 1u < view.count || view.has_older);
+    guide.remove = !view.loading && model.canDeleteLog();
 }
 
-void GpsUiModel::logBrowserKey(UiKey key) {
-    const auto& view=data_.browse();
-    if(key==UiKey::Escape) {
-        if(screen_==ScreenId::LogExport) {
-            if(view.export_job.phase!=ExportPhase::Running)
-                action(ActionKind::ChangeScreen,view.export_from_properties?ScreenId::LogProperties:ScreenId::Logs);
-            return;
-        }
-        action(ActionKind::ChangeScreen,screen_==ScreenId::Logs?ScreenId::LivePlace:
-            screen_==ScreenId::LogProperties?ScreenId::Logs:screen_==ScreenId::LogStatistics?
-            (view.statistics_from_point?ScreenId::LogPoint:ScreenId::LogProperties):ScreenId::LogProperties);
+void LogListScreen::appendShortcuts(const GpsUiModel& model, UiShortcutGuide& row, const UiKeyGuide& guide) {
+    row.group();
+    row.key(UiKey::Enter, guide.accepting && !model.data_.browse().loading);
+    row.key(UiKey::DeleteLog, guide.remove);
+    row.key(UiKey::ExportLog, guide.accepting && model.canExportLog());
+}
+
+void LogListScreen::keyPressed(GpsUiModel& model, UiKey key) {
+    const auto& view = model.data_.browse();
+    if (view.loading) return;
+    auto& selected = model.selection_;
+    if (key == UiKey::ExportLog && model.canExportLog()) {
+        model.browseAction(BrowseAction::Export, selected);
+    } else if (key == UiKey::DeleteLog && selected < view.count) {
+        model.dialog_.open(DialogKind::DeleteLog, model.canDeleteLog());
+        model.changed();
+    } else if (key == UiKey::Up) {
+        if (selected) { --selected; model.changed(); }
+        else if (view.has_newer) model.browseAction(BrowseAction::Newer);
+    } else if (key == UiKey::Down) {
+        if (selected + 1 < view.count) { ++selected; model.changed(); }
+        else if (view.has_older) model.browseAction(BrowseAction::Older);
+    } else if (key == UiKey::Enter) {
+        if (view.count) model.browseAction(BrowseAction::OpenFile, selected);
+        else model.browseAction(BrowseAction::Reload);
+    }
+}
+
+ScreenKeys LogPropertiesScreen::keys(const GpsUiModel& model) {
+    const auto& view = model.data_.browse();
+    auto keys = logScreenKeys(view, logMapAvailable(model.data_));
+    const bool can_open = !view.loading && view.error == LogReadError::None && view.summary.records;
+    keys.add({0, UiKey::Enter, ActionKind::Browse, BrowseAction::OpenPoint,
+              can_open ? ShortcutTone::Normal : ShortcutTone::Disabled});
+    keys.add({0, UiKey::ExportLog, ActionKind::Browse, BrowseAction::Export,
+              model.canExportLog() ? ShortcutTone::Normal : ShortcutTone::Disabled});
+    keys.add({static_cast<uint32_t>(ScreenId::Logs), UiKey::Escape, ActionKind::ChangeScreen,
+              BrowseAction::Point, ShortcutTone::Normal});
+    return keys;
+}
+
+ScreenKeys GpsUiModel::logViewKeys() const {
+    switch (screen_) {
+        case ScreenId::LogProperties: return LogPropertiesScreen::keys(*this);
+        case ScreenId::LogPoint: return LogPointScreen{*this}.keys();
+        case ScreenId::LogStatistics: return LogStatisticsScreen{data_.browse(), logMapAvailable(data_)}.keys();
+        default: return {};
+    }
+}
+
+void LogExportScreen::guide(const GpsUiModel& model, UiKeyGuide& guide) {
+    guide.back = guide.back && model.data_.browse().export_job.phase != ExportPhase::Running;
+    if (model.data_.browse().export_job.phase != ExportPhase::Selecting) return;
+    guide.vertical = true;
+    guide.up = model.selection_ > 0;
+    guide.down = model.selection_ < 2;
+}
+
+void LogExportScreen::appendShortcuts(const GpsUiModel& model, UiShortcutGuide& row, bool accepting) {
+    if (model.data_.browse().export_job.phase == ExportPhase::Selecting) {
+        row.group();
+        row.key(UiKey::Enter, accepting);
+    }
+}
+
+void LogExportScreen::keyPressed(GpsUiModel& model, UiKey key) {
+    const auto& view = model.data_.browse();
+    if (key == UiKey::Escape) {
+        if (view.export_job.phase != ExportPhase::Running)
+            model.action(ActionKind::ChangeScreen, view.export_from_properties ? ScreenId::LogProperties : ScreenId::Logs);
         return;
     }
-    if(screen_==ScreenId::LogExport) {
-        if(view.export_job.phase==ExportPhase::Selecting) {
-            if(key==UiKey::Up && selection_) {--selection_;changed();}
-            else if(key==UiKey::Down && selection_<2) {++selection_;changed();}
-            else if(key==UiKey::Enter)browseAction(BrowseAction::StartExport,selection_);
-        }
-        return;
-    }
-    if(isLogViewScreen(screen_))for(const auto& item:LogViewShortcuts)if(key==item.key) {
-        if(!selectedLogView(screen_,data_,item.action) && logViewAvailable(screen_,data_,item.action))browseAction(item.action);
-        return;
-    }
-    if(screen_==ScreenId::LogProperties) {
-        if(key==UiKey::ExportLog && canExportLog()) {browseAction(BrowseAction::Export);return;}
-        if(key==UiKey::Enter && !view.loading && view.error==LogReadError::None && view.summary.records)browseAction(BrowseAction::OpenPoint);
-        return;
-    }
-    if(screen_==ScreenId::LogStatistics) {
-        if(key==UiKey::Recalculate && !view.loading)browseAction(BrowseAction::Recalculate);
-        return;
-    }
-    if(screen_==ScreenId::LogPoint) {
-        if(!view.summary.records)return;
-        if(view.map_mode && view.playing) {
-            switch(key) {
-                case UiKey::Up:browseAction(BrowseAction::ReplayFaster);return;
-                case UiKey::Down:browseAction(BrowseAction::ReplaySlower);return;
-                case UiKey::Left:browseAction(BrowseAction::ReplayReverse);return;
-                case UiKey::Right:browseAction(BrowseAction::ReplayForward);return;
-                default:break;
-            }
-        }
-        if(key==UiKey::Left) browseAction(BrowseAction::Point,view.target-1);
-        if(key==UiKey::Right) browseAction(BrowseAction::Point,view.target+1);
-        if(key==UiKey::Up) browseAction(BrowseAction::Point,view.target>10?view.target-10:0);
-        if(key==UiKey::Down) browseAction(BrowseAction::Point,
-            static_cast<uint32_t>(std::min(uint64_t(view.target)+10,uint64_t(view.summary.records-1))));
-        if(key==UiKey::FirstPoint) browseAction(BrowseAction::Point,0);
-        if(key==UiKey::LastPoint) browseAction(BrowseAction::Point,view.summary.records-1);
-        if(key==UiKey::Playback && view.map_mode) browseAction(BrowseAction::Playback);
-        return;
-    }
-    if(view.loading) return;
-    if(screen_==ScreenId::Logs) {
-        if(key==UiKey::ExportLog && canExportLog())browseAction(BrowseAction::Export,selection_);
-        else if(key==UiKey::DeleteLog && selection_<view.count) {
-            dialog_.open(DialogKind::DeleteLog, canDeleteLog()); changed();
-        } else if(key==UiKey::Up) {
-            if(selection_) { --selection_; changed(); }
-            else if(view.has_newer) browseAction(BrowseAction::Newer);
-        } else if(key==UiKey::Down) {
-            if(selection_+1<view.count) { ++selection_; changed(); }
-            else if(view.has_older) browseAction(BrowseAction::Older);
-        } else if(key==UiKey::Enter) {
-            if(view.count) browseAction(BrowseAction::OpenFile,selection_);
-            else browseAction(BrowseAction::Reload);
-        }
-    }
-    return;
+    if (view.export_job.phase != ExportPhase::Selecting) return;
+    auto& selected = model.selection_;
+    if (key == UiKey::Up && selected) { --selected; model.changed(); }
+    else if (key == UiKey::Down && selected < 2) { ++selected; model.changed(); }
+    else if (key == UiKey::Enter) model.browseAction(BrowseAction::StartExport, selected);
 }
 
 void GpsUiModel::browseAction(BrowseAction kind,uint32_t index) {

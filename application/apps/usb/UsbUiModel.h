@@ -22,7 +22,7 @@ public:
  struct Snapshot{uint8_t selected_setting;};Snapshot snapshot()const{return {selected_};}
  bool accepting()const{return !pending() && !data_.storage.restart_ready;}
  UiShortcutGuide shortcutGuide()const {
-  if(data_.clock.required)return clock_.guide();
+  if(data_.clock.required)return clock_.guide(accepting());
   const auto active=accepting();if(confirming())return dialogGuide(active);UiShortcutGuide row;
   if(page_==UsbPage::Busy||page_==UsbPage::Progress)return row;
   row.key(UiKey::Escape,active);row.group();const auto& view=data_.browse();
@@ -34,7 +34,11 @@ public:
   return row;
  }
  void key(UiKey k){if(k==UiKey::Back)k=UiKey::Escape;if(!accepting())return;
-  if(data_.clock.required){if(clock_.key(k)){beginAction();action_.kind=UsbActionKind::SetClock;action_.clock=clock_.value();}changed();return;}
+  if(data_.clock.required){
+   const auto command=clock_.key(k);
+   if(command!=ModeClockCommand::None){beginAction();action_.kind=UsbActionKind::Clock;action_.clock=clock_.action(command);}
+   changed();return;
+  }
   if(dialog_.active()){const auto kind=dialog_.kind();const auto v=dialog_.keyPressed(k);if(v!=DialogInput::Ignored)changed();if(v==DialogInput::Accepted)emit(kind==DialogKind::DisconnectUsbForExport?UsbActionKind::Begin:UsbActionKind::Exit);return;}
   const auto& view=data_.browse();
   if(page_==UsbPage::Menu){if(k==UiKey::Up){selected_=0;changed();}else if(k==UiKey::Down){selected_=1;changed();}else if(k==UiKey::Escape||(k==UiKey::Enter&&selected_)){dialog_.open(DialogKind::ExitUsbMode);changed();}else if(k==UiKey::Enter&&data_.storage.usb.ready){if(data_.storage.usb.connected&&!data_.storage.usb.ejected){dialog_.open(DialogKind::DisconnectUsbForExport);changed();}else emit(UsbActionKind::Begin);}}

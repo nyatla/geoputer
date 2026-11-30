@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include "DiskIndexedMapReader.h"
 #include "../StorageActivity.h"
+#include "../../../alarm/AlarmTypes.h"
 #include "../../../Config.h"
 
 namespace geoputer {
@@ -40,6 +41,7 @@ public:
     // already treats both as NotFound. No point/file reads are made on a hit.
     uint32_t readWgsPoint(double longitude, double latitude,BorrowedReadBuffer* work=nullptr);
     uint32_t readGridPoint(int x,int y,BorrowedReadBuffer* work=nullptr);
+    alarm::Observation observeGridRegion(int cx,int cy,bool neighborhood,BorrowedReadBuffer* work);
     bool isCached(double longitude, double latitude) const;
     void invalidate() { stats_.valid = false; if (observer_) observer_->cacheState(RgCacheState::Unprepared); }
     const MapCacheStats& stats() const { return stats_; }
@@ -49,6 +51,7 @@ public:
 
 private:
     bool contains(int x, int y) const;
+    uint32_t cachedCode(int x,int y) const;
     void rebuild(int x, int y,BorrowedReadBuffer* work);
 
     DiskIndexedMapReader reader_;

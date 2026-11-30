@@ -88,6 +88,11 @@ void testKeyBindings() {
         check(result.empty() || (result.front()!=' ' && result.back()!=' ' && result.find("  ")==std::string::npos),"only one separator between nonempty groups");
         check(4+row.pixelWidth()<=236,"footer fits the display");return result;
     };
+    const auto tone=[](const GpsUiModel& model, UiKey key) {
+        const auto row=model.shortcutGuide();
+        for(unsigned i=0;i<row.size();++i)if(row[i].key==key)return static_cast<int>(row[i].tone);
+        return -1;
+    };
     for(const auto sample:{std::pair{ScreenId::LivePlace,"@SG 12340"},
             {ScreenId::Map,"@SG 12340 +-"},{ScreenId::GpsLogger,"@SG 12340 !"},
             {ScreenId::Logs,"@SG 12340 !DE^v"},{ScreenId::Menu,"@SG 12340 !^v"},
@@ -184,6 +189,14 @@ void testKeyBindings() {
     wake_tab.keyPressed(UiKey::Tab,1);check(wake_tab.snapshot().action.kind==ActionKind::Wake,"first Tab only wakes display");
     // While playing, directional keys change playback, including at point edges.
     data.editBrowse().playing=true;data.editBrowse().target=data.editBrowse().index=0;
+    GpsUiModel first_while_playing;
+    first_while_playing.setScreen({ScreenId::LogPoint,DisplayMode::View,1,data,0,ActionResult::None});
+    check(tone(first_while_playing,UiKey::FirstPoint)==int(ShortcutTone::Normal),
+          "B is available at the first point while it can pause playback");
+    first_while_playing.keyPressed(UiKey::FirstPoint,1);
+    check(first_while_playing.snapshot().action.kind==ActionKind::Browse &&
+          first_while_playing.snapshot().action.browse_action==BrowseAction::Point &&
+          first_while_playing.snapshot().action.browse_index==0,"B keeps the jump-and-pause action at the first point");
     for(const auto sample:{std::pair{UiKey::Up,BrowseAction::ReplayFaster},
             {UiKey::Down,BrowseAction::ReplaySlower},{UiKey::Left,BrowseAction::ReplayReverse}}) {
         GpsUiModel ui;ui.setScreen({ScreenId::LogPoint,DisplayMode::View,1,data,0,ActionResult::None});
@@ -195,11 +208,13 @@ void testKeyBindings() {
     backwards.keyPressed(UiKey::Right,1);check(backwards.snapshot().action.browse_action==BrowseAction::ReplayForward,"Right selects forward at the last point");
     data.editBrowse().replay_speed=replay::SpeedCount-1;
     GpsUiModel fastest;fastest.setScreen({ScreenId::LogPoint,DisplayMode::View,1,data,0,ActionResult::None});
-    check(!fastest.keyGuide().up && fastest.keyGuide().down,"rate maximum grays Up");
+    check(tone(fastest,UiKey::Up)==int(ShortcutTone::Disabled) &&
+          tone(fastest,UiKey::Down)==int(ShortcutTone::Normal),"rate maximum grays Up");
     fastest.keyPressed(UiKey::Up,1);check(fastest.snapshot().action.kind==ActionKind::None,"rate maximum ignores repeated Up");
     data.editBrowse().replay_speed=0;
     GpsUiModel slowest;slowest.setScreen({ScreenId::LogPoint,DisplayMode::View,1,data,0,ActionResult::None});
-    check(slowest.keyGuide().up && !slowest.keyGuide().down,"rate minimum grays Down");
+    check(tone(slowest,UiKey::Up)==int(ShortcutTone::Normal) &&
+          tone(slowest,UiKey::Down)==int(ShortcutTone::Disabled),"rate minimum grays Down");
     slowest.keyPressed(UiKey::Down,1);check(slowest.snapshot().action.kind==ActionKind::None,"rate minimum ignores repeated Down");
     data.editBrowse().playing=false;data.editBrowse().target=data.editBrowse().index=50;
     for(const auto sample:{std::pair{UiKey::Left,49u},{UiKey::Right,51u},{UiKey::Up,40u},{UiKey::Down,60u}}) {
@@ -208,8 +223,35 @@ void testKeyBindings() {
             ui.snapshot().action.browse_index==sample.second,"PAUSE directions keep one/ten point navigation");
     }
     data.editBrowse().replay_speed=config::LogReplayDefaultSpeed;data.editBrowse().replay_reverse=false;
+    auto read_error=data;read_error.editBrowse().error=LogReadError::Io;read_error.editBrowse().target=0;
+    GpsUiModel unavailable_playback;
+    unavailable_playback.setScreen({ScreenId::LogPoint,DisplayMode::View,1,read_error,0,ActionResult::None});
+    check(tone(unavailable_playback,UiKey::Playback)==int(ShortcutTone::Disabled),
+          "playback is gray after a failed log read");
+    unavailable_playback.keyPressed(UiKey::Playback,1);
+    check(unavailable_playback.snapshot().action.kind==ActionKind::None,"disabled playback sends no request");
+    check(tone(unavailable_playback,UiKey::FirstPoint)==int(ShortcutTone::Normal),
+          "first point remains available for retry after a read failure");
+    unavailable_playback.keyPressed(UiKey::FirstPoint,2);
+    check(unavailable_playback.snapshot().action.kind==ActionKind::Browse &&
+          unavailable_playback.snapshot().action.browse_action==BrowseAction::Point &&
+          unavailable_playback.snapshot().action.browse_index==0,"B retries the failed first point");
     GpsUiModel stats;stats.setScreen({ScreenId::LogStatistics,DisplayMode::View,1,data,0,ActionResult::None});
     stats.keyPressed(mapPhysicalKey('r',false),1);check(stats.snapshot().action.browse_action==BrowseAction::Recalculate,"R requests statistics refresh");
+    for (bool from_point : {false, true}) {
+        UiData scanning = data;
+        scanning.editBrowse().loading = true;
+        scanning.editBrowse().statistics_from_point = from_point;
+        GpsUiModel progress;
+        progress.setScreen({ScreenId::LogStatistics, DisplayMode::View, 1, scanning, 0, ActionResult::None});
+        check(tone(progress, UiKey::Recalculate) == int(ShortcutTone::Disabled), "R is grey while scanning");
+        progress.keyPressed(UiKey::Recalculate, 1);
+        check(progress.snapshot().action.kind == ActionKind::None, "R does not restart an active scan");
+        progress.keyPressed(UiKey::Escape, 2);
+        const auto back = progress.snapshot().action;
+        check(back.kind == ActionKind::ChangeScreen && back.target == (from_point ? ScreenId::LogPoint : ScreenId::LogProperties),
+              "statistics returns to its origin while scanning");
+    }
     GpsUiModel modal;modal.setScreen({ScreenId::GpsLogger,DisplayMode::View,1,data,0,ActionResult::None});
     modal.keyPressed(UiKey::Enter,1);check(text(modal.shortcutGuide())=="@ !<>","GPS choices have global Escape and local directions only");
     check(text(sleeping.shortcutGuide())=="@SG 12340 +-","wake restores footer");

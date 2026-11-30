@@ -18,11 +18,15 @@ namespace {
 GpsApplication* app=nullptr;
 std::vector<MessageKind> calls;
 bool fail_open=false,hold_place_queries=false;
+enum class CommitFixChange { None, Lost, Reacquired };
+CommitFixChange commit_fix_change=CommitFixChange::None;
 unsigned audio_starts=0,audio_stops=0;alarm::AudioCommand last_audio{};
 AppNotification late_dataset{};bool deliver_dataset_on_ui_send=false;
 StorageRequest last_read{};
 ReadFileSlot map_backend_file;MapBuildJob map_backend(map_backend_file);map::CodeImageBuffer shared_map_pixels{};map::MapSession live_session(shared_map_pixels),log_session(shared_map_pixels);
 bool reject_screen=false,reject_place_return=false,reject_dataset_return=false,reject_dataset_once=false;
+bool reject_ui_update=false;
+ActionResult last_ui_result=ActionResult::None;
 void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 void route(QueueHandle_t queue) {
     ReturnMessage reply{};
@@ -38,7 +42,11 @@ void route(QueueHandle_t queue) {
         }
         prepareSyncReturn(reply,TaskId::UI,command,1);auto& result=reply.payload.result;
         if(command.kind==MessageKind::GetUiContent){result.content=app->ui_.model_.snapshot();result.status=OperationStatus::Ok;}
-        else if(command.kind==MessageKind::UpdateUiContent)result.status=app->ui_.model_.updateContent(command.payload.update);
+        else if(command.kind==MessageKind::UpdateUiContent) {
+            last_ui_result=command.payload.update.action_result;
+            result.status=reject_ui_update?OperationStatus::Unavailable:app->ui_.model_.updateContent(command.payload.update);
+            reject_ui_update=false;
+        }
         else if(command.kind==MessageKind::SetUiScreen) {
             result.status=reject_screen?OperationStatus::Unavailable:app->ui_.model_.setScreen(command.payload.screen);
             reject_screen=false;
@@ -57,7 +65,24 @@ void route(QueueHandle_t queue) {
         else if(command.kind==MessageKind::DatasetReadError)result.status=app->ui_.model_.datasetReadError(command.payload.dataset);
         else if(command.kind==MessageKind::UpdateDatasetProgress)result.status=app->ui_.model_.updateDatasetProgress(command.payload.dataset_progress);
         else if(command.kind==MessageKind::BeginPlaceSearch)result.status=app->ui_.model_.beginPlaceSearch(command.payload.place,result.map_buffer);
-        else if(command.kind==MessageKind::CommitPlaceSearch)result.status=app->ui_.model_.commitPlaceSearch(command.payload.place);
+        else if(command.kind==MessageKind::CommitPlaceSearch) {
+            result.status=app->ui_.model_.commitPlaceSearch(command.payload.place);
+            if(commit_fix_change!=CommitFixChange::None && result.status==OperationStatus::Ok) {
+                // Simulate GPS notifications drained after UI consumes the
+                // loan but before App receives its synchronous return.
+                auto lost=app->data_.gps;
+                lost.fix.valid=false;lost.reception=GpsReception::NoFix;
+                ++lost.revision;
+                AppNotification gps{};gps.source=TaskId::GPS;gps.kind=MessageKind::GpsStatusChanged;
+                gps.payload.gps=lost;app->handleNotification(gps);
+                if(commit_fix_change==CommitFixChange::Reacquired) {
+                    ++lost.revision;++lost.sample_seq;
+                    lost.fix.valid=true;lost.reception=GpsReception::Fix;
+                    gps.payload.gps=lost;app->handleNotification(gps);
+                }
+                commit_fix_change=CommitFixChange::None;
+            }
+        }
         else if(command.kind==MessageKind::DiscardPlaceSearch) {
             if(reject_place_return){reject_place_return=false;result.status=OperationStatus::Unavailable;}
             else result.status=app->ui_.model_.discardPlaceSearch(command.payload.place);
@@ -153,6 +178,15 @@ int main(){
           app->screen_==ScreenId::Boot,
           "early maintenance request is deferred without skipping the clock gate");
     app->data_.boot.maintenance=false;
+    app->ui_.model_.action(ActionKind::SaveSettings);
+    reject_ui_update=true;
+    app->readUiContent();
+    check(last_ui_result==ActionResult::Rejected && app->ui_changed_ &&
+          app->ui_.model_.snapshot().action.kind==ActionKind::SaveSettings,
+          "failed acknowledgement leaves the rejected action pending");
+    app->readUiContent();
+    check(last_ui_result==ActionResult::Rejected && app->ui_.model_.snapshot().action.kind==ActionKind::None,
+          "retry acknowledges the original rejection");
     app->screen_=ScreenId::GpsLogger;app->generation_=2;
     app->data_.storage.card_state=CardState::Mounted;app->data_.storage.revision=1;
     app->ui_.model_.setScreen({app->screen_,DisplayMode::View,2,app->data_,0,ActionResult::None});
@@ -223,24 +257,39 @@ int main(){
     check(app->ui_.model_.beginMapFrame(shown.request,shown.request.buffer)==OperationStatus::Ok,"map fixture begins");
     std::memset(shown.request.buffer.data,0,map::BoundaryBytes);
     check(app->ui_.model_.commitMapFrame(shown)==OperationStatus::Ok,"map fixture commits");
-    auto lookup=[&](const char* name,bool hidden=false) {
+    auto lookup=[&](const char* name,bool hidden=false,PlaceState result=PlaceState::Ready) {
         app->requestPlace();StorageRequest query{};
         check(app->storage_.inbox().receive(query) && query.kind==MessageKind::SearchPlace,"map queues shared place lookup");
-        AppNotification event{};event.source=TaskId::Storage;event.kind=MessageKind::ReadCompleted;
+        AppNotification event{};event.source=TaskId::Storage;
+        event.kind=result==PlaceState::Waiting?MessageKind::ReadFailed:MessageKind::ReadCompleted;
         auto& reply=event.payload.storage_completion;reply.request_id=query.request_id;reply.read_kind=StorageReadKind::Place;
         reply.snapshot=app->data_.storage;reply.snapshot.settings=app->data_.settings;++reply.snapshot.revision;
         auto& output=*placeResultMemory(query.payload.place_request);
-        output={};output.request=query.payload.place_request;output.state=PlaceState::Ready;
+        output={};output.request=query.payload.place_request;output.state=result;
         output.dataset=app->data_.dataset;output.region_code=42;std::strcpy(output.lines[0],name);
         reply.place=placeCompletion(output);
         if(hidden)app->mode_=DisplayMode::Background;
         app->handleNotification(event);
         check(app->gpsState().place_flow_.pending(),"notification handler must defer UI sync until the main loop");
+        const auto fix_change=commit_fix_change;
         app->processPlace();app->publishUiContent();
-        if(hidden) {
+        if(fix_change!=CommitFixChange::None) {
+            const auto expected=fix_change==CommitFixChange::Lost?PlaceState::NoFix:PlaceState::Waiting;
+            const auto& view=app->ui_.model_.data();
+            check(commit_fix_change==CommitFixChange::None && !app->gpsState().place_request_.token &&
+                  !app->ui_.model_.mapFrame().leased(),"a committed place loan is released after FIX changes");
+            check(app->data_.place_state==expected && !app->data_.place_has_text &&
+                  !app->data_.place_fix.valid && !app->data_.place_region && view.place_state==expected &&
+                  !view.place[0][0] && !view.place[1][0] && !view.place_fix.valid && !view.place_region,
+                  "FIX loss during the UI commit cannot restore an obsolete name, coordinates or region");
+        } else if(hidden) {
             check(app->gpsState().place_flow_.waitMs(app->data_.gps.sample_seq,app->data_.gps.fix,10000,10000)==0,
                   "hidden completion must not suppress the lookup after wake");
             app->mode_=DisplayMode::View;app->publishUiContent();
+        } else if(result==PlaceState::Waiting) {
+            check(!app->gpsState().place_request_.token && app->data_.place_has_text && !std::strcmp(app->ui_.model_.data().place[0],"FIRST AREA") &&
+                  app->gpsState().place_flow_.waitMs(app->data_.gps.sample_seq)==0,
+                  "busy lookup returns its loan, preserves the visible place and permits the same sample to retry");
         } else check(!std::strcmp(app->ui_.model_.data().place[0],name),"map accepts current-place result without rebuilding image");
         check(app->ui_.model_.mapFrame().info().request.token==77 && app->ui_.model_.mapFrame().image().bytes()==6060,
               "place result changed the displayed boundary image");
@@ -248,19 +297,36 @@ int main(){
     lookup("FIRST AREA");
     app->data_.gps.fix.longitude+=0.00001;++app->data_.gps.sample_seq;app->requestPlace();
     StorageRequest no_query{};check(!app->storage_.inbox().receive(no_query),"same lattice cell sends no storage query");
-    app->data_.gps.fix.longitude+=0.00006;++app->data_.gps.sample_seq;lookup("SECOND AREA");
+    app->data_.gps.fix.longitude+=0.00006;++app->data_.gps.sample_seq;
+    lookup("",false,PlaceState::Waiting);
+    lookup("SECOND AREA");
     app->gpsState().map_request_.token=123;++app->data_.gps.sample_seq;app->data_.gps.fix.longitude+=0.0001;app->requestPlace();
     check(!app->storage_.inbox().receive(no_query),"map job ownership prevents a silently discarded search request");
     app->gpsState().map_request_={};app->mode_=DisplayMode::Background;app->requestPlace();
     check(!app->storage_.inbox().receive(no_query),"background mode does not start place IO");
     app->mode_=DisplayMode::View;lookup("HIDDEN",true);lookup("THIRD AREA");
+    const auto original_gps=app->data_.gps;
+    app->data_.gps.fix.longitude+=0.001;++app->data_.gps.sample_seq;
+    commit_fix_change=CommitFixChange::Lost;lookup("LATE DURING FIX LOSS");
+    app->requestPlace();
+    check(!app->storage_.inbox().receive(no_query),"no new place lookup while FIX is absent");
+    AppNotification recovered{};recovered.source=TaskId::GPS;recovered.kind=MessageKind::GpsSampleReady;
+    recovered.payload.gps=app->data_.gps;
+    ++recovered.payload.gps.revision;++recovered.payload.gps.sample_seq;
+    recovered.payload.gps.fix.valid=true;recovered.payload.gps.reception=GpsReception::Fix;
+    app->handleNotification(recovered);
+    commit_fix_change=CommitFixChange::Reacquired;lookup("LATE AFTER FIX RECOVERY");
+    lookup("FRESH AFTER FIX RECOVERY");
+    // Subsequent recording tests resume using the real mock UART revision stream.
+    app->data_.gps=original_gps;
+    std::puts("PASS: in-flight place commit survives FIX loss and requires a fresh result after reacquisition");
     // UI lending may succeed while Storage's queue is full. Retain and return
     // the unsubmitted loan even if the first UI return itself is rejected.
     app->gpsState().place_flow_.refresh();StorageRequest blocker{};blocker.kind=MessageKind::GetStorageStatus;
     check(app->storage_.inbox().send(blocker),"fill Storage before place query");
-    app->requestPlace();check(app->gpsState().place_borrow_.token && !app->gpsState().place_queued_ && !app->gpsState().place_flow_.pending(),"queue-full search must retain an unsubmitted loan");
-    reject_place_return=true;app->processPlace();check(app->gpsState().place_borrow_.token && app->ui_.model_.mapFrame().leased(),"failed UI return keeps memory unavailable");
-    app->processPlace();check(!app->gpsState().place_borrow_.token && !app->ui_.model_.mapFrame().leased(),"unsubmitted loan returns on retry");
+    app->requestPlace();check(app->gpsState().place_request_.token && !app->gpsState().place_queued_ && !app->gpsState().place_flow_.pending(),"queue-full search must retain an unsubmitted loan");
+    reject_place_return=true;app->processPlace();check(app->gpsState().place_request_.token && app->ui_.model_.mapFrame().leased(),"failed UI return keeps memory unavailable");
+    app->processPlace();check(!app->gpsState().place_request_.token && !app->ui_.model_.mapFrame().leased(),"unsubmitted loan returns on retry");
     check(app->storage_.inbox().receive(blocker) && blocker.kind==MessageKind::GetStorageStatus,"failed search did not replace queued Storage work");
     // The writer may finish after both App and UI replaced their screen data.
     app->requestPlace();StorageRequest departing{};check(app->storage_.inbox().receive(departing),"place pending before screen switch");
@@ -273,9 +339,9 @@ int main(){
     completion.read_kind=StorageReadKind::Place;completion.snapshot=app->data_.storage;completion.snapshot.settings=app->data_.settings;
     completion.place.request=departing.payload.place_request;
     app->handleNotification(finished);check(app->gpsState().place_flow_.pending(),"late notification only stages completion");
-    reject_place_return=true;app->processPlace();check(app->gpsState().place_borrow_.token,"stale result return can be retried");
-    app->processPlace();check(!app->gpsState().place_borrow_.token && !app->gpsState().place_flow_.pending() &&
-        std::strcmp(app->data_.place[0],"LATE SCREEN NAME"),"old screen result is returned without publication");
+    reject_place_return=true;app->processPlace();check(app->gpsState().place_request_.token,"stale result return can be retried");
+    app->processPlace();check(!app->gpsState().place_request_.token && !app->gpsState().place_flow_.pending() &&
+        std::strcmp(app->ui_.model_.data().place[0],"LATE SCREEN NAME"),"old screen result is returned without publication");
     check(app->setScreen(ScreenId::Map),"restore map after place-lifetime scenarios");
     std::puts("PASS: shared current-place lookup on map, changed-cell dispatch, same-cell suppression and map-job exclusion");
     // Dataset text stays in the UI back loan, including a screen switch during a sync wait.
@@ -374,7 +440,15 @@ int main(){
     app->processMap();check(!app->gpsState().map_request_.token,"new map request must wait for the old read's terminal result");
     app->processBrowser(); // Send pending cancellation even without log work.
     LogReadReply stale{};stale.request=stale_records;stale.count=1;
-    std::memset(stale.data.records,0xee,sizeof(stale.data.records));app->completeBrowser(stale);
+    std::memset(stale.data.records,0xee,sizeof(stale.data.records));
+    AppNotification log_done{};
+    log_done.source=TaskId::Storage;log_done.kind=MessageKind::ReadCompleted;
+    auto& result=log_done.payload.storage_completion;
+    result.read_kind=StorageReadKind::LogBrowse;
+    result.snapshot=app->data_.storage;result.logs=&stale;
+    check(app->notifications_.send(log_done) && app->browse_waiting_==stale.request.token,
+          "enqueueing the reader result does not release the outstanding request");
+    app->drainNotifications();
     check(!app->browse_waiting_ && app->screenResources().hasMap() && map_work.info.region==0xa5 && map_work.retry_at==17,
           "late records must consume their token without touching the active map work");
     check(app->browse_release_generation_ && !app->browse_waiting_,"screen exit retains its release generation after late completion");
@@ -435,7 +509,7 @@ int main(){
     historical_result.state=PlaceState::Ready;historical_result.dataset=app->data_.dataset;
     std::strcpy(historical_result.lines[0],"HISTORICAL REGION");c.place=placeCompletion(historical_result);
     app->handleNotification(name);app->processPlace();
-    check(!std::strcmp(app->data_.place[0],"HISTORICAL REGION") && app->data_.gps.fix.latitude==40.,"historical lookup leaves live GPS intact");
+    check(app->data_.place_has_text && app->data_.gps.fix.latitude==40.,"historical lookup leaves live GPS intact");
     app->data_.gps.fix.valid=false;app->data_.gps.reception=GpsReception::NoFix;
     app->publishUiContent();app->processMap();
     check(app->gpsState().map_request_.token && app->gpsState().map_request_.latitude==v.point.latitude,"historical map uses saved coordinates without live GPS fix");
@@ -499,7 +573,7 @@ int main(){
         GpsFix f{35.69+n*.00001,140.03,0,true};check(encodeLogRecord(f,points.data.records[n]),"second page encoding");
     }
     app->completeBrowser(points);check(v.index==11 && !v.loading,"page read fulfills current skip target");
-    check(!std::strcmp(app->data_.place[0],"HISTORICAL REGION") && app->data_.place_state==PlaceState::Waiting &&
+    check(app->data_.place_has_text && app->data_.place_state==PlaceState::Waiting &&
           app->data_.place_fix.latitude!=v.point.latitude,"new-cell read keeps the completed label and its old coordinates while lookup waits");
     app->publishUiContent();
     check(!std::strcmp(ui.data().place[0],"HISTORICAL REGION"),"UI snapshot never publishes a blank label between log points");
@@ -512,7 +586,7 @@ int main(){
     stale_result.state=PlaceState::Ready;stale_result.dataset=app->data_.dataset;
     std::strcpy(stale_result.lines[0],"STALE POINT NAME");c.place=placeCompletion(stale_result);
     app->handleNotification(name);app->processPlace();
-    check(!app->gpsState().place_flow_.pending() && !std::strcmp(app->data_.place[0],"HISTORICAL REGION"),
+    check(!app->gpsState().place_flow_.pending() && app->data_.place_has_text,
           "late point result is rejected while the last completed label remains visible");
     app->publishUiContent();
     check(!std::strcmp(ui.data().place[0],"HISTORICAL REGION"),"discarding a stale lookup does not blank the UI label");
@@ -527,7 +601,7 @@ int main(){
     std::strcpy(current_result.lines[0],"CURRENT REGION");std::strcpy(current_result.lines[1],"CURRENT DISTRICT");
     c.request_id=current_name.request_id;c.snapshot=app->data_.storage;c.place=placeCompletion(current_result);
     app->handleNotification(name);app->processPlace();
-    check(!std::strcmp(app->data_.place[0],"CURRENT REGION") && !std::strcmp(app->data_.place[1],"CURRENT DISTRICT") &&
+    check(app->data_.place_has_text &&
           app->data_.place_fix.latitude==v.point.latitude && app->data_.place_region==22,"accepted completion replaces both label rows and their coordinate/region together");
     check(!std::strcmp(ui.data().place[0],"CURRENT REGION") && !std::strcmp(ui.data().place[1],"CURRENT DISTRICT"),
           "UI commits the new labels without publishing the rejected or blank label");
@@ -548,7 +622,18 @@ int main(){
     app->screenResources().logs().next_at=host_tick;app->processReplay();check(!v.playing && v.index==24,"EOF pauses without wrapping");
     // Reverse traversal crosses the ten-record cache boundary through normal IO.
     v.replay_reverse=true;v.index=v.target=10;v.playing=true;
-    app->screenResources().logs().next_at=host_tick;app->processReplay();
+    const auto scheduled_replay=host_tick;
+    app->screenResources().logs().next_at=scheduled_replay;
+    for(unsigned sample=0;sample<3;++sample) {
+        app->gpsState().place_request_.token=200+sample;
+        app->gpsState().place_request_.alarm_sample=true;
+        app->gpsState().place_request_.include_name=false;
+        host_tick+=60;
+        app->processReplay();
+        check(app->screenResources().logs().next_at==scheduled_replay && v.target==10,
+              "even repeated live region loans leave the overdue replay deadline intact");
+    }
+    app->gpsState().place_request_={};app->processReplay();
     check(v.target==9 && v.loading && v.playing && app->screenResources().logs().need,"reverse crosses cache boundary without skipping points");
     app->processBrowser();check(last_read.payload.log_read.start==0 && last_read.payload.log_read.count==10,"reverse uses the previous aligned record batch");
     points.request=last_read.payload.log_read;points.count=10;
@@ -612,48 +697,106 @@ int main(){
     // and the display is dark. No test substitutes the App scheduling logic.
     static GpsApplication alarm_instance;app=&alarm_instance;
     check(app->results_.initialize() && app->notifications_.initialize() && app->ui_.initialize() && app->gps_.initialize() && app->storage_.initialize(),"alarm App queues");
-    app->screen_=ScreenId::LogPoint;app->generation_=1;app->mode_started_=true;
+    app->screen_=ScreenId::LogPoint;app->generation_=1;app->mode_started_=app->storage_started_=true;
     app->data_.settings=defaultSettings();app->data_.settings.dataset=1;
     app->data_.settings.power_level=power::Level::Maximum;
     app->setDisplayMode(DisplayMode::Background);
     check(host_cpu_mhz==power::ScreenOffCpuMhz,"alarm scenario starts with reduced screen-off CPU");
-    app->data_.dataset.state=PlaceState::Ready;app->data_.storage.card_state=CardState::Mounted;
+    app->data_.dataset={PlaceState::Ready,1,1500,1,10000,10000};app->data_.storage.card_state=CardState::Mounted;
     app->data_.gps.fix={35.68,140.02,0,true};app->data_.gps.reception=GpsReception::Fix;app->data_.gps.sample_seq=100;
-    auto& alarm_profile=app->data_.storage.alarm;alarm_profile.dataset=1;alarm_profile.depth=2;alarm_profile.identity=77;
-    alarm_profile.revision=1;alarm_profile.state=alarm::State::Ready;alarm_profile.settings.enabled=true;alarm_profile.settings.duration=3;
+    auto& alert=app->data_.settings.alert;alert.enabled=true;alert.volume=3;
     auto& history=app->data_.editBrowse();history.summary.records=20;history.point_loaded=true;history.point={80.,12.,0,true};
-    std::strcpy(app->data_.place[0],"HISTORY LABEL");
+    app->gpsState().place_flow_.sent(1,{1,1,history.point});
+    app->gpsState().place_flow_.completed(1,1,1);
+    app->data_.place_has_text = true;
+    std::strcpy(app->ui_.model_.data_.place[0],"HISTORY LABEL");
     auto& alarm_ui=app->ui_.model_;alarm_ui.setScreen({app->screen_,DisplayMode::Background,1,app->data_,0,ActionResult::None});
-    auto alarmSample=[&](uint32_t region,unsigned agreeing) {
-        hold_place_queries=true;app->processAlarm();StorageRequest query{};
+    auto alarmSample=[&](uint32_t region,unsigned agreeing,PlaceState result_state=PlaceState::Ready,bool lose_fix=false) {
+        hold_place_queries=true;app->processAlarm();app->requestPlace();StorageRequest query{};
         check(app->storage_.inbox().receive(query) && query.kind==MessageKind::SearchPlace && query.payload.place_request.alarm_sample &&
-              query.payload.place_request.fix.latitude==app->data_.gps.fix.latitude,"background alarm samples actual GPS instead of replay point");
+              !query.payload.place_request.include_name && validPlaceMemory(query.payload.place_request) &&
+              query.payload.place_request.fix.latitude==app->data_.gps.fix.latitude && alarm_ui.mapFrame().leased(),
+              "background alarm borrows UI workspace for a region-only query at the actual GPS fix");
         hold_place_queries=false;
-        auto& result=*placeResultMemory(query.payload.place_request);result={};result.request=query.payload.place_request;
-        result.state=PlaceState::Ready;result.dataset=app->data_.dataset;result.alarm.center=region;
+        auto& result=*placeResultMemory(query.payload.place_request);
+        result={};result.request=query.payload.place_request;
+        result.state=result_state;result.dataset=app->data_.dataset;result.alarm.center=region;
         result.alarm.valid_points=9;result.alarm.agreeing=agreeing;
-        AppNotification completed{};completed.source=TaskId::Storage;completed.kind=MessageKind::ReadCompleted;
+        AppNotification completed{};completed.source=TaskId::Storage;
+        completed.kind=result_state==PlaceState::Waiting?MessageKind::ReadFailed:MessageKind::ReadCompleted;
         auto& body=completed.payload.storage_completion;body.request_id=query.request_id;body.snapshot=app->data_.storage;
         body.snapshot.revision=app->data_.storage.revision+1;body.read_kind=StorageReadKind::Place;body.place=placeCompletion(result);
         app->handleNotification(completed);check(app->gpsState().place_completion_ready_,"alarm async result is staged without a display search token");
-        app->processPlace();check(!app->gpsState().place_borrow_.token && !std::strcmp(app->data_.place[0],"HISTORY LABEL"),"alarm returns UI loan without replacing replay labels");
+        if(lose_fix)app->data_.gps.fix.valid=false;
+        app->processPlace();app->processAlarm();
+        check(!app->gpsState().place_request_.token && !alarm_ui.mapFrame().leased() &&
+              app->data_.place_has_text && !std::strcmp(app->ui_.model_.data().place[0],"HISTORY LABEL"),"alarm releases the UI loan without replacing replay labels");
     };
     alarmSample(1,9);check(!audio_starts,"first live position establishes quiet alarm baseline");
     ++app->data_.gps.sample_seq;alarmSample(2,6);check(!audio_starts,"standard waits for seven adjacent-cell votes");
     ++app->data_.gps.sample_seq;alarmSample(2,7);check(audio_starts==1 && app->gpsState().alarm_audio_owned_,"standard crossing starts audio on the qualifying sample in dark-screen mode");
     alarm_ui.keyPressed(UiKey::OpenMap,host_tick);app->readUiContent();
-    check(!app->gpsState().alarm_audio_owned_ && audio_stops==1 && app->mode_==DisplayMode::View && app->screen_==ScreenId::LogPoint && host_cpu_mhz==240,"first key silences, wakes and restores CPU without executing map shortcut");
-    ++app->data_.gps.sample_seq;alarmSample(1,1);check(audio_starts==1,"silence preserves accepted region and the return threshold");
-    ++app->data_.gps.sample_seq;alarmSample(3,7);check(audio_starts==2,"third region can trigger another live alarm");
+    check(app->gpsState().alarm_audio_owned_ && audio_stops==0 && app->mode_==DisplayMode::View && app->screen_==ScreenId::LogPoint && host_cpu_mhz==240,"first key wakes and restores CPU while the pattern finishes");
+    ++app->data_.gps.sample_seq;alarmSample(1,1);check(audio_starts==1,"weak return does not meet the region threshold");
+    ++app->data_.gps.sample_seq;alarmSample(3,7);check(audio_starts==1,"a crossing during playback does not restart the pattern");
+    host_tick+=alarm::SoundSession::cycleMs(alert.tone)+power::AudioPreparationBudgetMs+1;app->processAlarm();
+    check(!app->gpsState().alarm_audio_owned_ && audio_stops==1,"the current pattern ends on its own");
+    ++app->data_.gps.sample_seq;alarmSample(3,9);check(audio_starts==1,"no pending alert plays after the current pattern");
+    ++app->data_.gps.sample_seq;alarmSample(4,7);check(audio_starts==2,"a new crossing after playback starts a new alert");
     app->data_.storage.card_state=CardState::NoCard;app->processAlarm();check(!app->gpsState().alarm_audio_owned_ && audio_stops==2,"SD unavailable stops sounding alarm");
-    app->data_.storage.card_state=CardState::Mounted;alarm_profile.settings.enabled=false;++alarm_profile.revision;app->processAlarm();
+    app->data_.storage.card_state=CardState::Mounted;
+    ++app->data_.dataset.generation;
+    ++app->data_.gps.sample_seq;
+    alarm_ui.updateContent({DisplayMode::View,app->generation_,app->data_,0,ActionResult::None});
+    alarmSample(42,9);check(audio_starts==2 && alert.enabled,"dataset change keeps settings and uses its first point as a quiet baseline");
+    ++app->data_.gps.sample_seq;alarmSample(0,0,PlaceState::Waiting);
+    check(!app->gpsState().alarm_sample_seq_,"busy alarm lookup releases the sample for retry");
+    alarmSample(43,9,PlaceState::Ready,true);
+    check(!app->data_.gps.fix.valid && audio_starts==2,"FIX loss before applying the completion prevents a stale alarm");
+
+    app->data_.gps.fix.valid=true;
+    check(app->setScreen(ScreenId::LivePlace),"open live screen for one shared region request");
+    hold_place_queries=true;
+    for(unsigned i=0;i<2;++i) {
+        ++app->data_.gps.sample_seq;app->data_.gps.fix.longitude+=0.001;
+        app->processAlarm();app->requestPlace();StorageRequest query{};
+        check(app->storage_.inbox().receive(query) && validPlaceMemory(query.payload.place_request) &&
+              query.payload.place_request.include_name && query.payload.place_request.alarm_sample && query.payload.place_request.neighborhood,
+              "one request includes the UI name and neighborhood observation for the live fix");
+        auto& output=*placeResultMemory(query.payload.place_request);
+        output={};output.request=query.payload.place_request;output.state=PlaceState::Ready;
+        output.dataset=app->data_.dataset;output.region_code=43+i;output.alarm={43+i,9,9};
+        if(i==0) {
+            AppNotification region{};region.source=TaskId::Storage;region.kind=MessageKind::AlarmRegionReady;
+            new (&region.payload.alarm_region) alarm::Observation(output.alarm);
+            region.request_id=query.request_id+1;app->handleNotification(region);
+            check(!app->gpsState().place_alarm_seen_ && !app->gpsState().alarm_play_pending_,"unrelated regional progress is ignored");
+            region.request_id=query.request_id;app->handleNotification(region);
+            check(audio_starts==2 && app->gpsState().alarm_play_pending_ && !app->gpsState().place_completion_ready_,
+                  "early region notification stages audio without nesting a synchronous call");
+            app->processAlarm();
+            check(audio_starts==3 && alarm_ui.mapFrame().leased() && !app->gpsState().place_completion_ready_,
+                  "early sound runs before the Wordbook completion while Storage keeps the UI loan");
+        }
+        std::strcpy(output.lines[0],"LIVE DISTRICT");
+        AppNotification done{};done.source=TaskId::Storage;done.kind=MessageKind::ReadCompleted;
+        auto& reply=done.payload.storage_completion;
+        reply.request_id=query.request_id;reply.read_kind=StorageReadKind::Place;
+        reply.snapshot=app->data_.storage;++reply.snapshot.revision;reply.place=placeCompletion(output);
+        app->handleNotification(done);app->processPlace();app->processAlarm();app->requestPlace();
+        check(!app->storage_.inbox().receive(query) && !alarm_ui.mapFrame().leased() &&
+              app->data_.place_has_text && !std::strcmp(app->ui_.model_.data().place[0],"LIVE DISTRICT"),"live completion updates the label and sends no second Storage request");
+    }
+    hold_place_queries=false;
+    check(audio_starts==3,"combined live results also feed the alarm engine");
+    app->data_.storage.card_state=CardState::NoCard;alert.enabled=false;app->processAlarm();
     app->data_.settings.power_level=power::Level::None; // The first audition covers unmanaged audio.
-    check(app->playAlarm(alarm_profile.settings,true),"audition works while notifications are OFF");
-    host_tick+=alarm::SoundSession::cycleMs(alarm_profile.settings.tone)+1;app->processAlarm();
+    check(app->playAlarm(alert,true),"audition works while notifications are OFF");
+    host_tick+=alarm::SoundSession::cycleMs(alert.tone)+1;app->processAlarm();
     check(!app->gpsState().alarm_audio_owned_,"audition ends after one pattern");
     app->data_.settings.power_level=power::Level::Normal;
-    check(app->playAlarm(alarm_profile.settings,true),"managed audition accepted");
-    host_tick+=alarm::SoundSession::cycleMs(alarm_profile.settings.tone)+1;app->processAlarm();
+    check(app->playAlarm(alert,true),"managed audition accepted");
+    host_tick+=alarm::SoundSession::cycleMs(alert.tone)+1;app->processAlarm();
     check(app->gpsState().alarm_audio_owned_,"App preserves managed one-shot during bounded preparation budget");
     host_tick+=power::AudioPreparationBudgetMs;app->processAlarm();
     check(!app->gpsState().alarm_audio_owned_,"managed audition watchdog ends after pattern and preparation budget");
@@ -661,13 +804,26 @@ int main(){
     for(unsigned i=0;i<settingsRootIndex(SettingsRootItem::Alarm);++i)alarm_ui.keyPressed(UiKey::Down,host_tick);
     alarm_ui.keyPressed(UiKey::Enter,host_tick);for(unsigned i=0;i<AlarmSoundRow;++i)alarm_ui.keyPressed(UiKey::Down,host_tick);
     alarm_ui.keyPressed(UiKey::Right,host_tick);const auto before_preview=audio_starts;app->readUiContent();
-    check(audio_starts==before_preview+1 && last_audio.preview && last_audio.tone==alarm::Tone::Rising && last_audio.duration==0,
+    check(audio_starts==before_preview+1 && last_audio.preview && last_audio.tone==alarm::Tone::Rising && last_audio.volume==3,
           "UI candidate goes through App to audio once, even with notifications OFF");
-    check(app->data_.storage.alarm.settings.tone==alarm::Tone::Double && alarm_ui.editDirty(),"preview does not persist tone");
+    check(app->data_.settings.alert.tone==alarm::Tone::Double && alarm_ui.editDirty(),"preview does not persist tone");
     alarm_ui.keyPressed(UiKey::Right,host_tick);app->readUiContent();
     check(last_audio.tone==alarm::Tone::Falling && alarm_ui.snapshot().action.kind==ActionKind::None,"next tone replaces active preview and is acknowledged");
+    alarm_ui.keyPressed(UiKey::Escape,host_tick);alarm_ui.keyPressed(UiKey::Down,host_tick);
+    const auto before_volume_preview=audio_starts;
+    alarm_ui.keyPressed(UiKey::Right,host_tick);app->readUiContent();
+    check(audio_starts==before_volume_preview+1 && last_audio.preview &&
+          last_audio.tone==alarm::Tone::Double && last_audio.volume==4 &&
+          app->data_.settings.alert.volume==3 && alarm_ui.editDirty(),
+          "volume switches audition the selected tone at the candidate level");
+    alarm_ui.keyPressed(UiKey::Right,host_tick);app->readUiContent();
+    check(audio_starts==before_volume_preview+2 && last_audio.volume==0,
+          "volume audition wraps from the highest to the lowest level");
+    alarm_ui.keyPressed(UiKey::Escape,host_tick);
+    check(!alarm_ui.editing() && app->data_.settings.alert.volume==3,
+          "cancelling a volume audition leaves the saved level");
     app->stopAlarm();
-    std::puts("PASS: production App alarms use live GPS on dark replay screen, async ownership, quiet baseline, cell thresholds/mute/wake, SD failure and audition");
+    std::puts("PASS: production App alarms use live GPS on dark replay screen, wake without interruption, one pattern, SD failure and audition");
     setSystemClockMode(SystemClockMode::Manual);
     app->screen_=ScreenId::Settings;app->data_.settings.clock_mode=SystemClockMode::Manual;
     app->clock_acquire_pending_=app->clock_acquire_ready_=true;
@@ -683,6 +839,75 @@ int main(){
     app->processClockAcquisition();
     check(!app->clock_acquire_pending_ && app->data_.clock_acquire==ClockAcquireState::TimedOut,
           "one-shot acquisition times out after ten seconds without changing the clock");
+    app->data_.gps.fix.valid=true;app->data_.gps.reception=GpsReception::Fix;
+    app->data_.storage.card_state=CardState::Mounted;app->data_.dataset.state=PlaceState::Ready;
+    app->data_.place_has_text = true;
+    std::strcpy(app->ui_.model_.data_.place[0],"OLD CARD");
+    auto media=app->data_.storage;
+    media.settings=app->data_.settings;std::strcpy(media.settings.wordbook_language,"ja");
+    media.settings_state=SettingsState::Loaded;media.selected_dataset.assign("jp-test");
+    ++media.revision;media.card_state=CardState::Unmounted;app->applyStorage(media);
+    check(app->data_.settings.dataset && !std::strcmp(app->data_.settings.wordbook_language,"ja") &&
+          app->data_.dataset.state==PlaceState::NoCard && !app->data_.place_has_text &&
+          app->mapAvailability()==map::Error::NoCard,"unmount retains selection and invalidates the previous map and label");
+    ++media.revision;media.card_state=CardState::Failed;app->applyStorage(media);
+    check(app->data_.settings.dataset && app->data_.dataset.state==PlaceState::NoCard,"failed remount keeps selection suspended");
+    ++media.revision;media.card_state=CardState::Mounted;app->applyStorage(media);
+    check(app->data_.settings.dataset && app->data_.dataset.state==PlaceState::Waiting &&
+          app->mapAvailability()==map::Error::NoDataset,"a successful mount does not activate the old dataset");
+    app->gpsState().dataset_check_waiting_=901;
+    AppNotification verified{};verified.source=TaskId::Storage;verified.kind=MessageKind::ReadCompleted;
+    auto& verified_reply=verified.payload.storage_completion;
+    verified_reply.request_id=901;verified_reply.read_kind=StorageReadKind::Dataset;
+    verified_reply.snapshot=media;++verified_reply.snapshot.revision;
+    verified_reply.place.state=PlaceState::Ready;verified_reply.place.dataset=app->data_.dataset;
+    ++verified_reply.place.dataset.generation;verified_reply.place.dataset.state=PlaceState::Ready;
+    app->handleNotification(verified);
+    check(app->data_.settings.dataset && app->mapAvailability()==map::Error::None,
+          "the saved selection resumes after verification on the new mount");
+
+    static GpsApplication degraded;
+    app=&degraded;
+    check(app->results_.initialize() && app->notifications_.initialize() &&
+          app->ui_.initialize() && app->storage_.initialize(),"initialize queue without a Storage worker");
+    hold_place_queries=true;
+    app->data_.settings=defaultSettings();
+    app->data_.settings.clock_mode=SystemClockMode::Manual;
+    setSystemClockMode(SystemClockMode::Manual);
+    app->gpsState().boot_stage_=AppBootStage::WaitClock;
+    app->data_.boot.set(BootItem::Display,BootCheckState::Passed,"240X135");
+    app->data_.boot.set(BootItem::Tasks,BootCheckState::Failed,"TASK ERR");
+    app->data_.boot.set(BootItem::Settings,BootCheckState::Failed,"NO STORE");
+    app->data_.boot.set(BootItem::GPS,BootCheckState::Passed,"UART OK");
+    check(app->setScreen(ScreenId::Settings),"open boot clock entry without Storage");
+    auto& degraded_ui=app->ui_.model_;
+    degraded_ui.keyPressed(UiKey::Right,host_tick);
+    for(unsigned row=0;row<4;++row)degraded_ui.keyPressed(UiKey::Down,host_tick);
+    degraded_ui.keyPressed(UiKey::Enter,host_tick);app->readUiContent();
+    check(last_ui_result==ActionResult::Applied && app->clockReady() && localUtcOffsetHours()==10 &&
+          !std::strcmp(app->data_.message,"CLOCK PRESET NOT SAVED"),
+          "manual clock is usable when its preset cannot be saved");
+    check(app->beginMode(),"enter boot checks without Storage");
+    host_tick+=config::BootMaintenanceWindowMs;app->advanceBoot();
+    StorageRequest orphan{};
+    check(app->data_.boot.complete && app->data_.storage.card_state==CardState::Failed &&
+          !app->gpsState().dataset_check_waiting_ && !app->storage_.inbox().receive(orphan),
+          "boot finishes without asking the unstarted worker to check the dataset");
+    check(app->publishUiContent(),"publish degraded boot completion");
+    degraded_ui.keyPressed(UiKey::Enter,host_tick);app->readUiContent();
+    check(app->screen_==ScreenId::LivePlace,"completed boot can enter Live without Storage");
+    check(app->setScreen(ScreenId::Logs),"open logs without Storage");
+    UiAction reload{};reload.browse_action=BrowseAction::Reload;
+    check(!app->operateBrowser(reload),"reload does not enter a retry loop without Storage");
+    app->processBrowser();
+    check(!app->data_.browse().loading && app->data_.browse().error==LogReadError::NoCard &&
+          !app->screenResources().logs().need,"log screen reports the unavailable SD without retrying");
+    check(app->setScreen(ScreenId::Settings),"leave logs and open settings without Storage");
+    app->processBrowser();
+    check(!app->requestDataset({}) && !app->gpsState().dataset_pending_ &&
+          !app->gpsState().dataset_borrow_.token && !app->browse_release_generation_ &&
+          !app->storage_.inbox().receive(orphan),"browsing does not send requests or borrow UI buffers without Storage");
+    hold_place_queries=false;
     hostQueueHook=nullptr;std::filesystem::remove_all(directory);
     std::puts("PASS: production App logging, GPS pause/stop/restart, fresh epochs, async close, filename, failures and wake");
 }

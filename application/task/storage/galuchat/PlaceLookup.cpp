@@ -1,5 +1,4 @@
 #include "PlaceLookup.h"
-#include "../../../alarm/CellNeighborhood.h"
 #include "TextEncoding.h"
 #include "PlaceLineOutput.h"
 #include "ObservedFileReader.h"
@@ -93,33 +92,34 @@ PlaceState PlaceLookup::open(BorrowedReadBuffer* work) {
     return PlaceState::Ready;
 }
 
-void PlaceLookup::prepareInto(PlaceResult& result,BorrowedReadBuffer* work) {
+void PlaceLookup::prepareInto(DatasetPreparation& result,BorrowedReadBuffer* work) {
     result={};
-    try { result.state = open(work); }
-    catch (const std::bad_alloc&) { result.state = PlaceState::OutOfMemory; }
+    PlaceState state;
+    try { state = open(work); }
+    catch (const std::bad_alloc&) { state = PlaceState::OutOfMemory; }
     catch (const std::exception& error) {
-        result.state = PlaceState::DataError;
+        state = PlaceState::DataError;
         std::snprintf(result.detail, sizeof(result.detail), "%s", error.what());
     }
-    if (datasetUnavailable(result.state)) reject(result.state);
+    if (datasetUnavailable(state)) reject(state);
     result.dataset = selected_.info;
-    if (result.state == PlaceState::TooManyChunks)
+    if (state == PlaceState::TooManyChunks)
         std::snprintf(result.detail, sizeof(result.detail), "Chunks: %llu / Max: %lu",
                       static_cast<unsigned long long>(selected_.info.chunks), static_cast<unsigned long>(selected_.info.limit));
 }
 
-void PlaceLookup::searchInto(const PlaceRequest& request,PlaceResult& result,BorrowedReadBuffer* work,WordBookWorkspace* scratch) {
-    if(!scratch || !work)throw std::invalid_argument("Place work memory is required");
+bool PlaceLookup::searchRegionInto(const PlaceRequest& request,PlaceResult& result,BorrowedReadBuffer* work) {
+    if(!work)throw std::invalid_argument("Place work memory is required");
     if constexpr (config::DetailedDiagnostics) timing_ = {};
     ElapsedTime total(timing_.total_us);
     result={};
     result.request = request;
     result.dataset = selected_.info;
-    if (datasetInactive(selected_.info.state)) { result.state = selected_.info.state; return; }
+    if (datasetInactive(selected_.info.state)) { result.state = selected_.info.state; return false; }
     if (!request.fix.valid || !std::isfinite(request.fix.latitude) || !std::isfinite(request.fix.longitude) ||
         std::abs(request.fix.latitude) > 90 || std::abs(request.fix.longitude) > 180) {
         result.state = PlaceState::NoFix;
-        return;
+        return false;
     }
     try {
         {
@@ -127,86 +127,94 @@ void PlaceLookup::searchInto(const PlaceRequest& request,PlaceResult& result,Bor
             result.state = open(work);
         }
         result.dataset = selected_.info;
-        if (result.state != PlaceState::Ready) { reject(result.state); result.dataset = selected_.info; return; }
+        if (result.state != PlaceState::Ready) { reject(result.state); result.dataset = selected_.info; return false; }
         // GLC decoding ends before Wordbook lookup. Each Wordbook phase also
         // closes its index Reader before opening the body, sharing one buffer.
         uint32_t code;
         const auto misses = map_->stats().misses;
+        const auto hits = map_->stats().hits;
+        const auto map_reads = timing_.map_io.reads;
+        const auto index_reads = timing_.index_io.reads;
+        const auto recordCacheLookup = [&](bool failed) {
+            if constexpr (config::DetailedDiagnostics) {
+                const auto& stats = map_->stats();
+                if (stats.misses != misses) {
+                    timing_.rect_us = stats.last_rect_us;
+                    timing_.map_cache = CacheLookup::Miss;
+                } else if (failed) {
+                    timing_.map_cache = CacheLookup::Error;
+                } else if (timing_.map_io.reads != map_reads || timing_.index_io.reads != index_reads) {
+                    timing_.map_cache = CacheLookup::Partial;
+                } else {
+                    timing_.map_cache = stats.hits != hits ? CacheLookup::Hit : CacheLookup::Reused;
+                }
+            }
+        };
         try {
             ElapsedTime elapsed(timing_.map_us);
-            code = map_->readWgsPoint(request.fix.longitude, request.fix.latitude,work);
+            if(request.alarm_sample) {
+                const auto x=galuchat::detail::roundedInt(request.fix.longitude*map_->unitInvX(),"alarm longitude cell");
+                const auto y=galuchat::detail::roundedInt(request.fix.latitude*map_->unitInvY(),"alarm latitude cell");
+                if(!alarm_cell_valid_ || alarm_cell_x_!=x || alarm_cell_y_!=y || alarm_neighborhood_!=request.neighborhood) {
+                    alarm_observation_=map_->observeGridRegion(x,y,request.neighborhood,work);
+                    alarm_cell_x_=x;alarm_cell_y_=y;alarm_neighborhood_=request.neighborhood;alarm_cell_valid_=true;
+                }
+                result.alarm=alarm_observation_;
+                code=result.alarm.center;
+            } else code = map_->readWgsPoint(request.fix.longitude,request.fix.latitude,work);
         } catch (...) {
-            if (map_->stats().misses != misses) timing_.rect_us = map_->stats().last_rect_us;
+            recordCacheLookup(true);
             throw;
         }
-        if (map_->stats().misses != misses) timing_.rect_us = map_->stats().last_rect_us;
+        recordCacheLookup(false);
         if (code == 0) {
             result.state = PlaceState::NotFound;
-            return;
-        }
-        {
-            ElapsedTime elapsed(timing_.wordbook_us);
-            if (wordbook_cache_.find(code, result.lines)) {
-                result.region_code = code;
-                return;
-            }
-            if (!wordbook_->readPlaceLinesByCode(code,result.lines,selected_.display,*scratch,work,selected_.info.place_text_mode))
-                throw std::runtime_error("invalid region code");
+            return false;
         }
         result.region_code = code;
-        wordbook_cache_.remember(static_cast<uint32_t>(code), result.lines);
+        if (!request.include_name) return false;
+        const bool cached = wordbook_cache_.find(code,result.lines);
+        if constexpr (config::DetailedDiagnostics) timing_.wordbook_cache = cached ? CacheLookup::Hit : CacheLookup::Miss;
+        return !cached;
     } catch (const std::bad_alloc&) {
         result.state = PlaceState::OutOfMemory;
-    } catch (const PlaceEncodingError& error) {
-        result.state=PlaceState::EncodingError;
-        std::snprintf(result.detail,sizeof(result.detail),"%s",error.what());
     } catch (const std::exception& error) {
         result.state = PlaceState::DataError;
         std::snprintf(result.detail, sizeof(result.detail), "%s", error.what());
     }
+    discardFailedPlace(result);
+    return false;
+}
+
+void PlaceLookup::finishNameInto(PlaceResult& result,BorrowedReadBuffer* work,WordBookWorkspace& scratch) {
+    {
+        ElapsedTime elapsed(timing_.wordbook_us);
+        const auto code=static_cast<uint32_t>(result.region_code);
+        try {
+            if(!wordbook_->readPlaceLinesByCode(code,result.lines,selected_.display,scratch,work,selected_.info.place_text_mode))
+                throw std::runtime_error("invalid region code");
+            wordbook_cache_.remember(code,result.lines);
+        } catch(const std::bad_alloc&) {
+            result.state=PlaceState::OutOfMemory;
+        } catch(const PlaceEncodingError& error) {
+            result.state=PlaceState::EncodingError;
+            std::snprintf(result.detail,sizeof(result.detail),"%s",error.what());
+        } catch(const std::exception& error) {
+            result.state=PlaceState::DataError;
+            std::snprintf(result.detail,sizeof(result.detail),"%s",error.what());
+        }
+    }
+    if constexpr(config::DetailedDiagnostics)timing_.total_us+=timing_.wordbook_us;
+    discardFailedPlace(result);
+}
+
+void PlaceLookup::discardFailedPlace(PlaceResult& result) {
     if (datasetUnavailable(result.state)) {
         reject(result.state);
         result.region_code = 0;
         std::memset(result.lines, 0, sizeof(result.lines));
     }
     result.dataset = selected_.info;
-    return;
 }
 
 }  // namespace geoputer
-
-namespace geoputer {
-void PlaceLookup::observeAlarmInto(const PlaceRequest& request,PlaceResult& result,const alarm::Settings& settings,BorrowedReadBuffer* work) {
-    result={};result.request=request;result.dataset=selected_.info;
-    if(!request.fix.valid || !std::isfinite(request.fix.latitude) || !std::isfinite(request.fix.longitude)) {result.state=PlaceState::NoFix;return;}
-    try {
-        result.state=open(work);result.dataset=selected_.info;
-        if(result.state!=PlaceState::Ready || !alarm::valid(settings,wordbook_->pathDepth()))return;
-        const double latitude=request.fix.latitude,longitude=request.fix.longitude;
-        if(std::abs(latitude)>90 || std::abs(longitude)>180) {result.state=PlaceState::NoFix;return;}
-        const int invx=map_->unitInvX(),invy=map_->unitInvY();
-        const int cx=galuchat::detail::roundedInt(longitude*invx,"alarm longitude cell");
-        const int cy=galuchat::detail::roundedInt(latitude*invy,"alarm latitude cell");
-        if(alarm_cell_valid_ && alarm_cell_x_==cx && alarm_cell_y_==cy && alarm_judgement_==settings.judgement) {
-            result.alarm=alarm_observation_;result.region_code=result.alarm.center;
-            if(!result.alarm.center)result.state=PlaceState::NotFound;
-            return;
-        }
-        alarm::Observation observation{};
-        observation.center=map_->readGridPoint(cx,cy,work);
-        if(observation.center) {
-            observation.valid_points=observation.agreeing=1;
-            if(settings.judgement!=alarm::Judgement::Immediate)for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
-                if(!x && !y)continue;
-                alarm::Cell cell;if(!alarm::neighborCell(cx,cy,x,y,invx,invy,cell))continue;
-                const auto code=map_->readGridPoint(cell.x,cell.y,work);if(!code)continue;
-                ++observation.valid_points;if(code==observation.center)++observation.agreeing;
-            }
-        }
-        alarm_observation_=observation;alarm_cell_x_=cx;alarm_cell_y_=cy;
-        alarm_judgement_=settings.judgement;alarm_cell_valid_=true;
-        result.alarm=observation;result.region_code=observation.center;
-        if(!observation.center)result.state=PlaceState::NotFound;
-    } catch(...) {alarm_cell_valid_=false;result.state=PlaceState::DataError;result.alarm={};}
-}
-} // namespace geoputer

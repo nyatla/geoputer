@@ -11,7 +11,6 @@
 #include "StorageCard.h"
 #include "StorageFs.h"
 #include "StorageDirectories.h"
-#include "alarm/AlarmFile.h"
 #include <esp_heap_caps.h>
 #include <cstring>
 #include <algorithm>
@@ -22,6 +21,17 @@
 namespace geoputer {
 
 namespace {
+constexpr const char* cacheLookupName(CacheLookup lookup) {
+    switch (lookup) {
+        case CacheLookup::Hit: return "HIT";
+        case CacheLookup::Miss: return "MISS";
+        case CacheLookup::Reused: return "REUSED";
+        case CacheLookup::Partial: return "PARTIAL";
+        case CacheLookup::Error: return "ERROR";
+        default: return "NONE";
+    }
+}
+
 bool allowedBeforeCardActivation(MessageKind kind) {
     switch (kind) {
     case MessageKind::InitializeStorage:
@@ -142,7 +152,6 @@ bool GpsStorageTask::formatCard() {
 
 void GpsStorageTask::configureDataset() {
 
-    state_.alarm={};
     state_.selected_dataset = gpsState().selected_dataset_.id;
     gpsState().screen_resources_.clearMaps();
     gpsState().place_lookup_.configure(gpsState().selected_dataset_.id.view(),
@@ -187,7 +196,7 @@ bool GpsStorageTask::saveSettings(const Settings& value,const DatasetId* id) {
     state_.dataset_failure.save_failed = false;
     if (selection_changed) {
         gpsState().place_lookup_.configure(selected.view(),value.wordbook_language);
-        state_.alarm={};gpsState().screen_resources_.clearMaps();
+        gpsState().screen_resources_.clearMaps();
     }
     state_.settings_state = SettingsState::Saved;
     state_.nvs_error = 0;
@@ -209,13 +218,13 @@ void GpsStorageTask::handle(const StorageRequest& request) {
     // Speculative reads still produce a completion when the card is inactive;
     // the App must be able to return any UI-owned result buffer it lent us.
     if (request.kind == MessageKind::LoadSettings || request.kind == MessageKind::SearchPlace || request.kind == MessageKind::CheckDataset) {
-        if (!hasJob() && !replies_.completionPending() && !work().mapBusy()) {
-            job_kind_ = request.kind == MessageKind::LoadSettings ? JobKind::LoadSettings :
-                        request.kind == MessageKind::SearchPlace ? JobKind::SearchPlace : JobKind::CheckDataset;
-            gpsState().place_request_ = request.kind == MessageKind::SearchPlace ? request.payload.place_request : PlaceRequest{};
-            job_ = {}; job_request_id_ = request.request_id;
-            state_.busy = true;
-        }
+        // run() dequeues only when the job and reply slots are available.
+        // A map loan can still be active; completeJob returns a retry result.
+        job_kind_ = request.kind == MessageKind::LoadSettings ? JobKind::LoadSettings :
+                    request.kind == MessageKind::SearchPlace ? JobKind::SearchPlace : JobKind::CheckDataset;
+        gpsState().place_request_ = request.kind == MessageKind::SearchPlace ? request.payload.place_request : PlaceRequest{};
+        job_ = {}; job_request_id_ = request.request_id;
+        state_.busy = true;
         return;
     }
     if (!card_activated_.load(std::memory_order_acquire) && !allowedBeforeCardActivation(request.kind)) {
@@ -347,13 +356,10 @@ void GpsStorageTask::handle(const StorageRequest& request) {
         const bool sd_operation = request.kind == MessageKind::OperateStorage &&
                                   (command.operation == StorageOperation::Remount || command.operation == StorageOperation::Unmount ||
                                    ((command.operation == StorageOperation::Format || command.operation==StorageOperation::PrepareDirectories) && command.confirmed));
-        const bool alarm_operation=!has_read_ && state_.card_state==CardState::Mounted && gpsState().selected_dataset_.ready() &&
-            request.kind==MessageKind::OperateStorage && command.settings.dataset==state_.settings.dataset &&
-            (command.operation==StorageOperation::SaveAlarm || command.operation==StorageOperation::ReloadAlarm);
         const bool mode_operation = request.kind == MessageKind::OperateStorage && command.confirmed && nvs_ready_ &&
             (command.operation == (StorageOperation::EnterUsbMode) ||
              (command.operation==StorageOperation::EnterWifiMode));
-        if (alarm_operation || (saving && nvs_ready_) || ((sd_operation || mode_operation) && !has_read_ && !gpsState().log_writer_.hasRetainedSession())) {
+        if ((saving && nvs_ready_) || ((sd_operation || mode_operation) && !has_read_ && !gpsState().log_writer_.hasRetainedSession())) {
             job_ = command; job_request_id_ = request.request_id;
             job_kind_ = JobKind::Operation;
             state_.busy = true; state_.operation = command.operation;
@@ -376,7 +382,9 @@ void GpsStorageTask::completeDatasetJob() {
     const bool listing=gpsState().dataset_request_.action==DatasetAction::Open || gpsState().dataset_request_.action==DatasetAction::Older || gpsState().dataset_request_.action==DatasetAction::Newer;
     const bool maintenance=gpsState().dataset_request_.action==DatasetAction::RebuildIndex || gpsState().dataset_request_.action==DatasetAction::VerifyIndex;
     const bool clearing = gpsState().dataset_request_.action == DatasetAction::Clear;
-    const bool applying = clearing || gpsState().dataset_request_.action == DatasetAction::Apply || maintenance;
+    const auto action=gpsState().dataset_request_.action;
+    const bool measuring=action==DatasetAction::MeasureRegions;
+    const bool applying=datasetExclusive(action);
     gpsState().index_started_at_=taskTimeMs();gpsState().index_progress_={};gpsState().index_progress_.token=gpsState().dataset_request_.token;
     gpsState().index_progress_.verifying=gpsState().dataset_request_.action==DatasetAction::VerifyIndex;
     if (applying && gpsState().log_writer_.hasRetainedSession()) view.error = DatasetError::NotStopped;
@@ -387,6 +395,8 @@ void GpsStorageTask::completeDatasetJob() {
     else if (!mounted_ || state_.card_state != CardState::Mounted) view.error = DatasetError::Missing;
     else if(maintenance) {
         maintainDatasetIndex(view);
+    } else if(measuring) {
+        measureDatasetRegions(view);
     } else {
         if(listing)DatasetCatalog(config::DatasetRoot,this,drive_,&work().files()).readInto(gpsState().dataset_request_,state_.settings.language,view);
         else {
@@ -400,8 +410,7 @@ void GpsStorageTask::completeDatasetJob() {
             }
         }
     }
-    if(state_.card_state!=CardState::Mounted) releaseDataset(PlaceState::NoCard);
-    if (applying && !maintenance && !clearing && view.error == DatasetError::None) {
+    if (action==DatasetAction::Apply && view.error == DatasetError::None) {
         applyDatasetSelection(view);
     }
     if(applying) {
@@ -420,6 +429,27 @@ void GpsStorageTask::completeDatasetJob() {
     result.read_kind = StorageReadKind::DatasetBrowser; result.dataset={gpsState().dataset_request_,view.error};
      job_kind_ = JobKind::None;
     return;
+}
+
+void GpsStorageTask::measureDatasetRegions(DatasetView& view) {
+    const auto directory=DatasetCatalog{}.directory(view.id.view());
+    DatasetMetadata metadata;
+    readDatasetMetadataInto(directory.view(),state_.settings.language,"",metadata,this);
+    view.error=metadata.error;
+    if(view.error!=DatasetError::None)return;
+    StorageIndexLease workspace(gpsState().code_images_.map,gpsState().screen_resources_);
+    if(!workspace){view.error=DatasetError::Busy;return;}
+    try {
+        DatasetIndex index(drive_,this,indexProgress,this,&work().files(),workspace.work());
+        view.info.regions.count=index.measureRegions(TemporaryPath({directory.view(),"/",metadata.map}).view());
+        view.info.regions.measured=true;
+    } catch(const MapChunkLimitExceeded&) {
+        view.error=DatasetError::TooManyChunks;
+    } catch(const std::bad_alloc&) {
+        view.error=DatasetError::NoMemory;
+    } catch(const std::exception&) {
+        view.error=DatasetError::Data;
+    }
 }
 
 void GpsStorageTask::clearDatasetSelection(DatasetView& view) {
@@ -475,61 +505,28 @@ void GpsStorageTask::applyDatasetSelection(DatasetView& view) {
 }
 
 void GpsStorageTask::completeJob() {
-    if(job_kind_==JobKind::Export) {stepExport();return;}
-    const bool load_job = job_kind_ == JobKind::LoadSettings;
-    const bool search_job = job_kind_ == JobKind::SearchPlace;
-    const bool dataset_job = job_kind_ == JobKind::CheckDataset;
-    const bool read_job = load_job || search_job || dataset_job;
-    if (job_kind_ == JobKind::BrowseDatasets) {
-        completeDatasetJob();
-        return;
-    }
-    bool ok = false;
-    state_.error = 0;
-    PlaceResult local_place{};
-    const bool borrowed_place=search_job && validPlaceMemory(gpsState().place_request_);
-    PlaceResult& place=borrowed_place?*placeResultMemory(gpsState().place_request_):local_place;
-    const uint32_t started_us = config::DetailedDiagnostics ? micros() : 0;
-    const auto cache_before = config::DetailedDiagnostics ? gpsState().place_lookup_.cacheStats() : MapCacheStats{};
-    const auto wordbook_before = config::DetailedDiagnostics ? gpsState().place_lookup_.wordBookCacheStats() : WordBookCacheStats{};
-    if ((search_job || dataset_job) && !card_activated_.load(std::memory_order_acquire)) {
-        place.request = gpsState().place_request_;
-        place.state = PlaceState::NoCard;
-        place.dataset = gpsState().place_lookup_.datasetInfo();
-        place.dataset.state = PlaceState::NoCard;
-        ok = false;
-    } else if (search_job || dataset_job) {
-        if(search_job && gpsState().screen_resources_.retainedMapBytes())reportMapHeap("place-begin-retained",job_request_id_,gpsState().screen_resources_.retainedMapBytes());
-        if(search_job && !borrowed_place) {
-            place.request=gpsState().place_request_;place.state=PlaceState::DataError;place.dataset=gpsState().place_lookup_.datasetInfo();
-        } else if (!state_.settings.dataset || (mounted_ && state_.card_state == CardState::Mounted)) {
-            if(dataset_job) {
-                StorageIndexLease workspace(gpsState().code_images_.map,gpsState().screen_resources_);
-                if(!workspace) {place.state=PlaceState::Waiting;place.dataset=gpsState().place_lookup_.datasetInfo();}
-                else {configureDataset();gpsState().place_lookup_.prepareInto(place,workspace.work()->available());}
-            }
-            else {
-                auto& bytes=placeReaderMemory(gpsState().place_request_);
-                BorrowedReadBuffer work(bytes.data(),bytes.size());
-                if(gpsState().place_request_.alarm_sample)gpsState().place_lookup_.observeAlarmInto(gpsState().place_request_,place,state_.alarm.settings,&work);
-                else gpsState().place_lookup_.searchInto(gpsState().place_request_,place,&work,&placeWordBookMemory(gpsState().place_request_));
-            }
-        } else { place.request = gpsState().place_request_; place.state = PlaceState::NoCard; place.dataset = gpsState().place_lookup_.datasetInfo(); place.dataset.state = PlaceState::NoCard; }
-        if(datasetUnavailable(place.state)) {
-            releaseDataset(place.state);
-            place.dataset=gpsState().place_lookup_.datasetInfo();
+    switch (job_kind_) {
+        case JobKind::None: return;
+        case JobKind::Export: stepExport(); return;
+        case JobKind::BrowseDatasets: completeDatasetJob(); return;
+        case JobKind::SearchPlace:
+        case JobKind::ReadPlaceName: completePlaceJob(StorageReadKind::Place); return;
+        case JobKind::CheckDataset: completePlaceJob(StorageReadKind::Dataset); return;
+        case JobKind::LoadSettings: {
+            state_.error = 0;
+            PlaceCompletion place{};
+            const bool waiting = work().mapBusy();
+            const bool ok = !waiting && initialized_ && loadSettings();
+            place.state = waiting ? PlaceState::Waiting : ok ? PlaceState::Ready : PlaceState::DataError;
+            publishJobCompletion(StorageReadKind::Settings,ok,&place);
+            return;
         }
-        if(search_job && gpsState().screen_resources_.retainedMapBytes())reportMapHeap("place-done-retained",job_request_id_,gpsState().screen_resources_.retainedMapBytes());
-        ok = place.state == PlaceState::Unselected || place.state == PlaceState::Ready || place.state == PlaceState::NotFound;
-        if (dataset_job && place.state == PlaceState::Ready && !state_.settings.wordbook_language[0])
-            std::snprintf(state_.settings.wordbook_language, sizeof(state_.settings.wordbook_language), "%s",
-                          gpsState().place_lookup_.selectedLanguage().data());
-        if(dataset_job && place.state==PlaceState::Ready)loadAlarmProfile();
-    } else if (load_job) ok = initialized_ && loadSettings();
-    else switch (job_.operation) {
+        case JobKind::Operation: break;
+    }
+    state_.error = 0;
+    bool ok = false;
+    switch (job_.operation) {
         case StorageOperation::SaveSettings: ok = saveSettings(job_.settings); break;
-        case StorageOperation::SaveAlarm:ok=saveAlarmProfile();break;
-        case StorageOperation::ReloadAlarm:loadAlarmProfile();ok=state_.alarm.usable();break;
         case StorageOperation::Remount: mountCard(); ok = state_.card_state == CardState::Mounted; break;
         case StorageOperation::Unmount:
             closeCard(); state_.card_state = CardState::Unmounted;
@@ -545,7 +542,94 @@ void GpsStorageTask::completeJob() {
             break;
         default: break;
     }
-    if(!read_job && (job_.operation==StorageOperation::Remount || job_.operation==StorageOperation::Unmount || job_.operation==StorageOperation::Format) && state_.card_state!=CardState::Mounted) releaseDataset(PlaceState::NoCard);
+    publishJobCompletion(StorageReadKind::None,ok);
+}
+
+void GpsStorageTask::completePlaceJob(StorageReadKind kind) {
+    auto& storage = gpsState();
+    const auto& request = storage.place_request_;
+    auto& lookup = storage.place_lookup_;
+    const bool search = kind == StorageReadKind::Place;
+    auto* output = search && validPlaceMemory(request) ? placeResultMemory(request) : nullptr;
+    PlaceCompletion place{request,PlaceState::Waiting,0,lookup.datasetInfo()};
+    DatasetPreparation prepared;
+    const char* detail = prepared.detail;
+    const PlaceReadTiming* timing = nullptr;
+    state_.error = 0;
+    if (!work().mapBusy()) {
+        if (search && job_kind_ != JobKind::ReadPlaceName && storage.screen_resources_.retainedMapBytes())
+            reportMapHeap("place-begin-retained",job_request_id_,storage.screen_resources_.retainedMapBytes());
+        if (!card_activated_.load(std::memory_order_acquire) ||
+            (state_.settings.dataset && (!mounted_ || state_.card_state != CardState::Mounted))) {
+            place.state = place.dataset.state = PlaceState::NoCard;
+        } else if (output) {
+            if (!readPlace(*output)) return;
+            place = placeCompletion(*output);
+            detail = output->detail;
+            timing = &lookup.readTiming();
+        } else if (search) {
+            place.state = PlaceState::DataError;
+        } else {
+            StorageIndexLease workspace(storage.code_images_.map,storage.screen_resources_);
+            if (workspace) {
+                configureDataset();
+                lookup.prepareInto(prepared,workspace.work()->available());
+                place.dataset = prepared.dataset;
+                place.state = prepared.dataset.state;
+            }
+        }
+
+        if (place.state != PlaceState::NoCard && datasetUnavailable(place.state)) {
+            releaseDataset(place.state);
+            place.dataset = lookup.datasetInfo();
+        }
+        if (search && storage.screen_resources_.retainedMapBytes())
+            reportMapHeap("place-done-retained",job_request_id_,storage.screen_resources_.retainedMapBytes());
+        if (!search && place.state == PlaceState::Ready && !state_.settings.wordbook_language[0])
+            std::snprintf(state_.settings.wordbook_language,sizeof(state_.settings.wordbook_language),"%s",
+                          lookup.selectedLanguage().data());
+    }
+    if (output) {
+        output->request = place.request;
+        output->state = place.state;
+        output->dataset = place.dataset;
+    }
+
+    const bool ok = place.state == PlaceState::Unselected || place.state == PlaceState::Ready || place.state == PlaceState::NotFound;
+    publishJobCompletion(kind,ok,&place);
+    reportPlaceJob(place,detail,timing);
+}
+
+bool GpsStorageTask::readPlace(PlaceResult& result) {
+    auto& storage = gpsState();
+    const auto& request = storage.place_request_;
+    auto& lookup = storage.place_lookup_;
+    auto& bytes = placeReaderMemory(request);
+    BorrowedReadBuffer work(bytes.data(),bytes.size());
+    if (job_kind_ != JobKind::ReadPlaceName) {
+        if (!lookup.searchRegionInto(request,result,&work)) return true;
+        if (request.alarm_sample) {
+            // The result stays in the loan while the region notification is delivered.
+            auto& event = replies_.beginCompletion();
+            event.kind = MessageKind::AlarmRegionReady;
+            event.source = TaskId::Storage;
+            event.request_id = job_request_id_;
+            event.sequence = ++sequence_;
+            event.sent_at_ms = taskTimeMs();
+            new (&event.payload.alarm_region) alarm::Observation(result.alarm);
+            notify();
+            if (replies_.completionPending()) {
+                job_kind_ = JobKind::ReadPlaceName;
+                return false;
+            }
+        }
+    }
+    lookup.finishNameInto(result,&work,placeWordBookMemory(request));
+    return true;
+}
+
+void GpsStorageTask::publishJobCompletion(StorageReadKind kind,bool ok,const PlaceCompletion* place) {
+    const bool read_job = kind != StorageReadKind::None;
     state_.busy = has_read_;
     state_.operation = job_.operation;
     state_.operation_ok = ok;
@@ -565,70 +649,72 @@ void GpsStorageTask::completeJob() {
     result.operation_id = job_.operation_id;
     state_.log = logSnapshot();
     result.snapshot = state_;
-    result.read_kind = dataset_job ? StorageReadKind::Dataset : search_job ? StorageReadKind::Place :
-                       load_job ? StorageReadKind::Settings : StorageReadKind::None;
+    result.read_kind = kind;
     // Readers/bindings have ended. Completion publishes ownership and metadata;
     // the text remains exclusively in the UI loan until App commits or discards.
-    result.place=placeCompletion(place);
+    if (place) result.place = *place;
 
     job_kind_ = JobKind::None;
+    if (kind == StorageReadKind::None || kind == StorageReadKind::Settings) {
+        if constexpr (config::DetailedDiagnostics) {
+            Console.printf("[STORAGE] op=%u ok=%u NVS=%u SD=%s error=%ld stack_free=%u\n",
+                           static_cast<unsigned>(state_.operation),ok,static_cast<unsigned>(state_.settings_state),
+                           cardStateName(state_.card_state),static_cast<long>(state_.error),
+                           static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+        } else if (!read_job && !ok) {
+            Console.printf("[STORAGE] ERROR op=%u code=%ld\n",static_cast<unsigned>(state_.operation),static_cast<long>(state_.error));
+        }
+    }
+}
+
+void GpsStorageTask::reportPlaceJob(const PlaceCompletion& place,const char* detail,const PlaceReadTiming* timing) {
     if constexpr (config::DetailedDiagnostics) {
-        if (search_job || dataset_job) {
-            const auto cache = gpsState().place_lookup_.cacheStats();
-            const auto wordbook = gpsState().place_lookup_.wordBookCacheStats();
-            Console.printf("[DATASET] chunks=%llu max=%lu state=%s\n",
-                          static_cast<unsigned long long>(place.dataset.chunks), static_cast<unsigned long>(place.dataset.limit),
-                          placeStateName(place.state));
-            Console.printf("[GIS] %s code=%lld detail=%s stack_free=%u heap=%u min_heap=%u largest=%u\n",
-                                      placeStateName(place.state), static_cast<long long>(place.region_code), place.detail,
-                                      static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)), ESP.getFreeHeap(),
-                                      ESP.getMinFreeHeap(), static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-            if (search_job) Console.printf("[CACHE] %s bytes=%u hit=%lu miss=%lu fill=%lu valid=%u rect=%d,%d,%d,%d elapsed_us=%lu\n",
-                                          cache.valid ? (cache.hits > cache_before.hits ? "HIT" : "MISS") : "INVALID",
-                                          static_cast<unsigned>(cache.bytes), static_cast<unsigned long>(cache.hits),
-                                          static_cast<unsigned long>(cache.misses), static_cast<unsigned long>(cache.fills),
-                                          cache.valid, cache.bounds.x, cache.bounds.y, CachedMapReader::Side, CachedMapReader::Side,
-                                          static_cast<unsigned long>(micros() - started_us));
-            if (search_job) Console.printf("[WORDBOOK] %s entries=%u/%u hit=%lu miss=%lu\n",
-                                          place.state != PlaceState::Ready ? "NONE" :
-                                          wordbook.hits != wordbook_before.hits ? "HIT" : "MISS",
-                                          static_cast<unsigned>(wordbook.entries), static_cast<unsigned>(WordBookCache::Capacity),
-                                          static_cast<unsigned long>(wordbook.hits),
-                                          static_cast<unsigned long>(wordbook.misses));
-            if (search_job && mounted_ && state_.card_state == CardState::Mounted) {
-                const auto& time = gpsState().place_lookup_.readTiming();
-                Console.printf("[READ-TIME] total_us=%llu open_us=%llu map_us=%llu rect_us=%llu wordbook_us=%llu text_us=%llu\n",
-                              static_cast<unsigned long long>(time.total_us), static_cast<unsigned long long>(time.open_us),
-                              static_cast<unsigned long long>(time.map_us), static_cast<unsigned long long>(time.rect_us),
-                              static_cast<unsigned long long>(time.wordbook_us), static_cast<unsigned long long>(time.text_us));
-                Console.printf("[READ-IO] map_us=%llu map_bytes=%llu map_reads=%lu map_seeks=%lu map_opens=%lu map_closes=%lu book_us=%llu book_bytes=%llu book_reads=%lu book_seeks=%lu book_opens=%lu book_closes=%lu\n",
-                              static_cast<unsigned long long>(time.map_io.elapsed_us), static_cast<unsigned long long>(time.map_io.bytes),
-                              static_cast<unsigned long>(time.map_io.reads), static_cast<unsigned long>(time.map_io.seeks),
-                              static_cast<unsigned long>(time.map_io.opens), static_cast<unsigned long>(time.map_io.closes),
-                              static_cast<unsigned long long>(time.wordbook_io.elapsed_us), static_cast<unsigned long long>(time.wordbook_io.bytes),
-                              static_cast<unsigned long>(time.wordbook_io.reads), static_cast<unsigned long>(time.wordbook_io.seeks),
-                              static_cast<unsigned long>(time.wordbook_io.opens), static_cast<unsigned long>(time.wordbook_io.closes));
-                auto print_io_time = [](const char* name, const FileIoTiming& io) {
-                    Console.printf("[%s-IO-TIME] read_us=%llu seek_us=%llu open_us=%llu close_us=%llu stat_us=%llu\n", name,
-                                  static_cast<unsigned long long>(io.read_us), static_cast<unsigned long long>(io.seek_us),
-                                  static_cast<unsigned long long>(io.open_us), static_cast<unsigned long long>(io.close_us),
-                                  static_cast<unsigned long long>(io.stat_us));
-                };
-                print_io_time("MAP", time.map_io);
-                print_io_time("BOOK", time.wordbook_io);
-                print_io_time("INDEX", time.index_io);
-                Console.printf("[INDEX-IO] bytes=%llu reads=%lu seeks=%lu opens=%lu closes=%lu\n",
-                    static_cast<unsigned long long>(time.index_io.bytes),static_cast<unsigned long>(time.index_io.reads),
-                    static_cast<unsigned long>(time.index_io.seeks),static_cast<unsigned long>(time.index_io.opens),static_cast<unsigned long>(time.index_io.closes));
-            }
-        } else Console.printf("[STORAGE] op=%u ok=%u NVS=%u SD=%s error=%ld stack_free=%u\n",
-                      static_cast<unsigned>(state_.operation), ok, static_cast<unsigned>(state_.settings_state),
-                      cardStateName(state_.card_state), static_cast<long>(state_.error),
-                      static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
-    } else if ((search_job || dataset_job) && datasetUnavailable(place.state)) {
-        Console.printf("[GIS] ERROR %s: %s\n",placeStateName(place.state),place.detail);
-    } else if (!read_job && !ok) {
-        Console.printf("[STORAGE] ERROR op=%u code=%ld\n",static_cast<unsigned>(state_.operation),static_cast<long>(state_.error));
+        Console.printf("[DATASET] chunks=%llu max=%lu state=%s\n",
+                       static_cast<unsigned long long>(place.dataset.chunks),static_cast<unsigned long>(place.dataset.limit),
+                       placeStateName(place.state));
+        Console.printf("[GIS] %s code=%lld detail=%s stack_free=%u heap=%u min_heap=%u largest=%u\n",
+                       placeStateName(place.state),static_cast<long long>(place.region_code),detail,
+                       static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),ESP.getFreeHeap(),
+                       ESP.getMinFreeHeap(),static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+        if (!timing) return;
+        const auto& time = *timing;
+        const auto cache = gpsState().place_lookup_.cacheStats();
+        const auto wordbook = gpsState().place_lookup_.wordBookCacheStats();
+        Console.printf("[CACHE] %s bytes=%u hit=%lu miss=%lu fill=%lu valid=%u rect=%d,%d,%d,%d elapsed_us=%llu\n",
+                       cacheLookupName(time.map_cache),static_cast<unsigned>(cache.bytes),static_cast<unsigned long>(cache.hits),
+                       static_cast<unsigned long>(cache.misses),static_cast<unsigned long>(cache.fills),cache.valid,
+                       cache.bounds.x,cache.bounds.y,CachedMapReader::Side,CachedMapReader::Side,
+                       static_cast<unsigned long long>(time.map_us));
+        Console.printf("[WORDBOOK] %s entries=%u/%u hit=%lu miss=%lu\n",
+                       cacheLookupName(time.wordbook_cache),static_cast<unsigned>(wordbook.entries),static_cast<unsigned>(WordBookCache::Capacity),
+                       static_cast<unsigned long>(wordbook.hits),static_cast<unsigned long>(wordbook.misses));
+        if (mounted_ && state_.card_state == CardState::Mounted) {
+            Console.printf("[READ-TIME] total_us=%llu open_us=%llu map_us=%llu rect_us=%llu wordbook_us=%llu\n",
+                          static_cast<unsigned long long>(time.total_us), static_cast<unsigned long long>(time.open_us),
+                          static_cast<unsigned long long>(time.map_us), static_cast<unsigned long long>(time.rect_us),
+                          static_cast<unsigned long long>(time.wordbook_us));
+            Console.printf("[READ-IO] map_us=%llu map_bytes=%llu map_reads=%lu map_seeks=%lu map_opens=%lu map_closes=%lu book_us=%llu book_bytes=%llu book_reads=%lu book_seeks=%lu book_opens=%lu book_closes=%lu\n",
+                          static_cast<unsigned long long>(time.map_io.elapsed_us), static_cast<unsigned long long>(time.map_io.bytes),
+                          static_cast<unsigned long>(time.map_io.reads), static_cast<unsigned long>(time.map_io.seeks),
+                          static_cast<unsigned long>(time.map_io.opens), static_cast<unsigned long>(time.map_io.closes),
+                          static_cast<unsigned long long>(time.wordbook_io.elapsed_us), static_cast<unsigned long long>(time.wordbook_io.bytes),
+                          static_cast<unsigned long>(time.wordbook_io.reads), static_cast<unsigned long>(time.wordbook_io.seeks),
+                          static_cast<unsigned long>(time.wordbook_io.opens), static_cast<unsigned long>(time.wordbook_io.closes));
+            auto print_io_time = [](const char* name, const FileIoTiming& io) {
+                Console.printf("[%s-IO-TIME] read_us=%llu seek_us=%llu open_us=%llu close_us=%llu stat_us=%llu\n", name,
+                              static_cast<unsigned long long>(io.read_us), static_cast<unsigned long long>(io.seek_us),
+                              static_cast<unsigned long long>(io.open_us), static_cast<unsigned long long>(io.close_us),
+                              static_cast<unsigned long long>(io.stat_us));
+            };
+            print_io_time("MAP", time.map_io);
+            print_io_time("BOOK", time.wordbook_io);
+            print_io_time("INDEX", time.index_io);
+            Console.printf("[INDEX-IO] bytes=%llu reads=%lu seeks=%lu opens=%lu closes=%lu\n",
+                static_cast<unsigned long long>(time.index_io.bytes),static_cast<unsigned long>(time.index_io.reads),
+                static_cast<unsigned long>(time.index_io.seeks),static_cast<unsigned long>(time.index_io.opens),static_cast<unsigned long>(time.index_io.closes));
+        }
+    } else if (datasetUnavailable(place.state)) {
+        Console.printf("[GIS] ERROR %s: %s\n",placeStateName(place.state),detail);
     }
 }
 
@@ -767,7 +853,10 @@ void GpsStorageTask::stepLogRead() {
     completion.kind=read.error==LogReadError::None?MessageKind::ReadCompleted:MessageKind::ReadFailed;
     auto& result=completion.payload.storage_completion;
     result.request_id=read_request_id_; result.snapshot=state_; result.read_kind=StorageReadKind::LogBrowse;
-    result.logs=read;
+    // App keeps the read token pending until it consumes this result. No new
+    // log read or map request can reuse the reader's workspace until then.
+    // Cancelling a finished read or closing its file does not clear the result.
+    result.logs=&read;
     if constexpr (config::DetailedDiagnostics) Console.printf("[BROWSE] kind=%u token=%lu error=%u count=%u records=%lu start=%lu stack_free=%u\n",
                   static_cast<unsigned>(read.request.kind),static_cast<unsigned long>(read.request.token),static_cast<unsigned>(read.error),
                   read.count,static_cast<unsigned long>(read.summary.records),static_cast<unsigned long>(read.request.start),
@@ -812,8 +901,8 @@ void GpsStorageTask::run() {
         // read notification must never be consumed and silently discarded.
         if (!replies_.returnPending() && !hasJob() && !replies_.completionPending() && inbox().receive(request)) { handle(request); sendReturn(); }
         if(browse_release_generation_ && !has_read_ && !hasJob() && !replies_.returnPending() && !replies_.completionPending() && work().releaseLogs(browse_release_generation_))browse_release_generation_=0;
-        // Display notifications never gate physical work. Only accepted job/results are retained.
-        if (!replies_.returnPending() && hasJob()) completeJob();
+        // An accepted place job resumes its name read after its region result is queued.
+        if (replies_.idle() && hasJob()) completeJob();
         if (!replies_.returnPending() && !hasJob() && !replies_.completionPending()) flushLog();
         if (!replies_.returnPending() && !hasJob() && !replies_.completionPending() && has_read_) {
 
@@ -829,27 +918,3 @@ void GpsStorageTask::run() {
 }
 
 }  // namespace geoputer
-
-namespace geoputer {
-void GpsStorageTask::loadAlarmProfile() {
-    const auto revision=state_.alarm.revision+1;
-    state_.alarm={};state_.alarm.revision=revision;
-    if(!nvs_ready_ || state_.nvs_error || state_.card_state!=CardState::Mounted || !gpsState().selected_dataset_.ready())return;
-    using namespace index_format;
-    uint32_t identity=2166136261u;
-    for(auto b:gpsState().selected_dataset_.map_index.header)identity=(identity^b)*16777619u;
-    for(auto b:gpsState().selected_dataset_.book_index.header)identity=(identity^b)*16777619u;
-    const auto depth=get16(gpsState().selected_dataset_.book_index.header.data()+Wordbook::Depth);
-    state_.alarm=AlarmFile(drive_,work().files().primary(),this).load(gpsState().selected_dataset_.id.view(),depth,identity);
-    state_.alarm.revision=revision;
-    Console.printf("[ALARM] dataset=%s depth=%u state=%s enabled=%u\n",gpsState().selected_dataset_.id.c_str(),state_.alarm.depth,alarm::stateName(state_.alarm.state),state_.alarm.settings.enabled);
-}
-bool GpsStorageTask::saveAlarmProfile() {
-    if(state_.card_state!=CardState::Mounted || !state_.alarm.usable() || job_.alarm_identity!=state_.alarm.identity || job_.settings.dataset!=state_.settings.dataset || !alarm::valid(job_.alarm_settings,state_.alarm.depth))return false;
-    auto next=state_.alarm;next.settings=job_.alarm_settings;
-    if(!AlarmFile(drive_,work().files().primary(),this).save(next,gpsState().selected_dataset_.id.view())) {
-        state_.alarm.settings.enabled=false;state_.alarm.state=alarm::State::IoError;++state_.alarm.revision;return false;
-    }
-    next.state=alarm::State::Ready;++next.revision;state_.alarm=next;return true;
-}
-} // namespace geoputer

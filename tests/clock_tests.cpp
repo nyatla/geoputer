@@ -73,23 +73,25 @@ void testClock() {
 
     GpsUiModel ui;
     ui.tick(1000);
+    UiData screen_data{};
     SetUiScreen command{};
+    command.data = screen_data;
     command.screen = ScreenId::LivePlace;
     command.mode = DisplayMode::View;
     command.generation = 1;
-    command.data.settings = defaultSettings();
-    command.data.gps.fix.utc_ms = 12345;
+    screen_data.settings = defaultSettings();
+    screen_data.gps.fix.utc_ms = 12345;
     ui.setScreen(command);
     check(!ui.clock().known(), "UI does not infer clock state from GPS content");
     ui.setClockUtc(true, 10000);
     text(ui.clock(), "09:00:10");
-    command.data.settings.utc_offset_hours=-5;
-    command.data.revision=1;
-    ui.updateContent({DisplayMode::View,1,command.data,0,ActionResult::None});
+    screen_data.settings.utc_offset_hours=-5;
+    screen_data.revision=1;
+    ui.updateContent({DisplayMode::View,1,screen_data,0,ActionResult::None});
     text(ui.clock(),"19:00:10");
-    command.data.settings.utc_offset_hours=9;
-    command.data.revision=2;
-    ui.updateContent({DisplayMode::View,1,command.data,0,ActionResult::None});
+    screen_data.settings.utc_offset_hours=9;
+    screen_data.revision=2;
+    ui.updateContent({DisplayMode::View,1,screen_data,0,ActionResult::None});
     ui.takeRedraw();
     ui.tick(1999);
     check(!ui.takeRedraw(), "clock does not redraw between second boundaries");
@@ -99,8 +101,9 @@ void testClock() {
     ui.setClockUtc(true, 11000);
     check(ui.takeRedraw() && !ui.notificationPending(), "clock redraw does not generate user-action notifications");
     text(ui.clock(), "09:00:11");
-    UpdateUiContent update{DisplayMode::View, 1, command.data, 0, ActionResult::None};
-    update.data.gps.fix = {};
+    UiData update_data = screen_data;
+    update_data.gps.fix = {};
+    UpdateUiContent update{DisplayMode::View, 1, update_data, 0, ActionResult::None};
     ui.updateContent(update);
     ui.setClockUtc(true, 12000); text(ui.clock(), "09:00:12");
 
@@ -125,20 +128,23 @@ void testClock() {
     text(ui.clock(), "09:00:14");
     ui.setClockUtc(false, 0);text(ui.clock(), "--:--:--");
     GpsUiModel log_ui;
+    UiData log_data{};
     SetUiScreen log_screen{};log_screen.screen=ScreenId::LogPoint;log_screen.mode=DisplayMode::View;log_screen.generation=1;
-    log_screen.data.settings=defaultSettings();log_screen.data.gps.fix={35,140,10000,true};
-    log_screen.data.editBrowse().map_mode=true;
+    log_data.settings=defaultSettings();log_data.gps.fix={35,140,10000,true};
+    log_data.editBrowse().map_mode=true;
+    log_screen.data = log_data;
     log_ui.setScreen(log_screen);log_ui.takeRedraw();log_ui.setClockUtc(true, 1000);log_ui.tick(1000);
     check(!log_ui.takeRedraw(),"log map hides wall clock and does not redraw on second boundaries");
 
     GpsUiModel manual_ui;
-    SetUiScreen prompt{};prompt.screen=ScreenId::Settings;prompt.mode=DisplayMode::View;
-    prompt.generation=1;prompt.data.settings=defaultSettings();
-    prompt.data.settings.clock_mode=SystemClockMode::Manual;
-    prompt.data.boot.complete=true;
+    UiData prompt_data{};
+    SetUiScreen prompt{};prompt.data=prompt_data;prompt.screen=ScreenId::Settings;prompt.mode=DisplayMode::View;
+    prompt.generation=1;prompt_data.settings=defaultSettings();
+    prompt_data.settings.clock_mode=SystemClockMode::Manual;
+    prompt_data.boot.complete=true;
     prompt.clock_required=true;
-    prompt.data.storage.clock_hint_valid=true;
-    prompt.data.storage.clock_hint={2024,5,6,7,8};
+    prompt_data.storage.clock_hint_valid=true;
+    prompt_data.storage.clock_hint={2024,5,6,7,8};
     check(manual_ui.setScreen(prompt)==OperationStatus::Ok &&
           manual_ui.snapshot().page==SettingsPage::Clock && manual_ui.clockPrompt() &&
           manual_ui.clockInput().year==2024 && manual_ui.clockInput().minute==8 &&
@@ -157,7 +163,7 @@ void testClock() {
           manual_ui.snapshot().action.kind==ActionKind::None,
           "mandatory manual input cannot open settings before the clock is established");
     manual_ui.keyPressed(UiKey::Right,90);
-    check(manual_ui.clockOffsetHours()==10 && prompt.data.settings.utc_offset_hours==9,
+    check(manual_ui.clockOffsetHours()==10 && prompt_data.settings.utc_offset_hours==9,
           "clock page edits a local time-zone candidate without changing saved settings");
     for(unsigned i=0;i<4;++i)manual_ui.keyPressed(UiKey::Down,100+i);
     manual_ui.keyPressed(UiKey::Enter,110);
@@ -166,7 +172,7 @@ void testClock() {
           entered.clock_offset_hours==10 &&
           entered.clock_input.hour==7 && entered.clock_input.minute==8,
           "clock confirmation returns local date, minute and time zone to App");
-    check(manual_ui.setScreen({ScreenId::Boot,DisplayMode::View,2,prompt.data,
+    check(manual_ui.setScreen({ScreenId::Boot,DisplayMode::View,2,prompt_data,
           entered.action_id,ActionResult::Applied})==OperationStatus::Ok,
           "successful manual entry lets App return to the boot sequence");
 
@@ -184,23 +190,26 @@ void testClock() {
     const auto acquire=gps_entry.snapshot().action;
     check(acquire.kind==ActionKind::AcquireGpsClock,
           "GPS clock row asks App for a one-shot acquisition");
-    prompt.data.clock_acquire=ClockAcquireState::Waiting;++prompt.data.revision;
-    gps_entry.updateContent({DisplayMode::View,1,prompt.data,acquire.action_id,ActionResult::Applied});
+    prompt_data.clock_acquire=ClockAcquireState::Waiting;++prompt_data.revision;
+    gps_entry.updateContent({DisplayMode::View,1,prompt_data,acquire.action_id,ActionResult::Applied});
     check(gps_entry.snapshot().page==SettingsPage::Clock,"acquisition waits on the clock page");
-    prompt.data.clock_acquire=ClockAcquireState::Applied;++prompt.data.revision;
-    gps_entry.updateContent({DisplayMode::View,1,prompt.data,0,ActionResult::None});
+    prompt_data.clock_acquire=ClockAcquireState::Applied;++prompt_data.revision;
+    gps_entry.updateContent({DisplayMode::View,1,prompt_data,0,ActionResult::None});
     check(gps_entry.snapshot().page==SettingsPage::Operation,
           "successful one-shot GPS time closes regular clock input");
 
     GpsUiModel boot_wait;
-    prompt.data.settings.clock_mode=SystemClockMode::Gps;
-    prompt.data.clock_acquire=ClockAcquireState::Idle;
+    prompt_data.settings.clock_mode=SystemClockMode::Gps;
+    prompt_data.clock_acquire=ClockAcquireState::Idle;
     check(boot_wait.setScreen(prompt)==OperationStatus::Ok &&
           boot_wait.snapshot().page==SettingsPage::ClockWait,
           "unknown GPS clock opens the boot waiting page");
+    const auto wait_revision = boot_wait.snapshot().content_revision;
     boot_wait.keyPressed(UiKey::Escape,200);
     check(boot_wait.snapshot().page==SettingsPage::Clock && boot_wait.clockPrompt(),
           "Escape from GPS waiting opens manual fallback");
+    check(boot_wait.snapshot().content_revision == wait_revision + 1,
+          "opening manual fallback publishes a single UI revision");
     for(unsigned i=0;i<4;++i)boot_wait.keyPressed(UiKey::Down,210+i);
     boot_wait.keyPressed(UiKey::Enter,220);
     check(boot_wait.snapshot().action.kind==ActionKind::SetClock &&

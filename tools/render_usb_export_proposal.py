@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 from PIL import Image, ImageDraw, ImageFont
-from ui_preview_support import ROOT, M5GFX, ADAPTER, reference_frame
+from ui_preview_support import ROOT, M5GFX, ADAPTER, reference_frame, panel_cpp_sources
 
 OUTPUT = ROOT / 'doc/dev/画面・操作/usb-storage/export-proposal'
 SCENES = ('connected', 'disconnected', 'confirm-disconnect', 'files', 'format', 'progress', 'complete-connected', 'complete')
@@ -95,7 +95,7 @@ def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     enums = (M5GFX/'v1/misc/enum.hpp').read_text()
     colors = []
-    for name in sorted(set(re.findall(r'\bTFT_[A-Z]+\b', SCENE+(ROOT/'application/task/ui/UiCanvas.h').read_text()+(ROOT/'application/apps/common/PanelRenderer.cpp').read_text()))):
+    for name in sorted(set(re.findall(r'\bTFT_[A-Z]+\b', SCENE+(ROOT/'application/task/ui/UiCanvas.h').read_text()+''.join(path.read_text() for path in panel_cpp_sources())+(ROOT/'application/task/ui/ScreenPainter.h').read_text()))):
         value = re.search(rf'\b{name}\s*=\s*(0x[0-9A-Fa-f]+)', enums)[1]
         colors.append(f'inline constexpr uint16_t {name}={value};')
     with tempfile.TemporaryDirectory(prefix='geoputer-usb-proposal-') as directory:
@@ -107,7 +107,7 @@ def main():
                         '-fsanitize=undefined','-fno-sanitize-recover=all',
                         '-I',str(work),'-I',str(ROOT/'application'),'-I',str(M5GFX/'Fonts'),
                         str(work/'scene.cpp'),*[str(ROOT/'application/task/ui'/f'{name}.cpp') for name in ('PixelFont','Shinonome')],
-                        str(ROOT/'application/apps/common/PanelRenderer.cpp'),str(ROOT/'application/Settings.cpp'),'-I',str(ROOT/'tests/support'),'-o',str(exe)],check=True,timeout=180)
+                        *map(str,panel_cpp_sources()),str(ROOT/'application/Settings.cpp'),'-I',str(ROOT/'tests/support'),'-o',str(exe)],check=True,timeout=180)
         for language in ('ja','en'):
             frames=[]
             for mode in (*SCENES,'error','publish-error','no-sd','ejected','long-format','long-complete','empty','loading','full-progress'):

@@ -28,8 +28,11 @@ private:
     uint64_t FileIoTiming::* category_;
     uint64_t start_;
 };
+enum class CacheLookup : uint8_t { None, Hit, Miss, Reused, Partial, Error };
+
 struct PlaceReadTiming {
-    uint64_t total_us = 0, open_us = 0, map_us = 0, rect_us = 0, wordbook_us = 0, text_us = 0;
+    uint64_t total_us = 0, open_us = 0, map_us = 0, rect_us = 0, wordbook_us = 0;
+    CacheLookup map_cache = CacheLookup::None, wordbook_cache = CacheLookup::None;
     FileIoTiming map_io{}, wordbook_io{}, index_io{};
 };
 } // namespace geoputer

@@ -41,19 +41,23 @@ void mbPositiveInt(Bytes& out, uint64_t value) {
     value -= base;
     while (count--) out.push_back(static_cast<uint8_t>(value >> (count * 8)));
 }
-Bytes mapset(const std::vector<std::array<uint64_t, 4>>& layers, bool separated = false) {
+Bytes mapset(const std::vector<std::array<uint64_t, 4>>& layers, bool separated = false,
+             const std::vector<int>& west = {}, unsigned visible_width=2) {
     const std::string version("WGSMapSet/3");
     Bytes header(version.begin(), version.end());
     header.resize(16);
     header.insert(header.end(), {10, 20, 0});  // X/Y unitInv and empty metadata.
     mbUInt(header, layers.size());
     for (size_t i = 0; i < layers.size(); ++i) {
-        mbPositiveInt(header, 100 + (separated ? i * 1000 : 0));
+        const int x=west.empty()?100+(separated?static_cast<int>(i)*1000:0):west.at(i);
+        const auto start=header.size();
+        mbPositiveInt(header,std::abs(x));
+        if(x<0)header[start]|=0x80;
         mbPositiveInt(header, 100);
     }
     Bytes result = chunk("GLCH", header);
     for (const auto& values : layers) {
-        Bytes payload{2, 2, 1, 0, 0x70};  // 2x2 GI01, raw 2x2 block, direct values.
+        Bytes payload{static_cast<uint8_t>(visible_width), 2, 1, 0, 0x70};  // 2x2 GI01, raw 2x2 block, direct values.
         for (const auto value : values) mbUInt(payload, value);
         const auto image = chunk("GI01", payload);
         result.insert(result.end(), image.begin(), image.end());
@@ -76,6 +80,19 @@ std::vector<uint8_t> oversizedMapFixture(unsigned count) {
 }
 
 void testMapCache() {
+    {
+        test_storage::File file(mapset({{0,77,9,77},{9,77,UINT32_MAX,77}},false,{},1));
+        test_storage::Resources resources;
+        IndexProgress progress{};
+        DatasetIndex index(0,nullptr,[](void* context,const IndexProgress& update){
+            *static_cast<IndexProgress*>(context)=update;
+        },&progress,&resources.files,&resources.work);
+        check(index.measureRegions(file.nativePath())==2 &&
+              progress.phase==IndexPhase::Measure && progress.chunks_read==2 &&
+              progress.chunks_total==2 && progress.pass==2,
+              "region measurement ignores zero and edge padding and deduplicates across chunks and uint32 ranges");
+        check(!resources.work.inUse() && !resources.files.inUse(),"measurement returns borrowed buffers and FIL");
+    }
     const auto at_limit = mapset(std::vector<std::array<uint64_t, 4>>(config::MaxDatasetChunks, {1, 2, 3, 4}), true);
     auto indexed_source = std::make_shared<CountingFile>(at_limit);
     geoputer::CodeCacheBuffer indexed_pixels{};auto indexed=test_index::cache(indexed_pixels,indexed_source,at_limit);
@@ -118,6 +135,9 @@ void testMapCache() {
     check(cache.readWgsPoint(3.6, 1.8) == 0 && cache.readWgsPoint(16.3, 8.15) == 0,
           "inclusive lower bounds and last upper cells are cache hits, including zero");
     check(factory->creates == filled, "in-range map lookups create no file/read sessions");
+    check(cache.observeGridRegion(163,100).center==0 && cache.stats().fills==1 &&
+          cache.stats().bounds.x==36 && factory->creates==filled,
+          "a cached zero at the edge needs no neighborhood refill");
     check(cache.readWgsPoint(16.4, 5) == 0 && factory->creates == filled + 1,
           "exclusive east boundary triggers a centered refill");
     const auto xfill = factory->creates;
@@ -169,6 +189,13 @@ void testMapCache() {
     check(!tooLarge.stats().valid, "code overflow leaves no valid cache");
     check(cache.readGridPoint(100,100)==1 && cache.readGridPoint(101,100)==2 && cache.readGridPoint(100,101)==3 && cache.readGridPoint(101,101)==4,
           "integer cell access agrees with WGS sampling without another coordinate rounding");
+    const auto date_line = mapset({{1, 1, 1, 1},{1, 1, 1, 1}},false,{1799,-1800});
+    auto date_source=std::make_shared<CountingFile>(date_line);
+    CodeCacheBuffer date_pixels{};
+    auto date_cache=test_index::cache(date_pixels,date_source,date_line);
+    const auto crossing=date_cache.observeGridRegion(1800,100);
+    check(crossing.center==1 && crossing.agreeing==6 && crossing.valid_points==6 && date_cache.stats().fills==1 &&
+          date_cache.isCached(180.0,5.0),"date-line neighbors count both sides in one request, preserving the centered cache");
     std::cout << "PASS: cache boundaries, zero hits/no map I/O, invalidation, partial read failures, overlaps and uint32 range\n";
 }
 

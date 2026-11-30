@@ -232,6 +232,7 @@ void testPlace() {
     UiData data{};
     data.settings = defaultSettings();
     std::strcpy(data.place[0], "千葉県 習志野市");
+    data.place_has_text = true;
     data.place_fix = {35.681641, 140.027194, 1000, true};
     const auto old_fix = data.place_fix;
     beginPlacePresentation(data, request);

@@ -37,7 +37,6 @@ struct StorageSnapshot {
     SdAccessSnapshot sd;
     LogSnapshot log;
     LogError log_result;
-    alarm::Profile alarm{};
 };
 
 struct StorageCommand {
@@ -45,8 +44,6 @@ struct StorageCommand {
     Settings settings;
     uint32_t operation_id;
     bool confirmed;
-    alarm::Settings alarm_settings{};
-    uint32_t alarm_identity=0;
 };
 
 // Text and diagnostic strings stay in the borrowed UI result, never the queue.
@@ -65,7 +62,7 @@ struct StorageCompletion {
     uint32_t operation_id;
     StorageSnapshot snapshot;
     StorageReadKind read_kind;
-    union { PlaceCompletion place; LogReadReply logs; DatasetCompletion dataset; ExportSnapshot export_job; };
+    union { PlaceCompletion place; const LogReadReply* logs; DatasetCompletion dataset; ExportSnapshot export_job; };
 };
 
 

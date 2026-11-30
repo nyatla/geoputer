@@ -29,10 +29,23 @@ void testWifiMode() {
     check(gated.action().kind==WifiActionKind::None,"Wi-Fi actions are blocked by the clock gate");
     gated.key(UiKey::Escape);
     check(!gated.clockEntry().waiting(),"Esc opens manual clock input");
-    for(unsigned i=0;i<6;++i)gated.key(UiKey::Down);
+    gated.key(UiKey::Enter);  // Time zone -> year
+    gated.key(UiKey::Enter);  // Year -> month
+    gated.key(UiKey::Right);
+    gated.key(UiKey::Enter);  // Month -> day
+    gated.key(UiKey::Right);
+    gated.key(UiKey::Enter);  // Date -> hour
+    gated.key(UiKey::Right);
+    gated.key(UiKey::Enter);  // Hour -> minute
+    gated.key(UiKey::Left);
+    gated.key(UiKey::Enter);  // Time -> Wait for GPS
+    check(gated.action().kind==WifiActionKind::None,"stepping through fields does not apply the time");
+    gated.key(UiKey::Down);  // Wait for GPS -> Set now
     gated.key(UiKey::Enter);
-    check(gated.action().kind==WifiActionKind::SetClock && gated.action().clock.time.minute==34,
-          "manual clock action preserves the saved input candidate");
+    const auto& time=gated.action().clock.time;
+    check(gated.action().kind==WifiActionKind::Clock && gated.action().clock.command==ModeClockCommand::SetLocal &&
+          time.year==2026 && time.month==12 && time.day==27 && time.hour==13 && time.minute==33,
+          "Wi-Fi edits the date and time by field before confirming");
     gated.update(clock_wait,gated.action().id,ActionResult::Rejected);
     check(gated.clockEntry().invalid(),"rejected clock input remains on the gate with an error");
     for(auto key:{UiKey::OpenMap,UiKey::OpenLivePlace,UiKey::GpsControl,UiKey::ScreenOff,UiKey::Tab})wifi.key(key);

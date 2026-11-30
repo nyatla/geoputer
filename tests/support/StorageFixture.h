@@ -25,9 +25,23 @@ class Lookup:private Resources,public geoputer::PlaceLookup {
 public:
     Lookup(geoputer::CodeCacheBuffer& pixels,geoputer::SelectedDataset& selected,std::string_view id={},std::string_view root=geoputer::config::DatasetRoot)
         :geoputer::PlaceLookup(pixels,selected,id,root) {setFiles(&files);}
-    geoputer::PlaceResult prepare() {geoputer::PlaceResult result;prepareInto(result,work.available());return result;}
+    geoputer::PlaceResult prepare() {
+        geoputer::DatasetPreparation prepared;
+        prepareInto(prepared,work.available());
+        geoputer::PlaceResult result{};
+        result.dataset = prepared.dataset;
+        result.state = prepared.dataset.state;
+        std::memcpy(result.detail,prepared.detail,sizeof(result.detail));
+        return result;
+    }
+    void search(const geoputer::PlaceRequest& request,geoputer::PlaceResult& result,
+                geoputer::BorrowedReadBuffer* reader,geoputer::WordBookWorkspace& scratch) {
+        if (searchRegionInto(request,result,reader)) finishNameInto(result,reader,scratch);
+    }
     geoputer::PlaceResult search(const geoputer::PlaceRequest& request) {
-        geoputer::PlaceResult result;searchInto(request,result,work.available(),&words);return result;
+        geoputer::PlaceResult result;
+        search(request,result,work.available(),words);
+        return result;
     }
 };
 inline geoputer::MapSourceResult boundary(const geoputer::SelectedDataset& selected,const geoputer::map::Request& request,

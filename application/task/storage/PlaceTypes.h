@@ -48,7 +48,9 @@ struct PlaceRequest {
     uint32_t sample_seq;
     GpsFix fix;
     uint32_t token = 0, dataset_generation = 0;
-    bool alarm_sample=false;
+    bool alarm_sample=false; // Include a live GPS observation in the completion.
+    bool neighborhood=false; // Read the surrounding 3x3 source cells as well.
+    bool include_name=true; // Resolve the center code through the Wordbook.
     uint32_t alarm_revision=0;
     map::BufferLease buffer{};
     size_t work_bytes = 0;
@@ -95,7 +97,9 @@ static_assert(offsetof(PlaceReadWorkspace,reader)>=sizeof(PlaceResult),"Scratch 
 static_assert(sizeof(PlaceReadWorkspace)<=map::BoundaryBytes,"Place scratch and result must fit the UI back image");
 inline bool samePlaceRequest(const PlaceRequest& a,const PlaceRequest& b) {
     return a.token==b.token && a.screen_generation==b.screen_generation && a.sample_seq==b.sample_seq &&
-        a.dataset_generation==b.dataset_generation && a.alarm_sample==b.alarm_sample && a.alarm_revision==b.alarm_revision && a.work_bytes==b.work_bytes && map::sameBuffer(a.buffer,b.buffer);
+        a.dataset_generation==b.dataset_generation && a.alarm_sample==b.alarm_sample && a.neighborhood==b.neighborhood &&
+        a.include_name==b.include_name &&
+        a.alarm_revision==b.alarm_revision && a.work_bytes==b.work_bytes && map::sameBuffer(a.buffer,b.buffer);
 }
 
 

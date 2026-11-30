@@ -7,7 +7,7 @@
 namespace geoputer {
 inline const char* datasetMenuLabel(unsigned row,bool ja) {
     switch(row) {
-        case 0:return ja?"データセットを選択":"Select dataset";
+        case 0:return ja?"切り替え":"Switch dataset";
         case 1:return ja?"キャッシュ再生成":"Rebuild cache";
         default:return ja?"キャッシュ検証":"Verify cache";
     }
@@ -42,17 +42,22 @@ inline bool datasetViewReady(const UiData& data) {
     const auto& view=data.datasets();
     return !view.loading && !view.applying && view.error==DatasetError::None;
 }
-inline bool datasetChoiceReady(const UiData& data) {
-    const auto& view=data.datasets();
-    return !view.loading && !view.applying && datasetRecoverable(view.error);
+inline DatasetError datasetChoiceApplyBlock(const UiData& data) {
+    const auto error = data.datasets().error;
+    return datasetRecoverable(error) ? datasetSelectionBlock(data, true) : error;
+}
+inline DatasetError datasetMeasureBlock(const UiData& data) {
+    if(!data.datasets().id || !data.datasets().detail)return DatasetError::Missing;
+    return datasetMutationBlock(data,true);
 }
 inline bool datasetChoiceCanApply(const UiData& data) {
-    return datasetChoiceReady(data) && datasetSelectionBlock(data,true)==DatasetError::None;
+    return datasetChoiceApplyBlock(data) == DatasetError::None;
 }
 inline const char* indexPhaseText(IndexPhase phase,bool ja) {
     switch(phase) {
         case IndexPhase::Preparing:return ja?"準備中":"Preparing";
         case IndexPhase::Map:return ja?"地図索引":"Map index";
+        case IndexPhase::Measure:return ja?"地図を走査中":"Scanning map";
         case IndexPhase::TI:return ja?"辞書の枝":"Wordbook roots";
         case IndexPhase::TT:return ja?"辞書の文字列":"Wordbook texts";
         case IndexPhase::TM:return ja?"辞書の断片":"Wordbook tokens";
@@ -99,7 +104,12 @@ inline unsigned datasetDetailRows(const DatasetView& view,bool ja) {
     datasetWordbookList(view,types,sizeof(types));
     return datasetTextLines(view.info.title,ja,UINT32_MAX,unused,sizeof(unused))+
         1+datasetTextLines(types,false,UINT32_MAX,unused,sizeof(unused))+
-        datasetTextLines(view.info.description,ja,UINT32_MAX,unused,sizeof(unused))+5;
+        datasetTextLines(view.info.description,ja,UINT32_MAX,unused,sizeof(unused))+
+        11+2*std::min<unsigned>(view.info.language_count,config::MaxDatasetLanguages);
+}
+inline unsigned datasetDetailScrollLimit(const UiData& data) {
+    const auto count = datasetDetailRows(data.datasets(), data.settings.language == UiLanguage::Japanese);
+    return count > DatasetDetailVisibleRows ? count - DatasetDetailVisibleRows : 0;
 }
 inline bool datasetDetailLine(const DatasetView& view,unsigned row,bool ja,char* out,size_t size) {
     char types[config::MaxDatasetLanguages*config::DatasetLanguageBytes],unused[1];
@@ -107,20 +117,54 @@ inline bool datasetDetailLine(const DatasetView& view,unsigned row,bool ja,char*
     const auto title_lines=datasetTextLines(view.info.title,ja,UINT32_MAX,unused,sizeof(unused));
     if(row<title_lines) {datasetTextLines(view.info.title,ja,row,out,size);return false;}
     row-=title_lines;
+    const auto& d=view.info;
+    if(!row) {std::snprintf(out,size,"%s",ja?"地図上の区域数":"Map regions");return !ja;}
+    if(row==1) {
+        if(d.regions.measured) {
+            std::snprintf(out,size,"%lu",static_cast<unsigned long>(d.regions.count));
+            return true;
+        }
+        std::snprintf(out,size,"%s",d.regions.error!=DatasetError::None?(ja?"計測失敗":"Measurement failed"):(ja?"未計測":"Not measured"));
+        return !ja;
+    }
+    row-=2;
     if(!row) {std::snprintf(out,size,"%s",ja?"辞書":"WORD");return !ja;}
     const auto type_lines=datasetTextLines(types,false,UINT32_MAX,unused,sizeof(unused));
     if(row<=type_lines) {datasetTextLines(types,false,row-1,out,size);return true;}
     row-=type_lines;
     const auto lines=datasetTextLines(view.info.description,ja,UINT32_MAX,unused,sizeof(unused));
     if(row<=lines) {datasetTextLines(view.info.description,ja,row-1,out,size);return false;}
-    const auto& d=view.info;
-    switch(row-lines-1) {
+    const auto statistic=row-lines-1;
+    switch(statistic) {
         case 0:std::snprintf(out,size,"X 1/%lu deg",static_cast<unsigned long>(d.unit_inv_x));return true;
         case 1:std::snprintf(out,size,"Y 1/%lu deg",static_cast<unsigned long>(d.unit_inv_y));return true;
         case 2:std::snprintf(out,size,"W %.5f S %.5f",d.west,d.south);return true;
         case 3:std::snprintf(out,size,"E %.5f N %.5f",d.east,d.north);return true;
         case 4:std::snprintf(out,size,"CHUNKS %llu / %u",static_cast<unsigned long long>(d.chunks),static_cast<unsigned>(config::MaxDatasetChunks));return true;
-        default:out[0]=0;return true;
+        case 5:std::snprintf(out,size,"BLOCKS %llu",static_cast<unsigned long long>(d.blocks));return true;
+        case 6:std::snprintf(out,size,"GLC %lu B",static_cast<unsigned long>(d.map_bytes));return true;
+        case 7:
+            if(d.has_index)std::snprintf(out,size,"CACHE %llu B",static_cast<unsigned long long>(d.index_bytes));
+            else std::snprintf(out,size,"%s",ja?"キャッシュなし":"CACHE NONE");
+            return d.has_index || !ja;
+        case 8:std::snprintf(out,size,"%s",ja?"辞書の登録件数":"Wordbook records");return !ja;
+        default:break;
     }
+    const auto book_row=statistic-9;
+    const auto book_index=book_row/2;
+    if(book_index>=d.language_count || book_index>=config::MaxDatasetLanguages) {
+        out[0]=0;return true;
+    }
+    const auto& book=d.books[book_index];
+    if(book_row%2) {
+        if(book.bytes)std::snprintf(out,size,"DEPTH %lu / %lu B",static_cast<unsigned long>(book.depth),static_cast<unsigned long>(book.bytes));
+        else std::snprintf(out,size,"%s",ja?"ヘッダー読出し失敗":"Header unavailable");
+        return book.bytes || !ja;
+    }
+    char type[16];
+    datasetSingleLine(d.wordbook_types[book_index],false,type,sizeof(type),104);
+    if(book.bytes)std::snprintf(out,size,"%s  %lu",type,static_cast<unsigned long>(book.records));
+    else std::snprintf(out,size,"%s  --",type);
+    return true;
 }
 } // namespace geoputer

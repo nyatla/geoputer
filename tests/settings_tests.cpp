@@ -91,14 +91,15 @@ void persistenceAndBackendErrors() {
           "reset does not erase other NVS namespaces");
 }
 
-SetUiScreen screen() {
+SetUiScreen screen(UiData& data) {
     SetUiScreen command{};
     command.screen = ScreenId::Settings;
     command.mode = DisplayMode::View;
     command.generation = 1;
-    command.data.revision = 1;
-    command.data.settings = defaultSettings();
-    command.data.storage.settings_state = SettingsState::Defaults;
+    command.data = data;
+    data.revision = 1;
+    data.settings = defaultSettings();
+    data.storage.settings_state = SettingsState::Defaults;
     return command;
 }
 
@@ -109,7 +110,8 @@ void navigationAndEditing() {
               "all seven operation settings remain selectable inside the four-row large-font window");
     }
     GpsUiModel ui;
-    auto command = screen();
+    UiData data{};
+    auto command = screen(data);
     ui.setScreen(command);
     for (unsigned i = 0; i < 10; ++i) ui.keyPressed(UiKey::Down, 10 + i);
     check(ui.snapshot().selected_setting == SettingsRootCount-1, "Settings root includes alert settings");
@@ -127,8 +129,9 @@ void navigationAndEditing() {
     check(ui.snapshot().selected_setting == 4 && ui.editing() && ui.editDirty() && ui.editValue()==2,
           "Right changes the selected setting immediately without moving the row or saving");
     UpdateUiContent gps_update{};
-    gps_update.mode = DisplayMode::View; gps_update.generation = 1; gps_update.data = command.data;
-    gps_update.data.revision = 2;
+    gps_update.mode = DisplayMode::View; gps_update.generation = 1; UiData update_data = data;
+    update_data.revision = 2;
+    gps_update.data = update_data;
     ui.updateContent(gps_update);
     check(ui.editing() && ui.editValue() == 2, "App/GPS updates preserve unfinished editing");
     ui.keyPressed(UiKey::Escape, 110);
@@ -158,7 +161,7 @@ void directEditing() {
     // Exercise every NVS scalar in both UI languages, including wrap/cancel/no-op saves.
     for(const auto language:{UiLanguage::Japanese,UiLanguage::English})for(unsigned row=0;row<OperationRowCount;++row) {
         const auto setting=operationSettingIndex(row);
-        if(!settingEditable(setting))continue;
+        if(!settingChoices(setting))continue;
         UiData data{};data.settings=defaultSettings();data.settings.language=language;
         GpsUiModel model;model.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None});
         uint32_t now=0;auto key=[&](UiKey k){model.keyPressed(k,++now);};
@@ -196,7 +199,8 @@ void directEditing() {
 
 void destructiveConfirmationAndSleep() {
     GpsUiModel ui;
-    auto command = screen();
+    UiData data{};
+    auto command = screen(data);
     ui.setScreen(command);
     for(unsigned n=0;n<settingsRootIndex(SettingsRootItem::Storage);++n)ui.keyPressed(UiKey::Down,10+n);
     ui.keyPressed(UiKey::Enter, 20);
@@ -248,7 +252,7 @@ void destructiveConfirmationAndSleep() {
           "wake key cannot execute the screen's Enter action");
 
     GpsUiModel always_on;
-    command.data.settings.screen_timeout = 4;
+    data.settings.screen_timeout = 4;
     always_on.setScreen(command);
     always_on.tick(100);
     for (const uint32_t now : {60100u, 3600100u, 0xffffff00u, 1000u}) {
@@ -256,7 +260,7 @@ void destructiveConfirmationAndSleep() {
         check(always_on.snapshot().action.kind == ActionKind::None,
               "Never keeps display active during long inactivity and tick wrap");
     }
-    command.data.settings.screen_timeout = 3;
+    data.settings.screen_timeout = 3;
     GpsUiModel sixty_seconds;
     sixty_seconds.setScreen(command);
     sixty_seconds.tick(100); sixty_seconds.tick(60099);

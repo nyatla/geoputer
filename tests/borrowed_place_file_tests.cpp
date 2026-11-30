@@ -5,6 +5,7 @@
 #include "task/storage/galuchat/PlaceLookup.h"
 #include "utils/FileReadBuffer.h"
 #include <filesystem>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <cstdlib>
@@ -42,43 +43,88 @@ int main(int argc,char**argv){try{
     check(borrowed.datasetInfo().state==PlaceState::MetadataError,"oversized requested language is rejected before file access");
     borrowed.configure("a01","ja");
     static DatasetIndexWorkspace init_memory;DatasetIndexWork init_work(init_memory);
-    PlaceResult prepared;allocated=allocations=four_k=0;track=true;
+    DatasetPreparation prepared;allocated=allocations=four_k=0;track=true;
     borrowed.prepareInto(prepared,init_work.available());track=false;
     check(!allocations && !four_k && !init_work.inUse() && !files.inUse(),"initialization sequentially borrows 4KiB for GLC/index/Wordbook and returns loans");
-    check(own.prepare().state==PlaceState::Ready && prepared.state==PlaceState::Ready,"prepare real lookup pair, including direct destination");
+    check(own.prepare().state==PlaceState::Ready && prepared.dataset.state==PlaceState::Ready,"prepare real lookup pair, including direct destination");
     // Raw-code alert monitoring shares the full-resolution plane, never a
     // Wordbook lookup or a second map image.
-    map::MapFrameReceiver alarm_work;
+    map::MapFrameReceiver alarm_memory;
     struct IoObserver:StorageObserver {unsigned accesses=0;void sdBegin()override{++accesses;}void sdEnd()override{}void cacheState(RgCacheState,bool=false)override{}} observer;
     borrowed.setObserver(&observer);
     const auto names_before=borrowed.wordBookCacheStats();
-    for(auto judgement:{alarm::Judgement::Standard,alarm::Judgement::Immediate,alarm::Judgement::Confirmed}) {
+    for(bool neighborhood:{true,false,true}) {
         PlaceRequest request{1,901,{35.681641,140.027194,0,true}};
-        request.token=901;request.alarm_sample=true;request.dataset_generation=borrowed.datasetInfo().generation;request.work_bytes=config::IndexReadBufferBytes;
-        check(alarm_work.beginWork(request.token,request.buffer),"lend UI back for alarm sample");
-        auto* result=beginPlaceMemory(request);auto& bytes=placeReaderMemory(request);BorrowedReadBuffer work(bytes.data(),bytes.size());
-        alarm::Settings settings;settings.enabled=true;settings.judgement=judgement;
+        request.token=901;request.alarm_sample=true;request.neighborhood=neighborhood;request.include_name=false;
+        request.dataset_generation=borrowed.datasetInfo().generation;
+        request.work_bytes=config::IndexReadBufferBytes;
+        check(alarm_memory.beginWork(request.token,request.buffer) && validPlaceMemory(request),"lend UI back for region-only sample");
+        auto* result=beginPlaceMemory(request);
+        auto& bytes=placeReaderMemory(request);
+        BorrowedReadBuffer alarm_work(bytes.data(),bytes.size());
         const auto before=borrowed.cacheStats();
-        allocated=allocations=four_k=0;track=true;borrowed.observeAlarmInto(request,*result,settings,&work);track=false;
+        allocated=allocations=four_k=0;track=true;borrowed.searchRegionInto(request,*result,&alarm_work);track=false;
         check(result->state==PlaceState::Ready && result->alarm.center==result->region_code && result->alarm.center && result->alarm.agreeing>=1,"alarm returns the raw finest region code");
-        const unsigned count=judgement==alarm::Judgement::Immediate?1:9;
+        const unsigned count=neighborhood?9:1;
         const auto after=borrowed.cacheStats();
         check((after.hits-before.hits)+(after.misses-before.misses)==count,"judgement samples one or nine source cells");
-        check(!allocations && !four_k && !work.inUse() && !files.inUse(),"raw-code sampling is heapless and returns loans");
+        check(!allocations && !four_k && !alarm_work.inUse() && !files.inUse(),"raw-code sampling is heapless and returns loans");
         const auto expected=result->alarm;observer.accesses=0;
-        for(unsigned repeat=0;repeat<10;++repeat){++request.sample_seq;borrowed.observeAlarmInto(request,*result,settings,&work);}
+        for(unsigned repeat=0;repeat<10;++repeat){++request.sample_seq;borrowed.searchRegionInto(request,*result,&alarm_work);}
         const auto repeated=borrowed.cacheStats();
+        if constexpr (config::DetailedDiagnostics)
+            check(borrowed.readTiming().map_cache==CacheLookup::Reused &&
+                  borrowed.readTiming().wordbook_cache==CacheLookup::None,
+                  "same-cell reuse and region-only lookup are reported separately");
         check(!observer.accesses && repeated.hits==after.hits && repeated.misses==after.misses && result->alarm.center==expected.center && result->alarm.agreeing==expected.agreeing,"unchanged cell reuses observation with zero SD access and zero plane queries");
         // One adjacent source cell is inside the existing 128x128 plane.
         request.fix.longitude+=1.0/borrowed.datasetInfo().unit_inv_x;
-        observer.accesses=0;borrowed.observeAlarmInto(request,*result,settings,&work);
+        observer.accesses=0;borrowed.searchRegionInto(request,*result,&alarm_work);
         check(!observer.accesses && result->state==PlaceState::Ready,"moving to an adjacent cached cell performs no Wordbook or SD IO");
-        endPlaceMemory(request);check(alarm_work.returnWork(request.token,request.buffer),"return alarm workspace");
+        endPlaceMemory(request);check(alarm_memory.returnWork(request.token,request.buffer),"return the region-only workspace");
     }
     borrowed.setObserver(nullptr);
     const auto names_after=borrowed.wordBookCacheStats();
     check(names_before.hits==names_after.hits && names_before.misses==names_after.misses,"alarm never performs display Wordbook lookup");
     std::cout<<"PASS: raw-code alarms, same/adjacent-cell SD accesses=0, one/nine votes, allocations=0, loans returned\n";
+    borrowed.close();
+    borrowed.prepareInto(prepared,init_work.available());
+    check(prepared.dataset.state==PlaceState::Ready,"prepare dataset again for the cache-edge test");
+    PlaceRequest center{1,910,{35.681641,140.027194,0,true}};
+    center.alarm_sample=true;
+    const auto unit_x=prepared.dataset.unit_inv_x;
+    const int center_x=static_cast<int>(std::round(center.fix.longitude*unit_x));
+    auto warm=center;
+    warm.fix.longitude=double(center_x-(config::MapCacheSide/2-1))/unit_x;
+    warm.include_name=false;
+    PlaceResult output{};
+    ReaderWorkspaceBytes display_bytes;
+    BorrowedReadBuffer display_work(display_bytes.data(),display_bytes.size());
+    borrowed.searchRegionInto(warm,output,&display_work);
+    const auto edge=borrowed.cacheStats();
+    check(edge.valid && edge.bounds.x+edge.bounds.width-1==center_x,"warm cache ends on the next center cell");
+    center.neighborhood=true;
+    WordBookWorkspace words;
+    check(borrowed.searchRegionInto(center,output,&display_work) && output.state==PlaceState::Ready &&
+          output.alarm.center==output.region_code && !output.lines[0][0] && !display_work.inUse() && !files.inUse(),
+          "the region becomes available before the Wordbook is read");
+    if constexpr (config::DetailedDiagnostics)
+        check(borrowed.readTiming().map_cache==CacheLookup::Miss &&
+              borrowed.cacheStats().hits>edge.hits && borrowed.readTiming().wordbook_cache==CacheLookup::Miss,
+              "refill takes precedence over neighbor hits in diagnostics");
+    borrowed.finishNameInto(output,&display_work,words);
+    if constexpr (config::DetailedDiagnostics)
+        check(borrowed.readTiming().map_cache==CacheLookup::Miss &&
+              borrowed.readTiming().wordbook_cache==CacheLookup::Miss && borrowed.readTiming().wordbook_io.reads,
+              "Wordbook phase preserves the region and cache diagnostics");
+    check(output.state==PlaceState::Ready && output.alarm.center==output.region_code && output.lines[0][0] &&
+          borrowed.cacheStats().fills==edge.fills+1,"one centered refill supplies both the nearby cells and the displayed name");
+    check(!borrowed.searchRegionInto(center,output,&display_work) && output.lines[0][0],
+          "a cached name completes in one phase");
+    if constexpr (config::DetailedDiagnostics)
+        check(borrowed.readTiming().wordbook_cache==CacheLookup::Hit && !borrowed.readTiming().wordbook_io.reads,
+              "a cached name is reported as a hit without Wordbook I/O");
+    std::cout<<"PASS: combined name and neighborhood at cache edge, one refill\n";
     ReadFile retained_log(0,&files.primary());check(retained_log.openRead((dir/"names.giswordbook").string()),"reserve primary FIL as a retained log read");
     map::MapFrameReceiver ui;size_t own_bytes=0,borrowed_bytes=0,own_count=0,borrowed_count=0;unsigned number=0;
     for(double offset:{0.,0.00001,0.03,0.06,0.03,0.,0.}) {
@@ -92,7 +138,7 @@ int main(int argc,char**argv){try{
 
         own_bytes+=allocated;own_count+=allocations;
         allocated=allocations=four_k=0;track=true;
-        {auto& bytes=placeReaderMemory(request);BorrowedReadBuffer work(bytes.data(),bytes.size());borrowed.searchInto(request,*result,&work,&placeWordBookMemory(request));check(!work.inUse(),"Reader must end before publishing completion");}
+        {auto& bytes=placeReaderMemory(request);BorrowedReadBuffer work(bytes.data(),bytes.size());borrowed.search(request,*result,&work,placeWordBookMemory(request));check(!work.inUse(),"Reader must end before publishing completion");}
         track=false;borrowed_bytes+=allocated;borrowed_count+=allocations;
         // Wordbook index ranges may be shorter than 4KiB. Check the map
         // allocation delta independently of the Wordbook index/body buffers.
@@ -116,7 +162,7 @@ int main(int argc,char**argv){try{
     bad_map.dataset_generation=borrowed.datasetInfo().generation;bad_map.work_bytes=config::IndexReadBufferBytes;
     check(ui.beginWork(bad_map.token,bad_map.buffer),"lend for GLC failure");
     auto* map_error=beginPlaceMemory(bad_map);
-    {auto& bytes=placeReaderMemory(bad_map);BorrowedReadBuffer work(bytes.data(),bytes.size());borrowed.searchInto(bad_map,*map_error,&work,&placeWordBookMemory(bad_map));check(!work.inUse(),"GLC failure leaked loan");}
+    {auto& bytes=placeReaderMemory(bad_map);BorrowedReadBuffer work(bytes.data(),bytes.size());borrowed.search(bad_map,*map_error,&work,placeWordBookMemory(bad_map));check(!work.inUse(),"GLC failure leaked loan");}
     check(map_error->state==PlaceState::DataError,"truncated GLC unexpectedly succeeded");
     endPlaceMemory(bad_map);check(ui.returnWork(bad_map.token,bad_map.buffer),"return after GLC failure");
     fs::remove(dir/"map.glc");fs::rename(dir/"map.saved",dir/"map.glc");
@@ -128,7 +174,7 @@ int main(int argc,char**argv){try{
     PlaceRequest broken{1,100,{35.70,139.76,0,true}};broken.token=100;broken.dataset_generation=borrowed.datasetInfo().generation;broken.work_bytes=config::IndexReadBufferBytes;
     check(ui.beginWork(broken.token,broken.buffer),"lend scratch for read failure");
     auto* error=beginPlaceMemory(broken);
-    {auto& bytes=placeReaderMemory(broken);BorrowedReadBuffer work(bytes.data(),bytes.size());borrowed.searchInto(broken,*error,&work,&placeWordBookMemory(broken));check(!work.inUse(),"exception leaked an active Reader loan");}
+    {auto& bytes=placeReaderMemory(broken);BorrowedReadBuffer work(bytes.data(),bytes.size());borrowed.search(broken,*error,&work,placeWordBookMemory(broken));check(!work.inUse(),"exception leaked an active Reader loan");}
     check(error->state==PlaceState::DataError && !error->lines[0][0],"failed lookup must not publish stale text");
     endPlaceMemory(broken);check(ui.returnWork(broken.token,broken.buffer),"failed query returns fixed memory");
     std::cout<<"PASS: real place scratch/result, 7 queries, allocations="<<borrowed_count

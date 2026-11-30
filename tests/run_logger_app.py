@@ -16,3 +16,8 @@ with tempfile.TemporaryDirectory(prefix='geoputer-logger-app-') as d:
         *['-I'+str(r/p) for p in ['tests/support/gps-control','tests/support/storage-task','tests/support/usb','tests/support','application','third_party/galuchat/include']],
         *[str(r/p) for p in sources],'-o',str(binary)],check=True,timeout=180)
     subprocess.run([str(binary)],check=True,timeout=15)
+    clock_binary=Path(d)/'system-clock-read'
+    subprocess.run(['g++','-std=c++17','-O1','-Wall','-Wextra','-Werror','-pedantic','-pthread',
+        '-I'+str(r/'application'),str(r/'tests/system_clock_read_tests.cpp'),
+        str(r/'application/utils/SystemClock.cpp'),'-o',str(clock_binary)],check=True,timeout=30)
+    subprocess.run([str(clock_binary)],check=True,timeout=15)

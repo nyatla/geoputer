@@ -14,6 +14,7 @@ bool WifiApplication::beginClock(){
 bool WifiApplication::beginMode(){
  if(!storage_started_){if(!storage_.initialize()||!storage_.start("WifiStorage",12288,1))return false;storage_started_=true;}
  Channels::StorageRequest request{};request.kind=MessageKind::InitializeStorage;Channels::Result result{};
+ request.command.startup_settings=&clock_.settings();
  if(!call(TaskId::Storage,storage_.inbox(),request,result))return false;
  // The result includes the service error screen if Wi-Fi could not start.
  apply(result.storage);
@@ -27,7 +28,7 @@ void WifiApplication::handleEvent(const Channels::Event& event){
  if(event.source==TaskId::UI)ui_changed_=true;
  else if(event.source==TaskId::Storage)apply(event.storage);
 }
-void WifiApplication::apply(const WifiState& state){if(!data_.storage.revision||newerRevision(state.revision,data_.storage.revision)){data_.storage=state;data_.settings=state.settings;dirty_=true;}else if(newerRevision(state.sd.revision,data_.storage.sd.revision)){data_.storage.sd=state.sd;dirty_=true;}}
+void WifiApplication::apply(const WifiState& state){if(!data_.storage.revision||newerRevision(state.revision,data_.storage.revision)){data_.storage=state;dirty_=true;}else if(newerRevision(state.sd.revision,data_.storage.sd.revision)){data_.storage.sd=state.sd;dirty_=true;}}
 void WifiApplication::serviceUi(bool clock_only){
  const bool handled=action_receipt_.process<Channels::Result>(ui_changed_,
   [this](Channels::Result& reply) {
@@ -46,15 +47,23 @@ void WifiApplication::serviceUi(bool clock_only){
  }
 }
 ActionResult WifiApplication::executeAction(const WifiAction& action,bool clock_only){
- if(clock_only)
-  return action.kind==WifiActionKind::SetClock&&clock_.setLocal(action.clock)?ActionResult::Applied:ActionResult::Rejected;
- if(action.kind==WifiActionKind::SetClock)return ActionResult::Rejected;
+ if(action.kind==WifiActionKind::Clock){
+  if(!clock_only)return ActionResult::Rejected;
+  const bool applied=clock_.execute(action.clock);
+  data_.clock=clock_.view();
+  return applied?ActionResult::Applied:ActionResult::Rejected;
+ }
+ if(clock_only)return ActionResult::Rejected;
  Channels::StorageRequest command{};
  command.source=TaskId::Application;
  command.command.action=action.kind;
  return sendSpeculative(storage_.inbox(),command)==SpeculativeResult::Queued?ActionResult::Applied:ActionResult::Rejected;
 }
-void WifiApplication::runClockOnce(){drain();serviceUi(true);}
+void WifiApplication::runClockOnce(){
+ drain();
+ serviceUi(true);
+ if(!ui_changed_ && clock_.poll()){data_.clock=clock_.view();dirty_=true;}
+}
 void WifiApplication::runOnce(){drain();if(data_.storage.wifi.restart_ready){publish();tud_disconnect();vTaskDelay(pdMS_TO_TICKS(150));ESP.restart();return;}
  serviceUi(false);
 }

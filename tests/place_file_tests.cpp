@@ -37,7 +37,8 @@ void testMissingCacheRelease(const fs::path& root,const fs::path& map,const fs::
     fs::copy_file(map,directory/"map.glc");fs::copy_file(book,directory/"names.giswordbook");
     std::ofstream(directory/"dataset.ini")<<"[dataset]\nversion=1\nmap=map.glc\ndefault_language=ja\n[ja]\ntitle=Test\nwordbook=names.giswordbook\n";
     SettingsStore store;check(store.begin(),"real-file test NVS opens");
-    StorageSnapshot state{};state.settings=defaultSettings();state.settings.dataset=1;std::strcpy(state.settings.wordbook_language,"ja");
+    StorageSnapshot state{};state.card_state=CardState::Mounted;
+    state.settings=defaultSettings();state.settings.dataset=1;std::strcpy(state.settings.wordbook_language,"ja");
     DatasetId id{};id.assign("a01");check(store.save(state.settings,id),"selection persisted before cache removal");
     Activity activity;CodeCacheBuffer lookup_pixels{};SelectedDataset lookup_dataset;test_storage::Lookup lookup(lookup_pixels,lookup_dataset,"",dataset_root);lookup.setObserver(&activity);lookup.configure("a01","ja");
     const auto failed=lookup.prepare();check(failed.state==PlaceState::DataError,"missing saved index fails startup preparation");
@@ -179,7 +180,7 @@ int main(int argc, char** argv) {
               hit_time.map_io.elapsed_us == 0 && hit_time.wordbook_io.reads == 0 && hit_time.wordbook_io.elapsed_us == 0 &&
               hit_time.map_io.read_us == 0 && hit_time.map_io.seek_us == 0 &&
               hit_time.wordbook_io.read_us == 0 && hit_time.wordbook_io.seek_us == 0 &&
-              hit_time.text_us == 0 && hit_time.map_us <= hit_time.total_us,
+              hit_time.map_us <= hit_time.total_us,
               "a hit resets this-request timing instead of reporting the previous rectangle or file read");
         auto moved = request;
         moved.fix.longitude += 0.000001;

@@ -1,10 +1,8 @@
 #include "alarm/AlarmEngine.h"
 #include "alarm/CellNeighborhood.h"
-#include "task/storage/alarm/AlarmFile.h"
 #include "task/ui/GpsUiModel.h"
 #include "task/ui/AlarmText.h"
-#include <filesystem>
-#include <fstream>
+#include <cstring>
 #include <stdexcept>
 #include <cstdio>
 using namespace geoputer;
@@ -40,103 +38,118 @@ void engineTests() {
     check(!alarm::neighborCell(0,0,1,0,0,20,cell),"invalid map resolution is rejected");
 }
 void soundTests() {
-    alarm::SoundSession sound;sound.start(alarm::Tone::Double,3,1,0);
-    check(sound.active(9999) && !sound.active(10000),"selected ten-second duration");
-    sound.start(alarm::Tone::Double,3,1,20000);sound.start(alarm::Tone::Rising,3,1,28000);
-    check(sound.active(37999) && !sound.active(38000),"re-alert extends selected duration");
-    sound.stop();sound.start(alarm::Tone::Single,5,1,0);sound.start(alarm::Tone::Chime,3,1,59000);
-    check(sound.active(59999) && !sound.active(60000),"re-alert never extends first-start hard minute cap");
-    sound.start(alarm::Tone::Single,0,1,61000);check(sound.active(61001),"expired session starts a fresh cap");
-    sound.stop();check(!sound.active(61002),"silence is immediate");
-    sound.start(alarm::Tone::Single,3,1,0xfffffff0u);
-    check(sound.active(uint32_t(0xfffffff0u+9999)) && !sound.active(uint32_t(0xfffffff0u+10000)),"audio timer handles tick wrap");
-}
-uint32_t fileCrc(const uint8_t* p,size_t count) {uint32_t c=~0u;while(count--){c^=*p++;for(int i=0;i<8;++i)c=(c>>1)^(0xedb88320u&uint32_t(-int32_t(c&1)));}return ~c;}
-void checksum(uint8_t (&b)[AlarmFile::Bytes]) {const auto c=fileCrc(b,60);for(unsigned i=0;i<4;++i)b[60+i]=c>>(8*i);}
-void fileTests(const char* root) {
-    namespace fs=std::filesystem;fs::create_directories(fs::path(root)/"jp-test");ReadFileSlot slot;
-    AlarmFile file(0,slot,nullptr,root);auto p=file.load("jp-test",4,123);
-    check(p.state==alarm::State::Created && !p.settings.enabled && fs::file_size(fs::path(root)/"jp-test/_alert.dat")==64,"missing profile creates fixed OFF file");
-    p.settings.enabled=true;p.settings.duration=4;check(file.save(p,"jp-test"),"profile transactional save");
-    auto loaded=file.load("jp-test",4,123);check(loaded.state==alarm::State::Ready && alarm::same(loaded.settings,p.settings),"profile round trip");
-    uint8_t encoded[AlarmFile::Bytes];AlarmFile::encode(p,encoded);
-    for(unsigned i=0;i<sizeof(encoded);++i) {encoded[i]^=1;auto bad=p;check(!AlarmFile::decode(encoded,bad),"any damaged byte fails checksum or header");encoded[i]^=1;}
-    for(unsigned version:{1u,2u})for(unsigned judgement=0;judgement<3;++judgement) {
-        AlarmFile::encode(p,encoded);encoded[4]=version;encoded[13]=3;encoded[14]=judgement;encoded[15]=version==1?5:0;checksum(encoded);
-        {std::ofstream out(fs::path(root)/"jp-test/_alert.dat",std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<char*>(encoded),sizeof(encoded));}
-        auto legacy=file.load("jp-test",4,123);
-        check(legacy.state==alarm::State::Ready && legacy.settings.judgement==static_cast<alarm::Judgement>(judgement) &&
-              legacy.settings.enabled==p.settings.enabled && legacy.settings.tone==p.settings.tone,"v1 preserves notification/tone and maps the three judgement choices");
-        std::ifstream in(fs::path(root)/"jp-test/_alert.dat",std::ios::binary);in.read(reinterpret_cast<char*>(encoded),sizeof(encoded));
-        check(encoded[4]==4 && encoded[13]==0 && encoded[15]==0 && AlarmFile::decode(encoded,legacy),"legacy migration publishes valid version 4 with removed hierarchy and width fields zero");
-    }
-    encoded[15]=1;checksum(encoded);auto badReserved=p;check(!AlarmFile::decode(encoded,badReserved),"v3 rejects a nonzero removed-width field even with valid CRC");
-    auto changed=file.load("jp-test",3,456);check(changed.state==alarm::State::Repaired && !changed.settings.enabled,"replaced dataset or mismatched Wordbook metadata use the corrupt/OFF policy");
-    {std::ofstream bad(fs::path(root)/"jp-test/_alert.dat",std::ios::binary|std::ios::trunc);bad<<"broken";}
-    auto repaired=file.load("jp-test",3,456);check(repaired.state==alarm::State::Repaired && !repaired.settings.enabled,"truncated file reports repair and generates OFF");
-    check(file.load("jp-test",3,456).state==alarm::State::Ready,"repair leaves a valid new file");
-    fs::create_directory(fs::path(root)/"jp-test/_alert.tmp");
-    repaired.settings.enabled=true;check(!file.save(repaired,"jp-test"),"failed staging save is reported");
-    fs::remove(fs::path(root)/"jp-test/_alert.tmp");check(!file.load("jp-test",3,456).settings.enabled,"failed save preserves previous OFF file");
-    fs::remove(fs::path(root)/"jp-test/_alert.dat");fs::create_directory(fs::path(root)/"jp-test/_alert.dat");
-    auto inaccessible=file.load("jp-test",3,456);check(inaccessible.state==alarm::State::IoError && fs::is_directory(fs::path(root)/"jp-test/_alert.dat"),"unreadable/non-file path is not deleted");
-    check(file.load("jp-missing",3,456).state==alarm::State::IoError,"missing dataset directory is unavailable, not fabricated");
+    alarm::SoundSession sound;
+    sound.start(alarm::Tone::Double, 0);
+    check(sound.active(359) && !sound.active(360), "one pattern has a bounded playback time");
+    sound.start(alarm::Tone::Chime, 1000, 120);
+    check(sound.active(1839) && !sound.active(1840), "managed audio allows bounded preparation");
+    sound.start(alarm::Tone::Single, 2000);
+    sound.stop();
+    check(!sound.active(2001), "internal stop cancels a pending pattern");
+    sound.start(alarm::Tone::Single, 0xfffffff0u);
+    check(sound.active(uint32_t(0xfffffff0u+179)) && !sound.active(uint32_t(0xfffffff0u+180)),"audio timer handles tick wrap");
 }
 uint32_t hash(const uint8_t* p,size_t n){uint32_t v=2166136261u;for(size_t i=0;i<n;++i)v=(v^p[i])*16777619u;return v;}
 void settingsTests() {
-    auto s=defaultSettings();s.dataset=1;std::strcpy(s.wordbook_language,"ja");s.volume=4;
+    auto s=defaultSettings();s.dataset=1;std::strcpy(s.wordbook_language,"ja");s.alert={true,alarm::Judgement::Confirmed,alarm::Tone::Chime,4};
     DatasetId id{};id.assign("jp-test");uint8_t b[SettingsRecordSize];encodeSettings(s,id,b);Settings result{};DatasetId restored{};
-    check(decodeSettings(b,sizeof(b),result,restored) && result.volume==4 && restored==id,"volume and ID persist in NVS v6");
+    check(decodeSettings(b,sizeof(b),result,restored) && alarm::same(result.alert,s.alert) && restored==id,"all alert settings and the dataset ID persist in NVS");
     for(auto level:{power::Level::None,power::Level::Normal,power::Level::Maximum}){
         s.power_level=level;encodeSettings(s,id,b);
-        check(decodeSettings(b,sizeof(b),result,restored) && result.power_level==level && result.volume==4 && restored==id,"power and volume share byte");
+        check(decodeSettings(b,sizeof(b),result,restored) && result.power_level==level && alarm::same(result.alert,s.alert) && restored==id,"power and alert settings round-trip independently");
     }
     s.power_level=power::Level::None;encodeSettings(s,id,b);
     b[11]=0x18;auto invalid=hash(b,sizeof(b)-4);for(unsigned i=0;i<4;++i)b[sizeof(b)-4+i]=invalid>>(8*i);
     check(!decodeSettings(b,sizeof(b),result),"reject reserved power level");
-    b[11]=0x20;invalid=hash(b,sizeof(b)-4);for(unsigned i=0;i<4;++i)b[sizeof(b)-4+i]=invalid>>(8*i);
-    check(!decodeSettings(b,sizeof(b),result),"reject reserved upper bits");
-    encodeSettings(s,id,b);uint8_t legacy[PreviousSettingsRecordSize];std::memcpy(legacy,b,sizeof(legacy));
+    b[11]=0xe0;invalid=hash(b,sizeof(b)-4);for(unsigned i=0;i<4;++i)b[sizeof(b)-4+i]=invalid>>(8*i);
+    check(!decodeSettings(b,sizeof(b),result),"reject invalid tone");
+    encodeSettings(s,id,b);
+    b[2]=8;b[9]&=0x7f;b[10]&=1;b[11]&=0x1f;
+    const auto old_hash=hash(b,sizeof(b)-4);for(unsigned i=0;i<4;++i)b[sizeof(b)-4+i]=old_hash>>(8*i);
+    auto expected=defaultSettings().alert;expected.volume=s.alert.volume;
+    check(decodeSettings(b,sizeof(b),result,restored) && alarm::same(result.alert,expected) && restored==id,
+          "v8 keeps system volume, defaults alert to OFF and keeps the named dataset");
+    uint8_t legacy[PreviousSettingsRecordSize];std::memcpy(legacy,b,sizeof(legacy));
     legacy[2]=5;legacy[3]=9;legacy[8]=1;legacy[9]=s.gps_mode;auto crc=hash(legacy,sizeof(legacy)-4);for(unsigned i=0;i<4;++i)legacy[sizeof(legacy)-4+i]=crc>>(8*i);
-    check(decodeSettings(legacy,sizeof(legacy),result,restored) && result.volume==4 && !result.dataset && restored.empty(),"v5 migration clears numeric selection and retains volume");
+    check(decodeSettings(legacy,sizeof(legacy),result,restored) && alarm::same(result.alert,expected) && !result.dataset && restored.empty(),"v5 migration clears numeric selection and retains volume");
 }
 void uiTests() {
-    UiData data{};data.settings=defaultSettings();data.settings.dataset=1;data.dataset.state=PlaceState::Ready;
-    data.storage.card_state=CardState::Mounted;data.storage.alarm.dataset=1;data.storage.alarm.depth=4;
-    data.storage.alarm.identity=123;data.storage.alarm.state=alarm::State::Ready;
+    UiData data{};data.settings=defaultSettings();data.dataset.state=PlaceState::Unselected;
+    data.storage.card_state=CardState::NoCard;
     GpsUiModel model;model.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None});
     for(unsigned i=0;i<settingsRootIndex(SettingsRootItem::Alarm);++i)model.keyPressed(UiKey::Down,i+1);
-    model.keyPressed(UiKey::Enter,20);check(model.snapshot().page==SettingsPage::Alarm,"root opens dataset alert settings");
+    model.keyPressed(UiKey::Enter,20);check(model.snapshot().page==SettingsPage::Alarm,"root opens alert settings without an SD card or dataset");
     model.keyPressed(UiKey::Right,21);check(model.editDirty(),"alarm value changes directly");
     model.keyPressed(UiKey::Left,22);model.keyPressed(UiKey::Down,23);
-    check(!model.editing() && model.snapshot().action.kind==ActionKind::None,"unchanged alarm does not rewrite its file on row movement");
+    check(!model.editing() && model.snapshot().action.kind==ActionKind::None,"unchanged alert does not save on row movement");
     model.keyPressed(UiKey::Up,24);model.keyPressed(UiKey::Right,25);model.keyPressed(UiKey::Escape,26);
     check(!model.editing() && model.snapshot().page==SettingsPage::Alarm,"alarm Escape restores the item without leaving its page");
     model.keyPressed(UiKey::Right,27);model.keyPressed(UiKey::Down,28);
-    check(model.snapshot().action.kind==ActionKind::SaveAlarm && model.snapshot().action.alarm_settings.enabled && model.snapshot().action.alarm_identity==123,"alarm editing produces file save command rather than NVS settings");
-    check(AlarmRows==5 && alarmChoices(1)==3 && !std::strcmp(alarmLabel(1,true),"区域判定"),"one three-choice region judgement row, no width/test rows");
+    check(model.snapshot().action.kind==ActionKind::SaveSettings && model.snapshot().action.settings.alert.enabled,"alert editing saves shared settings through NVS");
+    check(AlarmRows==4 && AlarmVolumeRow==3 && alarmChoices(AlarmVolumeRow)==5 && alarmChoices(1)==3 && !std::strcmp(alarmLabel(1,true),"区域判定"),"four alert rows with one three-choice region judgement row");
     char text[32];alarmValueText(1,1,true,text,sizeof(text));check(!std::strcmp(text,"標準"),"standard has a word label rather than a numeric threshold");
     GpsUiModel sound;sound.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None});
     for(unsigned i=0;i<settingsRootIndex(SettingsRootItem::Alarm);++i)sound.keyPressed(UiKey::Down,40+i);
     sound.keyPressed(UiKey::Enter,50);for(unsigned i=0;i<AlarmSoundRow;++i)sound.keyPressed(UiKey::Down,51+i);
     check(sound.snapshot().action.kind==ActionKind::None,"opening alerts and selecting sound do not play");
-    auto ack=[&]{const auto id=sound.snapshot().action.action_id;check(sound.updateContent({DisplayMode::View,1,data,id,ActionResult::Applied})==OperationStatus::Ok,"acknowledge tone preview");};
+    auto ack=[&]{const auto id=sound.snapshot().action.action_id;check(sound.updateContent({DisplayMode::View,1,data,id,ActionResult::Applied})==OperationStatus::Ok,"acknowledge alert action");};
     sound.keyPressed(UiKey::Right,60);
-    check(sound.snapshot().action.kind==ActionKind::PreviewAlarm && sound.snapshot().action.alarm_settings.tone==alarm::Tone::Rising && sound.editDirty(),"tone switch previews the candidate while notification is OFF without saving");
+    check(sound.snapshot().action.kind==ActionKind::PreviewAlarm && sound.snapshot().action.settings.alert.tone==alarm::Tone::Rising && sound.editDirty(),"tone switch previews the candidate while notification is OFF without saving");
     ack();sound.setAudioPreview(true);sound.setAudioActive(true);sound.keyPressed(UiKey::Right,61);
-    check(sound.snapshot().action.kind==ActionKind::PreviewAlarm && sound.snapshot().action.alarm_settings.tone==alarm::Tone::Falling,"preview playback does not consume next tone key as silence");
+    check(sound.snapshot().action.kind==ActionKind::PreviewAlarm && sound.snapshot().action.settings.alert.tone==alarm::Tone::Falling,"preview playback does not consume next tone key as silence");
     ack();sound.keyPressed(UiKey::Escape,62);check(!sound.editing() && sound.snapshot().action.kind==ActionKind::None,"Escape cancels candidate rather than storing it");
     sound.keyPressed(UiKey::Right,63);ack();sound.keyPressed(UiKey::Down,64);
-    check(sound.snapshot().action.kind==ActionKind::SaveAlarm && sound.snapshot().action.alarm_settings.tone==alarm::Tone::Rising,"leaving tone row commits the auditioned candidate once");
+    check(sound.snapshot().action.kind==ActionKind::SaveSettings && sound.snapshot().action.settings.alert.tone==alarm::Tone::Rising,"leaving tone row commits the auditioned candidate once");
+    const auto saved_tone=sound.snapshot().action;
+    data.settings=saved_tone.settings;
+    sound.updateContent({DisplayMode::View,1,data,saved_tone.action_id,ActionResult::Applied});
+    sound.keyPressed(UiKey::Right,65);
+    const auto preview_volume=sound.snapshot().action;
+    check(sound.editValue()==2 && preview_volume.kind==ActionKind::PreviewAlarm &&
+          preview_volume.settings.alert.volume==2 && preview_volume.settings.alert.tone==alarm::Tone::Rising &&
+          sound.data().settings.alert.volume==1,"volume change previews the selected tone without saving");
+    ack();sound.keyPressed(UiKey::Escape,66);
+    check(!sound.editing() && sound.data().settings.alert.volume==1 &&
+          sound.snapshot().action.kind==ActionKind::None,"Escape restores the saved volume");
+    sound.keyPressed(UiKey::Right,67);ack();sound.keyPressed(UiKey::Enter,68);
+    check(sound.snapshot().action.kind==ActionKind::SaveSettings && sound.snapshot().action.settings.alert.volume==2,
+          "volume is saved by the same alert settings path");
     GpsUiModel dark;dark.setScreen({ScreenId::Settings,DisplayMode::Background,1,data,0,ActionResult::None});
     PlaceRequest q{1,12,{35.68,140.02,0,true}};q.token=51;q.dataset_generation=data.dataset.generation;q.alarm_sample=true;q.work_bytes=config::IndexReadBufferBytes;
-    map::BufferLease buffer{};check(dark.beginPlaceSearch(q,buffer)==OperationStatus::Ok,"background alert borrows existing UI back area");q.buffer=buffer;
-    check(dark.discardPlaceSearch(q)==OperationStatus::Ok,"background loan returns without changing screen");
+    map::BufferLease buffer{};check(dark.beginPlaceSearch(q,buffer)==OperationStatus::StaleContent &&
+                                  !dark.mapFrame().leased(),"background UI rejects a name lookup");
+    q.include_name=false;
+    check(dark.beginPlaceSearch(q,buffer)==OperationStatus::Ok && dark.mapFrame().leased(),
+          "background UI lends the back area for a region-only lookup");
+    auto another=q;another.token++;
+    map::BufferLease second;
+    check(dark.beginPlaceSearch(another,second)==OperationStatus::Unavailable,"a second request cannot take a live loan");
+    q.buffer=buffer;
+    check(dark.commitPlaceSearch(q)==OperationStatus::InvalidRequest,"region-only data cannot replace the displayed name");
     dark.setAudioActive(true);dark.keyPressed(UiKey::OpenMap,30);
-    check(dark.snapshot().action.kind==ActionKind::SilenceAlarm,"first key silences instead of running its normal action");
+    check(dark.snapshot().action.kind==ActionKind::Wake,"first key wakes the display while an alert plays");
+    check(dark.updateContent({DisplayMode::View,1,data,dark.snapshot().action.action_id,ActionResult::Applied})==OperationStatus::Ok &&
+          dark.mapFrame().leased() && dark.discardPlaceSearch(q)==OperationStatus::Ok && !dark.mapFrame().leased(),
+          "waking retains the region loan until its explicit return");
+
+    GpsUiModel live;
+    live.setScreen({ScreenId::LivePlace, DisplayMode::View, 1, data, 0, ActionResult::None});
+    live.setAudioActive(true);
+    live.keyPressed(UiKey::Escape, 31);
+    check(live.snapshot().action.kind == ActionKind::ChangeScreen && live.snapshot().action.target == ScreenId::Menu,
+          "Esc opens the normal screen selector while an alert plays");
+    data.editBrowse().export_job.phase = ExportPhase::Running;
+    GpsUiModel exporting;
+    exporting.setScreen({ScreenId::LogExport, DisplayMode::View, 1, data, 0, ActionResult::None});
+    exporting.setAudioActive(true);
+    const auto guide = exporting.shortcutGuide();
+    check(guide.size() == 1 && guide[0].key == UiKey::Escape && guide[0].tone == ShortcutTone::Disabled,
+          "an alert does not enable Esc during export");
+    exporting.keyPressed(UiKey::Escape, 32);
+    check(exporting.snapshot().action.kind == ActionKind::None, "export keeps its key lock during an alert");
 }
-int main(int argc,char** argv) {
-    try {check(argc==2,"test root required");engineTests();soundTests();fileTests(argv[1]);settingsTests();uiTests();
-        std::puts("PASS: alarm raw-code boundaries, three region thresholds, adjacent cell grids, v1/v2 migration, tone-change previews, sound durations/cap/wrap, file repair/transaction failures, NVS migration, UI and dark-screen borrowing");
+int main() {
+    try {engineTests();soundTests();settingsTests();uiTests();
+        std::puts("PASS: alert boundaries, thresholds, shared NVS settings, legacy volume, one-pattern playback and key behavior");
     } catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }

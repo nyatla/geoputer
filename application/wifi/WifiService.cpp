@@ -1,5 +1,6 @@
 #if defined(ARDUINO_ARCH_ESP32)
 #include "WifiService.h"
+#include "WifiPortal.h"
 #include "WifiWeb.h"
 #include "WifiCredentials.h"
 #include "WifiHost.h"
@@ -43,10 +44,12 @@ bool WifiService::begin(uint8_t drive,bool mounted,StorageObserver* observer,Cha
     }
     std::snprintf(view_.url,sizeof(view_.url),"http://%s/",WiFi.softAPIP().toString().c_str());
     if(mounted_) {SdAccessScope activity(observer_);if(!files_.recover()) {view_.error=WifiError::SdRecovery;mounted_=false;std::snprintf(upload_error_,sizeof(upload_error_),"%s",files_.error());}}
-    const char* fields[]={"X-Session","X-Path","X-Replace","X-Version","Origin","Content-Type","Content-Length","Transfer-Encoding"};
+    const char* fields[]={"X-Session","X-Path","X-Replace","X-Version","Origin","Content-Type","Content-Length","Transfer-Encoding","User-Agent"};
     server_.collectHeaders(fields,sizeof(fields)/sizeof(*fields));
     server_.addHandler(new Handler(*this)); // One library-owned route, allocated once at mode startup.
     server_.begin();started_=true;
+    dns_.setTTL(0);
+    dns_started_=dns_.start(53,"*",WiFi.softAPIP());
     phase(WifiPhase::Ready,true);
     Console.printf("[WIFI] AP ready ssid=%s url=%s SD=%u heap=%u\n",view_.ssid,view_.url,mounted_,ESP.getFreeHeap());
     return true;
@@ -79,12 +82,14 @@ void WifiService::step() {
             phase(WifiPhase::Failed,true);return;
         }
         if(started_)server_.stop();
+        if(dns_started_) {dns_.stop();dns_started_=false;}
         WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);started_=false;
         view_.restart_ready=true;phase(WifiPhase::Stopping,true);return;
     }
     if(!started_)return;
     const auto clients=WiFi.softAPgetStationNum();
     if(view_.clients!=clients){view_.clients=clients;phase(view_.phase,true);}
+    if(dns_started_)dns_.processNextRequest();
     server_.handleClient();
 }
 void WifiService::headers() {
@@ -108,6 +113,14 @@ void WifiService::quoted(const char* value) {
 void WifiService::response(int code,const char* error) {
     headers();server_.setContentLength(CONTENT_LENGTH_UNKNOWN);server_.send(code,"application/json; charset=utf-8","");
     emit(error?"{\"error\":":"{\"ok\":true");if(error)quoted(error);emit("}");server_.sendContent("");
+}
+void WifiService::redirectToPortal(bool show_help) {
+    // The AP address comes from Wi-Fi setup, never from the incoming Host.
+    char url[64];
+    std::snprintf(url,sizeof(url),"%sconnect%s",view_.url,show_help?"#browser-help":"");
+    headers();
+    server_.sendHeader("Location",url);
+    server_.send(302,"text/plain; charset=utf-8","");
 }
 bool WifiService::authorized() {
     // Custom header is unavailable to cross-origin forms. No CORS allowance.
@@ -170,9 +183,9 @@ void WifiService::status() {
     emit(",\"wordbookLanguage\":");quoted(status_.settings.wordbook_language);
     char extra[96];std::snprintf(extra,sizeof(extra),",\"screenTimeout\":%u,\"pageEntries\":%u,\"textMaxBytes\":%lu,\"uploadMaxBytes\":%lu",
         ScreenTimeouts[status_.settings.screen_timeout],config::WifiPageEntries,static_cast<unsigned long>(config::WifiTextMaxBytes),static_cast<unsigned long>(config::WifiUploadMaxBytes));emit(extra);
-    char line[256];std::snprintf(line,sizeof(line),",\"usable\":%s,\"total\":%llu,\"free\":%llu,\"dataset\":%u,\"language\":%u,\"logInterval\":%u,\"flushInterval\":%u,\"brightness\":%u,\"volume\":%u,\"power\":%u}",
+    char line[256];std::snprintf(line,sizeof(line),",\"usable\":%s,\"total\":%llu,\"free\":%llu,\"dataset\":%u,\"language\":%u,\"logInterval\":%u,\"flushInterval\":%u,\"brightness\":%u,\"alertVolume\":%u,\"power\":%u}",
         mounted_?"true":"false",static_cast<unsigned long long>(status_.total_bytes),static_cast<unsigned long long>(status_.free_bytes),status_.settings.dataset,
-        static_cast<unsigned>(status_.settings.language),LogIntervals[status_.settings.log_interval],FlushIntervals[status_.settings.flush_interval],Brightnesses[status_.settings.brightness],status_.settings.volume,static_cast<unsigned>(status_.settings.power_level));
+        static_cast<unsigned>(status_.settings.language),LogIntervals[status_.settings.log_interval],FlushIntervals[status_.settings.flush_interval],Brightnesses[status_.settings.brightness],unsigned(status_.settings.alert.volume)+1,static_cast<unsigned>(status_.settings.power_level));
     emit(line);server_.sendContent("");
 }
 void WifiService::list() {
@@ -254,11 +267,26 @@ void WifiService::handle() {
     const auto uri=server_.uri();const auto method=server_.method();
     if(method==HTTP_GET) {
         const auto host=server_.hostHeader(),ip=WiFi.softAPIP().toString();
-        if(!wifi::canonicalHost({host.c_str(),host.length()},{ip.c_str(),ip.length()})) {
+        const std::string_view request_host{host.c_str(),host.length()};
+        if(wifi::captiveProbe(request_host,{uri.c_str(),uri.length()})) {
+            redirectToPortal(false);return;
+        }
+        if(!wifi::canonicalHost(request_host,{ip.c_str(),ip.length()})) {
             response(404,"Unknown host");return;
         }
+        if(uri=="/connect") {
+            headers();server_.send_P(200,"text/html; charset=utf-8",wifi::PortalPage);return;
+        }
+        if(uri=="/") {
+            if(server_.arg("from")=="connect") {
+                const auto agent=server_.header("User-Agent");
+                if(wifi::captiveWindow({agent.c_str(),agent.length()})) {
+                    redirectToPortal(true);return;
+                }
+            }
+            headers();server_.send_P(200,"text/html; charset=utf-8",wifi::WebPage);return;
+        }
     }
-    if(method==HTTP_GET && uri=="/"){headers();server_.send_P(200,"text/html; charset=utf-8",wifi::WebPage);return;}
     if(method==HTTP_GET && uri=="/api/status"){status();return;}
     if(method==HTTP_POST && (uri=="/api/upload" || uri=="/api/save")) {
         SdAccessScope activity(observer_);phase(WifiPhase::Saving);

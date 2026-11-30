@@ -23,9 +23,8 @@ void AudioOutput::stop(uint32_t now) {
 }
 bool AudioOutput::command(const alarm::AudioCommand& c,uint32_t now) {
     if(!c.play){if(active_)stop(now);return true;}
-    if(!ready_ || !policy_.audio_available || power_.failed() || unsigned(c.tone)>=5 || c.duration>=sizeof(alarm::Durations) || c.volume>=5)return false;
-    if(!session_.active(now))session_.stop();
-    session_.start(c.tone,c.duration,c.volume,now,policy_.manage_audio?power::AudioPreparationBudgetMs:0);
+    if(!ready_ || !policy_.audio_available || power_.failed() || unsigned(c.tone)>=5 || c.volume>=5)return false;
+    session_.start(c.tone,now,policy_.manage_audio?power::AudioPreparationBudgetMs:0);
     tone_=c.tone;step_=0;next_at_=now;pattern_started_=false;
     M5.Speaker.stop();M5.Speaker.setVolume(Volumes[c.volume]);active_=true;
     if(!power_.tick(true,now)){stop(now);return false;}
@@ -41,8 +40,8 @@ void AudioOutput::tick(uint32_t now) {
     if(static_cast<int32_t>(now-next_at_)<0)return;
     const auto t=unsigned(tone_);
     if(step_>=Counts[t]) {
-        if(session_.oneShot()){if(!M5.Speaker.isPlaying(0))stop(now);return;}
-        step_=0;next_at_=now+alarm::RepeatGapMs;return;
+        if(!M5.Speaker.isPlaying(0))stop(now);
+        return;
     }
     const auto note=Patterns[t][step_++];next_at_=now+note.ms;
     if(note.hz && !M5.Speaker.tone(note.hz,note.ms,0,true))stop(now);

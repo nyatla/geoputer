@@ -9,10 +9,16 @@
 namespace geoputer {
 void GpsApplication::prepareLogScreen(ScreenId target,ScreenId previous) {
     if(browse_waiting_) browse_cancel_=true;
-    if(isLogBrowser(previous) && !isLogBrowser(target))browse_release_generation_=generation_;
+    if(storage_started_ && isLogBrowser(previous) && !isLogBrowser(target))browse_release_generation_=generation_;
     if(!isLogBrowser(target))return;
     auto& logs=screenResources().logs();
     logs.need=false;logs.request={};logs.single=false;
+    if(!storage_started_) {
+        auto& view=data_.editBrowse();
+        view.loading=false;view.error=LogReadError::NoCard;
+        ++data_.revision;
+        return;
+    }
     if(target==ScreenId::Logs && !isLogBrowser(previous)) {
         logs.request.kind=LogReadKind::List;logs.request.direction=LogListDirection::Newest;logs.need=true;
     } else if(target==ScreenId::LogProperties && previous==ScreenId::Logs) {
@@ -47,7 +53,7 @@ bool GpsApplication::showCachedPoint() {
     return true;
 }
 bool GpsApplication::operateBrowser(const UiAction& action) {
-    if(!screenResources().hasLogs())return false;
+    if(!storage_started_ || !screenResources().hasLogs())return false;
     auto& logs=screenResources().logs();
     auto& view=data_.editBrowse();
     auto setPointMode=[&](bool map_mode) {
@@ -186,7 +192,7 @@ void GpsApplication::processBrowser() {
     }
     if(!screenResources().hasLogs())return;
     auto& logs=screenResources().logs();
-    if(!logs.need || gpsState().map_request_.token || gpsState().place_flow_.pending() || gpsState().place_borrow_.token || data_.storage.busy || browse_waiting_ || !isLogBrowser(screen_) || mode_!=DisplayMode::View || static_cast<int32_t>(taskTimeMs()-logs.retry_at)<0) return;
+    if(!logs.need || gpsState().map_request_.token || gpsState().place_flow_.pending() || gpsState().place_request_.token || data_.storage.busy || browse_waiting_ || !isLogBrowser(screen_) || mode_!=DisplayMode::View || static_cast<int32_t>(taskTimeMs()-logs.retry_at)<0) return;
     auto read=logs.request;
     if(++browse_token_==0) ++browse_token_;
     read.token=browse_token_; read.screen_generation=generation_;
@@ -279,10 +285,11 @@ void GpsApplication::processReplay() {
     if(mode_!=DisplayMode::View || !view.map_mode || view.error!=LogReadError::None || data_.map.error!=map::Error::None) {
         view.playing=false;++data_.revision;ui_data_dirty_=true;return;
     }
-    if(browse_waiting_ || gpsState().place_flow_.pending() || gpsState().place_borrow_.token || gpsState().map_request_.token || data_.map.busy || data_.place_state==PlaceState::Waiting || data_.place_state==PlaceState::Searching) {
+    if(browse_waiting_ || gpsState().place_flow_.pending() || gpsState().map_request_.token || data_.map.busy || data_.place_state==PlaceState::Waiting || data_.place_state==PlaceState::Searching) {
         logs.next_at=taskTimeMs()+replay::intervalMs(view);return;
     }
-    if(static_cast<int32_t>(taskTimeMs()-logs.next_at)<0)return;
+    // A live alarm may be holding the shared workspace. Keep the replay deadline.
+    if(gpsState().place_request_.token || static_cast<int32_t>(taskTimeMs()-logs.next_at)<0)return;
     if(!replay::canAdvance(view)) {
         view.playing=false;++data_.revision;ui_data_dirty_=true;return;
     }

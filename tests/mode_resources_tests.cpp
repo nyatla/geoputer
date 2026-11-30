@@ -37,7 +37,7 @@ int main(){
         check(apps.selectUsb() && !apps.selectGps(),"USB is an independent whole application");
         auto& usb=apps.usb();check(&usb.ui_.events_==&usb.events_ && &usb.storage_.events_==&usb.events_,"USB peers use only USB queues");
         check(std::holds_alternative<LogReader>(usb.storage_.work_),"USB never constructs a GPS map job");
-        check(sizeof(UsbUiTask)<sizeof(GpsUiTask) && sizeof(UsbChannels::UiRequest)<sizeof(UiRequest),"USB has no GPS images or GPS payload");
+        check(sizeof(UsbUiTask)<sizeof(GpsUiTask) && std::is_same_v<decltype(UsbChannels::UiRequest::data), UsbUiData>,"USB has no GPS images or GPS payload");
     }
     {
         ApplicationMemory apps;check(apps.selectGps(),"GPS whole application");auto& app=apps.gps();
@@ -52,7 +52,7 @@ int main(){
     {
         ApplicationMemory apps;check(apps.selectWifi() && !apps.selectUsb(),"independent Wi-Fi application");auto& app=apps.wifi();
         check(&app.ui_.events_==&app.events_ && &app.storage_.events_==&app.events_,"Wi-Fi uses its own typed queues");
-        check(sizeof(WifiUiTask)<sizeof(GpsUiTask) && sizeof(WifiChannels::UiRequest)<sizeof(UiRequest),"Wi-Fi has no GPS image or payload");
+        check(sizeof(WifiUiTask)<sizeof(GpsUiTask) && std::is_same_v<decltype(WifiChannels::UiRequest::data), WifiUiData>,"Wi-Fi has no GPS image or payload");
         const auto tail=apps.wifiHeapTail();
         check(tail.begin>=reinterpret_cast<uintptr_t>(&app)+sizeof(app),"donation excludes all Wi-Fi tasks and queues");
         check(tail.end<=reinterpret_cast<uintptr_t>(&apps.kind_),"donation excludes the owner tag");

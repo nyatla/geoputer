@@ -11,7 +11,7 @@ inline ScreenGroup screenGroup(ScreenId screen) {
 }
 
 // Prepare a value snapshot; no task-owned buffers or pending requests change.
-inline void prepareScreenView(UiData& data, ScreenId target, ScreenId previous) {
+inline void prepareScreenView(AppUiData& data, ScreenId target, ScreenId previous) {
     if (isLogBrowser(target)) {
         auto& view=data.editBrowse();
         if (target==ScreenId::Logs && !isLogBrowser(previous)) {
@@ -34,7 +34,7 @@ inline void prepareScreenView(UiData& data, ScreenId target, ScreenId previous) 
             if(previous==ScreenId::LogPoint && view.point_loaded)view.target=view.index;
         }
         ++view.revision;
-    } else if (target==ScreenId::Settings ? !data.hasDatasets() : true) data.clearPage();
+    } else data.clearPage();
     ++data.revision;
 }
 } // namespace geoputer

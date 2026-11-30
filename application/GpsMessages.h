@@ -61,6 +61,7 @@ union AppNotificationPayload {
     RgCacheSnapshot rg;
     SdAccessSnapshot sd;
     ExportSnapshot export_job;
+    alarm::Observation alarm_region;
 };
 struct ReturnPayload { SyncReturn result; };
 
@@ -78,7 +79,7 @@ static_assert(std::is_trivially_copyable<UiRequest>::value &&
               std::is_trivially_copyable<ReturnMessage>::value,
               "Task messages must be safe to copy through FreeRTOS queues");
 static_assert(sizeof(GpsRequest) == sizeof(MessageHeader), "GPS requests have no payload");
-static_assert(sizeof(StorageRequest) < sizeof(UiRequest) && sizeof(ReturnMessage) < sizeof(UiRequest) &&
-              sizeof(AppNotification) < sizeof(UiRequest), "Only UI requests carry full UI content");
+static_assert(sizeof(UiRequestPayload) == sizeof(PlaceRequest),
+              "UI content must fit in the existing request payload");
 
 }  // namespace geoputer

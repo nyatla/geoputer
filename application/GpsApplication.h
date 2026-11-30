@@ -24,8 +24,7 @@ public:
 
 private:
     void processAlarm();
-    void requestAlarmSample();
-    void completeAlarmSample();
+    void completeAlarmSample(const PlaceRequest&,PlaceState,const alarm::Observation&);
     bool alarmAvailable()const;
     bool playAlarm(const alarm::Settings&,bool preview=false);
     void stopAlarm();
@@ -40,6 +39,7 @@ private:
     bool callUi(UiRequest& request, SyncReturn& result);
     template <typename Request>
     bool callTask(TaskId peer, Queue<Request, 1>& destination, Request& request, SyncReturn& result) {
+        if (peer == TaskId::Storage && !storage_started_) return false;
         return awaitSyncResult(sync_.sendSync(peer, destination, request, pdMS_TO_TICKS(50)), result);
     }
     bool awaitSyncResult(SyncSendResult sent, SyncReturn& result);
@@ -58,6 +58,7 @@ private:
     void message(const char* value);
     void refreshPlace();
     bool canSearchPlace() const;
+    bool canRequestRegion() const;
     void requestPlace();
     [[gnu::noinline]] void processPlace();
     [[gnu::noinline]] bool placeUiCommand(MessageKind kind,const PlaceRequest& request,map::BufferLease* buffer=nullptr);
@@ -98,8 +99,11 @@ private:
     GpsStorageTask storage_;
     ScreenId screen_ = ScreenId::LivePlace;
     uint32_t generation_ = 0;
-    uint32_t last_processed_action_ = 0;
-    UiData data_{};
+    struct {
+        uint32_t id = 0;
+        ActionResult result = ActionResult::None;
+    } last_ui_action_;
+    AppUiData data_{};
     bool ui_changed_ = false;
     bool ui_data_dirty_ = false;
     DisplayMode mode_ = DisplayMode::View;

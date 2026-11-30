@@ -4,14 +4,14 @@
 
 namespace geoputer {
 
-struct MenuScreen {
+struct MenuScreenEntry {
     ScreenId screen;
     UiKey key;
     char shortcut;
     const char* japanese;
     const char* english;
 };
-inline constexpr MenuScreen MenuScreens[] = {
+inline constexpr MenuScreenEntry MenuScreens[] = {
     {ScreenId::LivePlace, UiKey::OpenLivePlace, '1', "1 メイン", "1 Main"},
     {ScreenId::Map, UiKey::OpenMap, '2', "2 地図", "2 Map"},
     {ScreenId::GpsLogger, UiKey::OpenGpsLogger, '3', "3 GPS・記録", "3 GPS / Logger"},
@@ -55,12 +55,14 @@ inline bool selectedLogView(ScreenId screen,const UiData& data,BrowseAction acti
     return action==BrowseAction::Statistics?screen==ScreenId::LogStatistics:
         screen==ScreenId::LogPoint && data.browse().map_mode==(action==BrowseAction::Map);
 }
-inline bool logViewAvailable(ScreenId screen,const UiData& data,BrowseAction action) {
-    if(!isLogViewScreen(screen))return false;
-    const auto& view=data.browse();
+inline bool logViewAvailable(const LogBrowserView& view,bool map_available,BrowseAction action) {
     if(view.loading || view.error!=LogReadError::None)return false;
     if(action==BrowseAction::Statistics)return true;
-    return view.summary.records && (action!=BrowseAction::Map || logMapAvailable(data));
+    return view.summary.records && (action!=BrowseAction::Map || map_available);
+}
+template<bool IsUi>
+inline bool logViewAvailable(ScreenId screen,const UiPageState<IsUi>& data,BrowseAction action) {
+    return isLogViewScreen(screen) && logViewAvailable(data.browse(),logMapAvailable(data),action);
 }
 
 // Shared by UI dispatch and App validation. Child pages keep their own Back keys.

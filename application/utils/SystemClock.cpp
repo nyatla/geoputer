@@ -122,10 +122,10 @@ bool setManualClockFromGps(uint64_t utc_epoch_ms) {
 }
 
 bool systemClockUtcNow(uint64_t& utc_epoch_ms) {
-    const uint64_t at = monotonicMicros();
     SystemClockState current;
     { ShortLock::Guard guard(clock_lock); current = state; }
-    return current.now(at, utc_epoch_ms);
+    // A concurrent GPS update may publish an anchor newer than an earlier timer read.
+    return current.now(monotonicMicros(), utc_epoch_ms);
 }
 
 void setLocalUtcOffsetHours(int8_t hours) {

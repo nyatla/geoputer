@@ -4,16 +4,54 @@ const screenshots=process.env.RGP_WIFI_SCREENSHOTS||fs.mkdtempSync(path.join(os.
 const root=process.argv[2]||path.resolve(__dirname,'..');
 const extract=(file,delimiter)=>fs.readFileSync(path.join(root,'application/wifi',file),'utf8').split('R"'+delimiter+'(')[1].split(')'+delimiter+'"')[0];
 const html=extract('WifiWeb.h','RGP');
+const portal=extract('WifiPortal.h','PORTAL');
 const labels={
- ja:{info:'情報',files:'ファイル',datasets:'データセット',ready:'SDカードを操作できます。',soon:'準備中です。',edit:'開く・編集',download:'ダウンロード',remove:'削除',saved:'保存しました',replace:'上書きしますか？',page:n=>`${n} ページ`,mode:'Wi-Fi管理',restarting:'再起動しています。端末の画面を確認してください。',noSd:'SDカードが利用できません。端末を確認してください。'},
- en:{info:'Info',files:'Files',datasets:'Datasets',ready:'SD card is ready.',soon:'Coming soon.',edit:'Open / edit',download:'Download',remove:'Delete',saved:'Saved',replace:'Replace this file?',page:n=>`Page ${n}`,mode:'Wi-Fi management',restarting:'Restarting. Check the device screen.',noSd:'SD card unavailable. Check the device.'}
+ ja:{info:'情報',files:'ファイル',datasets:'データセット',ready:'SDカードを操作できます。',soon:'準備中です。',edit:'開く・編集',download:'ダウンロード',remove:'削除',saved:'保存しました',replace:'上書きしますか？',page:n=>`${n} ページ`,mode:'Wi-Fi管理',alertVolume:'アラート音量',restarting:'再起動しています。端末の画面を確認してください。',noSd:'SDカードが利用できません。端末を確認してください。'},
+ en:{info:'Info',files:'Files',datasets:'Datasets',ready:'SD card is ready.',soon:'Coming soon.',edit:'Open / edit',download:'Download',remove:'Delete',saved:'Saved',replace:'Replace this file?',page:n=>`Page ${n}`,mode:'Wi-Fi management',alertVolume:'Alert volume',restarting:'Restarting. Check the device screen.',noSd:'SD card unavailable. Check the device.'}
 };
-const status={session:'token',usable:true,version:'host-test',sd:'MOUNTED',ssid:'Geoputer-1234',total:1e9,free:5e8,dataset:1,language:0,logInterval:10,flushInterval:10,screenTimeout:60,wordbookLanguage:'ja',brightness:40,volume:1,power:2};
+const status={session:'token',usable:true,version:'host-test',sd:'MOUNTED',ssid:'Geoputer-1234',total:1e9,free:5e8,dataset:1,language:0,logInterval:10,flushInterval:10,screenTimeout:60,wordbookLanguage:'ja',brightness:40,alertVolume:2,power:2};
 const json=(route,code,body)=>route.fulfill({status:code,contentType:'application/json',body:JSON.stringify(body)});
 const noOverflow=async(page,label)=>assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),label);
 const idle=page=>page.waitForFunction(()=>!document.getElementById('refreshInfo').disabled);
 (async()=>{
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+ for(const [locale,width] of [['ja-JP',320],['en-US',390],['ja-JP',1024]]){
+  const language=locale.slice(0,2);
+  const context=await browser.newContext({locale,viewport:{width,height:720}});
+  const page=await context.newPage(),errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  const calls=[];
+  await context.route('http://192.168.4.1/**',route=>{
+   const url=new URL(route.request().url());
+   calls.push(url.pathname+url.search);
+   if(url.pathname==='/connect')return route.fulfill({contentType:'text/html',body:portal});
+   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<title>Management</title>'});
+   return route.fulfill({status:404,body:''});
+  });
+  await page.goto('http://192.168.4.1/connect');
+  assert.equal(await page.locator('html').getAttribute('lang'),language);
+  assert.equal(await page.locator('h1').innerText(),language==='ja'?'Geoputerに接続しました':'Connected to Geoputer');
+  assert.equal(await page.locator('#address').innerText(),'http://192.168.4.1/');
+  assert(await page.locator('#iphone').isVisible());
+  assert(!calls.some(url=>url.startsWith('/api/')),'connection guidance makes no management requests');
+  const open=page.locator('#open');
+  assert(parseFloat(await open.evaluate(el=>getComputedStyle(el).fontSize))>=20);
+  await noOverflow(page,'connection help fits phone and desktop widths');
+  await page.screenshot({path:path.join(screenshots,`connection-${language}-${width}.png`)});
+  await page.locator('#language').selectOption(language==='ja'?'en':'ja');
+  assert.equal(await page.locator('html').getAttribute('lang'),language==='ja'?'en':'ja');
+  await noOverflow(page,'alternate language fits the same width');
+  const [management]=await Promise.all([context.waitForEvent('page'),open.click()]);
+  await management.waitForURL('http://192.168.4.1/?from=connect');
+  assert(await page.locator('#browser-help').isVisible());
+  const fallback=await context.newPage();
+  await fallback.goto('http://192.168.4.1/connect#browser-help');
+  assert(await fallback.locator('#open').isHidden(),'return from embedded browser shows only handoff instructions');
+  assert(await fallback.locator('#browser-help').isVisible());
+  assert.deepEqual(errors,[]);
+  console.log(`PASS connection guide ${language} ${width}px: locale, browser link and fallback`);
+  await context.close();
+ }
  for(const language of ['ja','en'])for(const width of [320,390,768,1280]){
   const l=labels[language];
   const context=await browser.newContext({locale:language==='ja'?'ja-JP':'en-US',viewport:{width,height:844},isMobile:width<768,hasTouch:width<768});
@@ -52,6 +90,8 @@ const idle=page=>page.waitForFunction(()=>!document.getElementById('refreshInfo'
   assert(await page.locator('#filesPanel').isVisible());assert(await page.locator('#infoPanel').isHidden());
   assert.equal(calls.filter(x=>x==='/api/list').length,1,'file manager loads the root on entry');
   await page.locator('#tabInfo').click();assert((await page.locator('#statusValues').innerText()).includes(l.mode));
+  const alertVolume=page.locator('#statusValues').getByText(l.alertVolume,{exact:true});
+  assert.equal(await alertVolume.locator('xpath=following-sibling::dd[1]').innerText(),'2');
   assert.deepEqual(await page.evaluate(()=>Object.keys(messages.ja).sort()),await page.evaluate(()=>Object.keys(messages.en).sort()),'translation key coverage');
   const beforePlaceholder=calls.length;await page.locator('#tabDatasets').click();
   await page.getByText(l.soon,{exact:true}).waitFor();assert.equal(calls.length,beforePlaceholder,'placeholder makes no requests');assert.equal(await page.locator('#datasetsPanel button').count(),0);

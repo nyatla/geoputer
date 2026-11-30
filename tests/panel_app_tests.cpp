@@ -6,7 +6,8 @@
 using namespace geoputer;
 namespace {
 UsbApplication* usb=nullptr;WifiApplication* wifi_app=nullptr;bool clock_known=true,clock_reception_available=true;
-UsbCommand last_usb{};WifiCommand last_wifi{};
+UsbCommand last_usb{};WifiActionKind last_wifi=WifiActionKind::None;
+Settings wifi_startup_settings{};
 bool fail_next_ui_update=false,fail_next_ui_get=false;
 unsigned usb_storage_commands=0,wifi_storage_commands=0,clock_set_calls=0;
 void check(bool value,const char* why){if(!value)throw std::runtime_error(why);}
@@ -30,26 +31,66 @@ void route(QueueHandle_t queue){
   }
  }
  if(wifi_app){uiPeer<WifiApplication,WifiChannels>(*wifi_app,queue);
-  if(queue==wifi_app->storage_.inbox().handle_){WifiChannels::StorageRequest request{};wifi_app->storage_.inbox().receive(request);last_wifi=request.command;++wifi_storage_commands;
+  if(queue==wifi_app->storage_.inbox().handle_){WifiChannels::StorageRequest request{};wifi_app->storage_.inbox().receive(request);last_wifi=request.command.action;++wifi_storage_commands;
+   if(request.kind==MessageKind::InitializeStorage){
+    check(request.command.startup_settings,"Wi-Fi Web startup receives the settings loaded for clock preparation");
+    wifi_startup_settings=*request.command.startup_settings;
+   }
    if(request.request_id){WifiChannels::Returned reply{};WifiChannels::reply(reply,TaskId::Storage,request,OperationStatus::Ok);reply.payload.result.storage=wifi_app->data_.storage;
     ++reply.payload.result.storage.revision;check(wifi_app->results_.send(reply),"Wi-Fi initialization has one synchronous result");}
   }
  }
 }
 template<class App>void initialize(App& app){check(app.events_.initialize()&&app.results_.initialize()&&app.ui_.initialize()&&app.storage_.initialize(),"mode-local queues");}
+template<class App>void checkGpsClockActions(App& app){
+ initialize(app);
+ app.clock_.view_.required=true;
+ app.data_.clock=app.clock_.view();
+ check(app.publish(),"manual clock entry before mode start");
+ auto& model=app.ui_.model_;
+ model.key(UiKey::Right);
+ const auto draft=model.clockEntry().editor().offset_hours;
+ for(unsigned i=0;i<ClockEditor::GpsRow;++i)model.key(UiKey::Down);
+ model.key(UiKey::Enter);
+ app.ui_changed_=true;app.runClockOnce();
+ check(model.clockEntry().acquisition()==ClockAcquireState::Waiting && !model.pending(),
+       "one-shot acquisition starts through the mode's action channel");
+ model.key(UiKey::Down);
+ check(model.clockEntry().row()==ClockEditor::GpsRow,"only cancel is active while acquiring");
+ model.key(UiKey::Back);
+ app.ui_changed_=true;app.runClockOnce();
+ check(model.clockEntry().acquisition()==ClockAcquireState::Idle && model.clockEntry().row()==ClockEditor::GpsRow &&
+       model.clockEntry().editor().offset_hours==draft && !app.storage_started_,
+       "cancel returns to the retained draft without starting normal mode");
+}
 }
 namespace geoputer {
 // This suite exercises App routing with already initialized peers. Clock/GPS
 // acquisition is tested separately from these queue contracts.
 void GpsTask::run(){}
-bool ModeClockGate::begin(){view_.required=!clock_known;view_.waiting_gps=true;return true;}
+bool ModeClockGate::begin(){
+ settings_.language=UiLanguage::English;settings_.brightness=3;settings_.utc_offset_hours=-5;
+ view_.required=!clock_known;view_.waiting_gps=true;return true;
+}
 bool ModeClockGate::startReception(){if(!clock_reception_available)view_.waiting_gps=false;return clock_reception_available;}
 bool ModeClockGate::ready() const{return clock_known;}
-bool ModeClockGate::setLocal(const ModeClockAction&){++clock_set_calls;return true;}
+bool ModeClockGate::execute(const ModeClockAction& action){
+ if(action.command==ModeClockCommand::AcquireGps){view_.acquisition=ClockAcquireState::Waiting;return true;}
+ if(action.command==ModeClockCommand::CancelGps){view_.acquisition=ClockAcquireState::Idle;return true;}
+ if(action.command!=ModeClockCommand::SetLocal)return false;
+ ++clock_set_calls;return true;
+}
+bool ModeClockGate::poll(){return false;}
 void UsbUiTask::run(){}void UsbStorageTask::run(){}void UsbStorageTask::sdBegin(){}void UsbStorageTask::sdEnd(){}
 void WifiUiTask::run(){}void WifiStorageTask::run(){}void WifiStorageTask::sdBegin(){}void WifiStorageTask::sdEnd(){}
 }
 int main(){hostQueueHook=route;
+ {
+  UsbApplication app;usb=&app;checkGpsClockActions(app);usb=nullptr;
+ }
+ {
+  WifiApplication app;wifi_app=&app;checkGpsClockActions(app);wifi_app=nullptr;
+ }
  {
   clock_known=false;clock_reception_available=false;
   UsbApplication app;usb=&app;
@@ -69,12 +110,20 @@ int main(){hostQueueHook=route;
   UsbApplication app;usb=&app;
   check(app.beginClock()&&!app.storage_started_,"RTC restoration still leaves USB media inactive during clock preparation");
   check(app.clockReady()&&app.beginMode()&&app.storage_started_,"USB media activates only at the mode transition");
+  app.runOnce();
+  check(app.ui_.model_.data().settings.language==UiLanguage::English &&
+        app.ui_.model_.data().settings.brightness==80,"USB retains UI settings across Storage initialization");
   usb=nullptr;
  }
  {
   WifiApplication app;wifi_app=&app;
   check(app.beginClock()&&!app.storage_started_,"RTC restoration still leaves Wi-Fi service inactive during clock preparation");
   check(app.clockReady()&&app.beginMode()&&app.storage_started_,"Wi-Fi service activates only at the mode transition");
+  app.runOnce();
+  check(app.ui_.model_.data().settings.language==UiLanguage::English &&
+        app.ui_.model_.data().settings.brightness==80 &&
+        wifi_startup_settings.language==UiLanguage::English && wifi_startup_settings.utc_offset_hours==-5,
+        "Wi-Fi UI and Web startup use the settings loaded for clock preparation");
   wifi_app=nullptr;
  }
  {
@@ -108,10 +157,10 @@ int main(){hostQueueHook=route;
  {
   WifiApplication app;wifi_app=&app;initialize(app);WifiState state{};state.revision=1;state.wifi.phase=WifiPhase::Ready;std::strcpy(state.wifi.url,"http://192.168.4.1/");app.apply(state);check(app.publish(),"initial Wi-Fi UI snapshot");
   app.ui_.model_.key(UiKey::Recalculate);app.ui_.model_.key(UiKey::Right);app.ui_.model_.key(UiKey::Enter);app.ui_changed_=true;app.runOnce();
-  check(last_wifi.action==WifiActionKind::Regenerate&&!app.ui_.model_.pending(),"Wi-Fi regeneration remains speculative and acknowledged");
+  check(last_wifi==WifiActionKind::Regenerate&&!app.ui_.model_.pending(),"Wi-Fi regeneration remains speculative and acknowledged");
   WifiChannels::Event event{};event.source=TaskId::Storage;event.storage=state;event.storage.revision=2;event.storage.wifi.clients=1;app.events_.send(event);app.runOnce();
   check(app.ui_.model_.wifiPage()==WifiPage::WebQr,"first client state is routed to Wi-Fi QR UI");
-  app.ui_.model_.key(UiKey::Escape);app.ui_.model_.key(UiKey::Right);app.ui_.model_.key(UiKey::Enter);app.ui_changed_=true;app.runOnce();check(last_wifi.action==WifiActionKind::Exit,"exit goes only to Wi-Fi Storage");wifi_app=nullptr;
+  app.ui_.model_.key(UiKey::Escape);app.ui_.model_.key(UiKey::Right);app.ui_.model_.key(UiKey::Enter);app.ui_changed_=true;app.runOnce();check(last_wifi==WifiActionKind::Exit,"exit goes only to Wi-Fi Storage");wifi_app=nullptr;
  }
  {
   UsbApplication app;usb=&app;initialize(app);UsbState state{};state.revision=1;state.usb.ready=true;app.apply(state);check(app.publish(),"USB retry initial state");
@@ -139,7 +188,7 @@ int main(){hostQueueHook=route;
  }
  {
   clock_known=false;UsbApplication app;usb=&app;initialize(app);app.data_.clock.required=true;check(app.publish(),"USB manual clock page");
-  for(unsigned i=0;i<6;++i)app.ui_.model_.key(UiKey::Down);
+  for(unsigned i=0;i<4;++i)app.ui_.model_.key(UiKey::Down);
   app.ui_.model_.key(UiKey::Enter);
   const auto before=clock_set_calls;const auto storage_before=usb_storage_commands;app.ui_changed_=true;fail_next_ui_update=true;app.runClockOnce();
   check(app.ui_.model_.pending()&&clock_set_calls==before+1,"USB clock action remains pending after an acknowledgement failure");
@@ -151,7 +200,7 @@ int main(){hostQueueHook=route;
  }
  {
   clock_known=false;WifiApplication app;wifi_app=&app;initialize(app);app.data_.clock.required=true;check(app.publish(),"Wi-Fi manual clock page");
-  for(unsigned i=0;i<6;++i)app.ui_.model_.key(UiKey::Down);
+  for(unsigned i=0;i<4;++i)app.ui_.model_.key(UiKey::Down);
   app.ui_.model_.key(UiKey::Enter);
   const auto before=clock_set_calls;const auto storage_before=wifi_storage_commands;app.ui_changed_=true;fail_next_ui_update=true;app.runClockOnce();
   check(app.ui_.model_.pending()&&clock_set_calls==before+1,"Wi-Fi clock action remains pending after an acknowledgement failure");

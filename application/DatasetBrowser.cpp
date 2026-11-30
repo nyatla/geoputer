@@ -15,17 +15,20 @@ bool GpsApplication::datasetUiCommand(MessageKind kind,const DatasetCompletion& 
     return true;
 }
 bool GpsApplication::requestDataset(DatasetRequest request) {
-    if(screen_!=ScreenId::Settings || request.purpose>DatasetPurpose::Verify || request.action>DatasetAction::Clear || !request.id.valid(true))return false;
+    if(screen_!=ScreenId::Settings || request.purpose>DatasetPurpose::Verify || request.action>DatasetAction::MeasureRegions || !request.id.valid(true))return false;
     if(gpsState().dataset_applying_ || storage_operation_id_) {message("STORAGE BUSY");return false;}
     request.screen_generation=generation_;request.token=0;request.buffer={};
-    if(datasetMutation(request.action) && !datasetChangeReady()) {
+    if(!storage_started_) {
+        datasetUiCommand(MessageKind::DatasetReadError,{request,DatasetError::CardUnavailable});return false;
+    }
+    if(datasetExclusive(request.action) && !datasetChangeReady()) {
         datasetUiCommand(MessageKind::DatasetReadError,{request,DatasetError::NotStopped});message("STOP LOGGER FIRST");return false;
     }
     // Only control information is queued. A newer read supersedes the old
     // publication, but cannot revoke Storage's outstanding write loan.
     gpsState().dataset_next_=request;gpsState().dataset_pending_=true;
     if(gpsState().dataset_borrow_.token)gpsState().dataset_discard_=true;
-    else gpsState().dataset_applying_=datasetMutation(request.action);
+    else gpsState().dataset_applying_=datasetExclusive(request.action);
     processDataset();return true;
 }
 bool GpsApplication::operateDataset(const UiAction& action) {
@@ -34,7 +37,10 @@ bool GpsApplication::operateDataset(const UiAction& action) {
     if(request.purpose>DatasetPurpose::Verify || !request.id.valid(true))return false;
     switch(request.action) {
         case DatasetAction::Open:case DatasetAction::Older:case DatasetAction::Newer:break;
-        case DatasetAction::Detail:if(!request.id)return false;break;
+        case DatasetAction::Detail:
+        case DatasetAction::MeasureRegions:
+            if(!request.id || request.purpose!=DatasetPurpose::Select)return false;
+            break;
         case DatasetAction::Clear:
             if(!action.confirmed || !data_.settings.dataset || request.purpose!=DatasetPurpose::Select)return false;
             break;
@@ -75,20 +81,26 @@ void GpsApplication::processDataset() {
             } else message(gpsState().dataset_error_==DatasetError::NotStopped?"STOP LOGGER FIRST":"DATASET CHANGE FAILED");
         }
         gpsState().dataset_borrow_={};gpsState().dataset_waiting_=0;gpsState().dataset_ready_=gpsState().dataset_queued_=gpsState().dataset_discard_=false;
-        gpsState().dataset_applying_=gpsState().dataset_pending_ && datasetMutation(gpsState().dataset_next_.action);
+        gpsState().dataset_applying_=gpsState().dataset_pending_ && datasetExclusive(gpsState().dataset_next_.action);
     }
     if(gpsState().dataset_borrow_.token || !gpsState().dataset_pending_)return;
     if(screen_!=ScreenId::Settings || gpsState().dataset_next_.screen_generation!=generation_) {gpsState().dataset_pending_=gpsState().dataset_applying_=false;return;}
-    if(mode_!=DisplayMode::View || data_.storage.busy || gpsState().map_request_.token || gpsState().place_borrow_.token || browse_waiting_)return;
+    if(mode_!=DisplayMode::View || data_.storage.busy || gpsState().map_request_.token || gpsState().place_request_.token || browse_waiting_)return;
     DatasetRequest request=gpsState().dataset_next_;
-    if(datasetMutation(request.action) && !datasetChangeReady()) {
+    if(datasetExclusive(request.action) && !datasetChangeReady()) {
         gpsState().dataset_pending_=gpsState().dataset_applying_=false;datasetUiCommand(MessageKind::DatasetReadError,{request,DatasetError::NotStopped});return;
     }
     if(++gpsState().dataset_token_==0)++gpsState().dataset_token_;
     request.token=gpsState().dataset_token_;
-    if(!datasetUiCommand(MessageKind::BeginDatasetRead,{request,DatasetError::None},&request.buffer))return;
+    if(!datasetUiCommand(MessageKind::BeginDatasetRead,{request,DatasetError::None},&request.buffer)) {
+        if(request.action==DatasetAction::MeasureRegions) {
+            gpsState().dataset_pending_=gpsState().dataset_applying_=false;
+            datasetUiCommand(MessageKind::DatasetReadError,{request,DatasetError::Busy});
+        }
+        return;
+    }
     gpsState().dataset_pending_=false;gpsState().dataset_borrow_=request;gpsState().dataset_waiting_=request.token;
-    gpsState().dataset_applying_=datasetMutation(request.action);
+    gpsState().dataset_applying_=datasetExclusive(request.action);
     gpsState().dataset_ready_=gpsState().dataset_discard_=false;gpsState().dataset_queued_=true;gpsState().dataset_error_=DatasetError::None;
     StorageRequest command{};command.kind=MessageKind::DatasetOperation;command.payload.dataset=request;
     SyncReturn result{};

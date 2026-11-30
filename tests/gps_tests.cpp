@@ -154,17 +154,19 @@ void testClockRolloverAndUiIsolation() {
           "GPS return succeeds while notification queue is full");
     check(notifications.receive(event), "sample notification remains separate from sync return");
     GpsUiModel ui;
+    UiData data{};
     SetUiScreen screen{};
+    screen.data = data;
     screen.screen = ScreenId::LivePlace; screen.mode = DisplayMode::View; screen.generation = 1;
     ui.setScreen(screen);
     ui.keyPressed(UiKey::OpenSettings, 10);
     const auto action = ui.snapshot().action;
     UpdateUiContent update{};
-    update.mode = DisplayMode::View; update.generation = 1; update.data.revision = 2;
-    update.data.gps = returned.gps;
+    update.mode = DisplayMode::View; update.generation = 1; data.revision = 2; update.data = data;
+    data.gps = returned.gps;
     check(ui.updateContent(update) == OperationStatus::Ok && ui.snapshot().action.action_id == action.action_id,
           "GPS display update preserves an unprocessed 2 action");
-    update.data.gps.reception = GpsReception::Fix;
+    data.gps.reception = GpsReception::Fix;
     check(ui.data().gps.reception == GpsReception::NoData, "UI GPS display uses an immutable value copy");
 }
 }  // namespace

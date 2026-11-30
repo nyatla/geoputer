@@ -8,10 +8,17 @@
 
 namespace geoputer {
 
+void GpsUiModel::suppressDatasetResult() {
+    if (dataset_borrow_.token) dataset_publishable_ = false;
+}
+
 OperationStatus GpsUiModel::beginDatasetRead(const DatasetRequest& request,map::BufferLease& buffer) {
     if(!request.token || request.screen_generation!=generation_ || screen_!=ScreenId::Settings || mode_!=DisplayMode::View)
         return OperationStatus::StaleContent;
-    if(!request.id.valid(true) || request.purpose>DatasetPurpose::Verify || request.action>DatasetAction::Clear || request.buffer.data || request.buffer.capacity || request.buffer.id)return OperationStatus::InvalidRequest;
+    if(!request.id.valid(true) || request.purpose>DatasetPurpose::Verify || request.action>DatasetAction::MeasureRegions || request.buffer.data || request.buffer.capacity || request.buffer.id)return OperationStatus::InvalidRequest;
+    if(request.action==DatasetAction::MeasureRegions &&
+       (screen_resources_.settings.page!=SettingsPage::DatasetDetail ||
+        !data_.datasets().detail || data_.datasets().id!=request.id))return OperationStatus::StaleContent;
     if(dataset_borrow_.token || !screen_resources_.map.frame.beginWork(request.token,buffer))return OperationStatus::Unavailable;
     dataset_borrow_=request;dataset_borrow_.buffer=buffer;
     if(!validDatasetMemory(dataset_borrow_)) {
@@ -25,8 +32,11 @@ OperationStatus GpsUiModel::beginDatasetRead(const DatasetRequest& request,map::
     if(detail && !view.detail)view.info={};
     view.detail=detail;view.purpose=request.purpose;
     if(maintenance)view.id=request.id;
-    view.loading=true;view.applying=datasetMutation(request.action);view.error=DatasetError::None;
-    if(view.applying){view.progress={};view.progress.verifying=request.action==DatasetAction::VerifyIndex;}
+    view.loading=true;view.applying=datasetExclusive(request.action);view.error=DatasetError::None;
+    if(view.applying){
+        view.progress={};view.progress.verifying=request.action==DatasetAction::VerifyIndex;
+        if(request.action==DatasetAction::MeasureRegions)view.progress.phase=IndexPhase::Measure;
+    }
     ++view.revision;redraw_=true;return OperationStatus::Ok;
 }
 OperationStatus GpsUiModel::discardDatasetRead(const DatasetCompletion& completion) {
@@ -38,7 +48,10 @@ OperationStatus GpsUiModel::discardDatasetRead(const DatasetCompletion& completi
     dataset_borrow_={};dataset_publishable_=false;
     if(request.screen_generation==generation_ && screen_==ScreenId::Settings && dataset_owned_) {
         auto& view=data_.editDatasets();view.loading=view.applying=false;
-        if(completion.error!=DatasetError::None)view.error=completion.error;
+        if(completion.error!=DatasetError::None) {
+            if(request.action==DatasetAction::MeasureRegions)view.info.regions={0,completion.error,false};
+            else view.error=completion.error;
+        }
         redraw_=true;updateDialogState();
     }
     return OperationStatus::Ok;
@@ -50,7 +63,12 @@ OperationStatus GpsUiModel::commitDatasetRead(const DatasetCompletion& completio
     const auto& incoming=*datasetResultMemory(dataset_borrow_);
     if(incoming.revision!=request.token || incoming.error!=completion.error)return OperationStatus::InvalidRequest;
     auto& view=data_.editDatasets();const auto revision=view.revision+1;
-    if(datasetMutation(request.action)) {
+    if(request.action==DatasetAction::MeasureRegions) {
+        view.info.regions=incoming.error==DatasetError::None ?
+            incoming.info.regions : DatasetRegionStats{0,incoming.error,false};
+        view.progress=incoming.progress;
+        view.loading=view.applying=false;
+    } else if(datasetMutation(request.action)) {
         view.error=incoming.error;view.progress=incoming.progress;view.loading=view.applying=false;
     } else view=incoming;
     view.revision=revision;datasetChanged();updateDialogState();redraw_=true;
@@ -58,7 +76,13 @@ OperationStatus GpsUiModel::commitDatasetRead(const DatasetCompletion& completio
 }
 OperationStatus GpsUiModel::datasetReadError(const DatasetCompletion& completion) {
     if(completion.request.screen_generation!=generation_ || screen_!=ScreenId::Settings)return OperationStatus::StaleContent;
-    dataset_owned_=true;auto& view=data_.editDatasets();view.error=completion.error;view.loading=view.applying=false;
+    const bool measuring=completion.request.action==DatasetAction::MeasureRegions;
+    if(measuring && (screen_resources_.settings.page!=SettingsPage::DatasetDetail ||
+                     !data_.datasets().detail || data_.datasets().id!=completion.request.id))return OperationStatus::StaleContent;
+    dataset_owned_=true;auto& view=data_.editDatasets();
+    if(measuring)view.info.regions={0,completion.error,false};
+    else view.error=completion.error;
+    view.loading=view.applying=false;
     ++view.revision;redraw_=true;updateDialogState();return OperationStatus::Ok;
 }
 OperationStatus GpsUiModel::updateDatasetProgress(const IndexProgress& progress) {
@@ -67,8 +91,15 @@ OperationStatus GpsUiModel::updateDatasetProgress(const IndexProgress& progress)
 }
 
 OperationStatus GpsUiModel::beginPlaceSearch(const PlaceRequest& request,map::BufferLease& buffer) {
-    if(!request.token || request.screen_generation!=generation_ || request.dataset_generation!=data_.dataset.generation || (!request.alarm_sample && (mode_!=DisplayMode::View || (screen_!=ScreenId::LivePlace && screen_!=ScreenId::Map && !viewingLogPoint(screen_)))) || (request.alarm_sample && (data_.boot.maintenance || screen_==ScreenId::Boot)))
+    if(!request.token || request.screen_generation!=generation_ || request.dataset_generation!=data_.dataset.generation)
         return OperationStatus::StaleContent;
+    if(request.include_name) {
+        if(mode_!=DisplayMode::View || (screen_!=ScreenId::LivePlace && screen_!=ScreenId::Map && !viewingLogPoint(screen_)))
+            return OperationStatus::StaleContent;
+    } else {
+        if(!request.alarm_sample)return OperationStatus::InvalidRequest;
+        if(data_.boot.maintenance || screen_==ScreenId::Boot)return OperationStatus::StaleContent;
+    }
     if(request.buffer.data || request.buffer.id || request.buffer.capacity || request.work_bytes!=config::IndexReadBufferBytes)return OperationStatus::InvalidRequest;
     if(place_borrow_.token || !screen_resources_.map.frame.beginWork(request.token,buffer))return OperationStatus::Unavailable;
     place_borrow_=request;place_borrow_.buffer=buffer;
@@ -87,7 +118,7 @@ OperationStatus GpsUiModel::discardPlaceSearch(const PlaceRequest& request) {
     place_borrow_={};return OperationStatus::Ok;
 }
 OperationStatus GpsUiModel::commitPlaceSearch(const PlaceRequest& request) {
-    if(request.alarm_sample)return OperationStatus::InvalidRequest;
+    if(!request.include_name)return OperationStatus::InvalidRequest;
     if(!place_borrow_.token || !samePlaceRequest(place_borrow_,request))return OperationStatus::StaleContent;
     if(request.screen_generation!=generation_ || request.dataset_generation!=data_.dataset.generation || mode_!=DisplayMode::View || (screen_!=ScreenId::LivePlace && screen_!=ScreenId::Map && !viewingLogPoint(screen_)) || (viewingLogPoint(screen_) && (data_.browse().loading || request.sample_seq!=data_.browse().index+1)))
         return OperationStatus::StaleContent;
@@ -143,8 +174,7 @@ void GpsUiModel::datasetChanged() {
                 screen_resources_.settings.page = SettingsPage::DatasetChoice;
             }
             if (screen_resources_.settings.page == SettingsPage::DatasetDetail) {
-                const auto count = datasetDetailRows(data_.datasets(), data_.settings.language == UiLanguage::Japanese);
-                const auto last=count>DatasetDetailVisibleRows?count-DatasetDetailVisibleRows:0;
+                const auto last = datasetDetailScrollLimit(data_);
                 if (selection_ > last) selection_ = last;
             }
         } else {

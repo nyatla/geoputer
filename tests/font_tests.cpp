@@ -42,7 +42,9 @@ void testFonts() {
     command.screen = ScreenId::Settings;
     command.mode = DisplayMode::View;
     command.generation = 1;
-    command.data.settings = defaultSettings();
+    UiData data{};
+    data.settings = defaultSettings();
+    command.data = data;
     ui.setScreen(command);
     for (unsigned i = 0; i < settingsRootIndex(SettingsRootItem::Licenses); ++i) ui.keyPressed(UiKey::Down, 1 + i);
     ui.keyPressed(UiKey::Enter, 4);

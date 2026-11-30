@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "../../utils/SystemClockMode.h"
 
 namespace geoputer {
 
@@ -42,6 +43,22 @@ struct GpsSnapshot {
     uint32_t sample_at_ms = 0; // Monotonic time when the completed epoch was published.
     uint32_t received_at_ms = 0;
     bool received = false;
+};
+
+struct GpsClockSample {
+    uint64_t utc_ms = UINT64_MAX;
+    uint32_t at_ms = 0;
+    uint32_t sequence = 0;
+
+    static GpsClockSample from(const GpsSnapshot& sample) {
+        return {sample.fix.fields & GpsTime ? sample.fix.utc_epoch_ms : UINT64_MAX,
+                sample.sample_at_ms, sample.sample_seq};
+    }
+
+    bool follows(uint32_t started_ms, uint32_t previous_sequence) const {
+        return utc_ms != UINT64_MAX && sequence != previous_sequence &&
+            at_ms - started_ms < ClockAcquisitionTimeoutMs;
+    }
 };
 
 inline bool applyGpsSnapshot(GpsSnapshot& current, const GpsSnapshot& incoming) {

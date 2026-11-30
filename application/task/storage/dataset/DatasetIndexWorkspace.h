@@ -30,6 +30,9 @@ struct DatasetIndexWorkspace {
     std::array<uint8_t,config::IndexReadBufferBytes> first,second;
     std::array<IndexChunkOrigin,config::MaxDatasetChunks> origins;
     IndexBookTable books;
+    // The remainder of the existing 96 KiB reservation tracks distinct codes.
+    std::array<uint8_t,config::MapViewCodeMaxBytes-2*config::IndexReadBufferBytes-
+        sizeof(std::array<IndexChunkOrigin,config::MaxDatasetChunks>)-sizeof(IndexBookTable)> region_bits;
 };
 static_assert(sizeof(IndexChunkOrigin)==8,"Two 32-bit coordinates per chunk");
 static_assert(sizeof(DatasetIndexWorkspace)<=config::MapViewCodeMaxBytes,"Index work must fit the map image reservation");
@@ -47,6 +50,7 @@ public:
         throw std::logic_error("Index work buffers exhausted");
     }
     auto& origins() {return memory_.origins;}
+    auto& regionBits() {return memory_.region_bits;}
     IndexBookTable& borrowBooks() {
         if(books_used_)throw std::logic_error("Index book table already borrowed");
         memory_.books.count=0;books_used_=true;return memory_.books;

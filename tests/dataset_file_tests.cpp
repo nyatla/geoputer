@@ -52,6 +52,11 @@ void testDatasetFiles(const std::string& temporary,const std::string& map,const 
     check(!std::strcmp(detail.info.language,"ja") && !std::strcmp(detail.info.title,"Japan") && detail.info.language_count==2 &&
           !std::strcmp(detail.info.wordbook_types[0],"ja") && !std::strcmp(detail.info.wordbook_types[1],"en"),
           "Wordbook types are returned for direct choice without rereading the INI");
+    check(detail.info.blocks>=detail.info.chunks && detail.info.map_bytes==fs::file_size(map) &&
+          !detail.info.has_index && detail.info.books[0].records &&
+          detail.info.books[0].records==detail.info.books[1].records &&
+          detail.info.books[0].bytes==fs::file_size(book) && detail.info.books[1].depth,
+          "data info exposes GLC size, blocks, cache presence and each Wordbook header");
     request.action=DatasetAction::Detail;std::strcpy(request.language,"en");
     detail=catalog.read(request,UiLanguage::Japanese);
     check(detail.error==DatasetError::None && !std::strcmp(detail.info.language,"en"),"explicit language selects the exact named Wordbook");

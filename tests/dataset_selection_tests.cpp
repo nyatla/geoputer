@@ -16,9 +16,10 @@ void transitions() {
     Preferences::records["other/component"]={1,2,3};
     SettingsStore store;check(store.begin(),"selection test NVS opens");
     const auto selected=selectedSettings();
-    for(const auto reason:{PlaceState::NoCard,PlaceState::DatasetMissing,PlaceState::MetadataError,
+    for(const auto reason:{PlaceState::DatasetMissing,PlaceState::MetadataError,
                           PlaceState::VersionError,PlaceState::DataError,PlaceState::EncodingError,PlaceState::TooManyChunks,PlaceState::OutOfMemory}) {
         StorageSnapshot state{};state.settings=selected;state.settings_state=SettingsState::Loaded;
+        state.card_state=CardState::Mounted;
         state.log.open=true;state.log.buffered=64;state.log.session_id=123;
         DatasetId id{};id.assign("jp-n03-y2026-1");check(store.save(selected,id),"selected configuration saved before the failure");
         const auto writes=Preferences::write_calls;
@@ -37,16 +38,30 @@ void transitions() {
         char message[40];formatDatasetRelease(state.dataset_failure,message,sizeof(message));
         check(std::strlen(message)<=29 && std::strstr(message,"DATASET") && std::strstr(message,"NONE"),"failure notification fits native display");
     }
-    for(const auto state_value:{PlaceState::Ready,PlaceState::NoFix,PlaceState::NotFound,PlaceState::Searching,PlaceState::Waiting,PlaceState::Unselected}) {
-        StorageSnapshot state{};state.settings=selected;const auto writes=Preferences::write_calls;
+    for(const auto state_value:{PlaceState::Ready,PlaceState::NoFix,PlaceState::NoCard,PlaceState::NotFound,PlaceState::Searching,PlaceState::Waiting,PlaceState::Unselected}) {
+        StorageSnapshot state{};state.settings=selected;state.card_state=CardState::Mounted;
+        const auto writes=Preferences::write_calls;
         check(!releaseUnusableDataset(store,state,state_value) && sameSettings(state.settings,selected) && Preferences::write_calls==writes,
               "GPS loss, an empty region, and nonfailure states never release selection");
     }
+    DatasetId id{};id.assign("jp-n03-y2026-1");
+    check(store.save(selected,id),"selection saved before taking SD offline");
+    const auto writes=Preferences::write_calls;
+    for(const auto card:{CardState::NoCard,CardState::Unmounted,CardState::Unsupported,CardState::Failed,CardState::NeedsSetup}) {
+        StorageSnapshot offline{};offline.settings=selected;offline.selected_dataset=id;offline.card_state=card;
+        check(!releaseUnusableDataset(store,offline,PlaceState::NoCard) &&
+              !releaseUnusableDataset(store,offline,PlaceState::DataError) &&
+              sameSettings(offline.settings,selected) && !offline.dataset_failure.revision,
+              "unavailable media retain the choice without raising a dataset release");
+    }
+    Settings restored{};DatasetId restored_id{};
+    check(Preferences::write_calls==writes && store.load(restored,restored_id)==SettingsState::Loaded &&
+          sameSettings(restored,selected) && restored_id==id,"selection and Wordbook survive offline checks without NVS writes");
     check(Preferences::records["other/component"]==std::vector<unsigned char>({1,2,3}),"release does not erase other NVS namespaces");
 }
 void failedPersistence() {
     SettingsStore store;check(store.begin(),"NVS opens for failure test");
-    StorageSnapshot state{};state.settings=selectedSettings();DatasetId id{};id.assign("jp-n03-y2026-1");check(store.save(state.settings,id),"old selection persists");
+    StorageSnapshot state{};state.card_state=CardState::Mounted;state.settings=selectedSettings();DatasetId id{};id.assign("jp-n03-y2026-1");check(store.save(state.settings,id),"old selection persists");
     Preferences::fail_write=true;
     check(releaseUnusableDataset(store,state,PlaceState::DataError) && !state.settings.dataset && !state.settings.wordbook_language[0] &&
           state.dataset_failure.save_failed && state.settings_state==SettingsState::Failed && state.nvs_error!=0,

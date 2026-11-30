@@ -2,7 +2,7 @@
 import argparse,re,subprocess,tempfile
 from pathlib import Path
 from PIL import Image
-from ui_preview_support import ROOT,M5GFX,ADAPTER
+from ui_preview_support import ROOT,M5GFX,ADAPTER, panel_cpp_sources
 SCENE=r'''
 #include <cstdio>
 #include <cstdlib>
@@ -13,7 +13,7 @@ int main(int argc,char** argv) {
  if(argc!=3)return 1;
  const unsigned page=std::atoi(argv[1]);const bool ja=std::strcmp(argv[2],"en")!=0;
  WifiUiData data{};data.storage.revision=1;data.settings.language=ja?UiLanguage::Japanese:UiLanguage::English;
- data.storage.card_state=CardState::Mounted;data.storage.wifi.phase=WifiPhase::Ready;data.storage.wifi.portal=true;
+ data.storage.card_state=CardState::Mounted;data.storage.wifi.phase=WifiPhase::Ready;
  auto& w=data.storage.wifi;std::strcpy(w.ssid,"Geoputer-ABCD");std::strcpy(w.password,"ABCD2345EFGH6789");std::strcpy(w.url,"http://192.168.4.1/");
  WifiUiModel model;model.update(data,0);model.setBattery(72,false,true);
  for(unsigned i=0;i<(page<3?page:0);++i)model.key(UiKey::Right);
@@ -27,7 +27,7 @@ int main(int argc,char** argv) {
 '''
 def main():
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True);args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
- enum=(M5GFX/'v1/misc/enum.hpp').read_text();renderer=(ROOT/'application/apps/common/PanelRenderer.cpp').read_text()+(ROOT/'application/task/ui/UiCanvas.h').read_text()
+ enum=(M5GFX/'v1/misc/enum.hpp').read_text();renderer=''.join(path.read_text() for path in panel_cpp_sources())+(ROOT/'application/task/ui/ScreenPainter.h').read_text()+(ROOT/'application/task/ui/UiCanvas.h').read_text()
  colors=[]
  for name in sorted(set(re.findall(r'\bTFT_[A-Z]+\b',SCENE+renderer))):
   value=re.search(rf'\b{name}\s*=\s*(0x[0-9A-Fa-f]+)',enum)[1];colors.append(f'inline constexpr uint16_t {name}={value};')
@@ -35,7 +35,7 @@ def main():
   d=Path(folder);(d/'M5GFX.h').write_text(ADAPTER+'\n'+'\n'.join(colors));(d/'scene.cpp').write_text(SCENE);obj=d/'qrcode.o'
   subprocess.run(['gcc','-std=c99','-O1','-c',str(M5GFX/'utility/lgfx_qrcode.c'),'-o',str(obj)],check=True,timeout=60)
   sources=[ROOT/'application/task/ui'/f'{name}.cpp' for name in ['PixelFont','Shinonome']]
-  subprocess.run(['g++','-std=c++17','-O1','-Wall','-Wextra','-Werror','-pedantic','-I'+str(d),'-I'+str(ROOT/'application'),'-I'+str(ROOT/'tests/support'),'-I'+str(M5GFX/'Fonts'),'-I'+str(M5GFX.parent),str(d/'scene.cpp'),*map(str,sources),str(ROOT/'application/apps/common/PanelRenderer.cpp'),str(ROOT/'application/Settings.cpp'),str(ROOT/'application/wifi/WifiQrCode.cpp'),str(obj),'-o',str(d/'render')],check=True,timeout=180)
+  subprocess.run(['g++','-std=c++17','-O1','-Wall','-Wextra','-Werror','-pedantic','-I'+str(d),'-I'+str(ROOT/'application'),'-I'+str(ROOT/'tests/support'),'-I'+str(M5GFX/'Fonts'),'-I'+str(M5GFX.parent),str(d/'scene.cpp'),*map(str,sources),*map(str,panel_cpp_sources()),str(ROOT/'application/Settings.cpp'),str(ROOT/'application/wifi/WifiQrCode.cpp'),str(obj),'-o',str(d/'render')],check=True,timeout=180)
   for lang in ('ja','en'):
    for page,name in enumerate(('connect','web','text','renew')):
     ppm=d/'screen.ppm';ppm.write_bytes(subprocess.check_output([str(d/'render'),str(page),lang],timeout=15))

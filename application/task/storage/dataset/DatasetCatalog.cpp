@@ -99,7 +99,8 @@ void DatasetCatalog::readDetailInto(const DatasetRequest& request,UiLanguage ui,
     view.info.language_count=metadata.language_count;view.info.language_index=metadata.language_index;
     for(unsigned i=0;i<wordbook_types.count;++i)
         std::memcpy(view.info.wordbook_types[i],wordbook_types.ids[i].data(),config::DatasetLanguageBytes);
-    const auto map_path=TemporaryPath({directory(request.id.view()).view(),"/",metadata.map});
+    const auto base=directory(request.id.view());
+    const auto map_path=TemporaryPath({base.view(),"/",metadata.map});
     {
         SdAccessScope access(observer_); struct stat st{};
         if (stat(map_path.c_str(),&st) || !S_ISREG(st.st_mode) ||
@@ -108,13 +109,32 @@ void DatasetCatalog::readDetailInto(const DatasetRequest& request,UiLanguage ui,
         }
     }
     DatasetIndex reader(drive_,observer_,nullptr,nullptr,files_,work_);
-    const auto info=reader.inspectMap(map_path.view());
+    const auto info=reader.inspectMap(map_path.view(),&view.info.blocks,&view.info.map_bytes);
     auto u32=[&](size_t offset) { const auto* p=info.header.data()+offset; return uint32_t(p[0])|uint32_t(p[1])<<8|uint32_t(p[2])<<16|uint32_t(p[3])<<24; };
     view.info.chunks=u32(36); view.info.unit_inv_x=u32(40); view.info.unit_inv_y=u32(44);
     view.info.west=double(info.west)/view.info.unit_inv_x; view.info.south=double(info.south)/view.info.unit_inv_y;
     view.info.east=(double(info.west)+info.width)/view.info.unit_inv_x;
     view.info.north=(double(info.south)+info.height)/view.info.unit_inv_y;
-    reader.inspectWordBook(TemporaryPath({directory(request.id.view()).view(),"/",metadata.wordbook}).view());
+    view.info.books[metadata.language_index]=reader.inspectWordBook(TemporaryPath({base.view(),"/",metadata.wordbook}).view());
+    if(request.action!=DatasetAction::Detail)return;
+    {
+        SdAccessScope access(observer_);
+        struct stat st{};
+        view.info.has_index=stat(TemporaryPath({base.view(),"/_mapindex.dat"}).c_str(),&st)==0 &&
+                            S_ISREG(st.st_mode) && st.st_size>=0;
+        if(view.info.has_index)view.info.index_bytes=st.st_size;
+    }
+    for(unsigned i=0;i<wordbook_types.count;++i) {
+        if(i==metadata.language_index)continue;
+        DatasetMetadata book;
+        readDatasetMetadataInto(base.view(),ui,wordbook_types.ids[i].data(),book,observer_);
+        if(book.error!=DatasetError::None)continue;
+        try {
+            view.info.books[i]=reader.inspectWordBook(TemporaryPath({base.view(),"/",book.wordbook}).view());
+        } catch(const std::exception&) {
+            // A damaged alternate Wordbook does not invalidate the candidate's details.
+        }
+    }
 }
 
 } // namespace geoputer

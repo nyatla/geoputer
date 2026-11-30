@@ -1,7 +1,6 @@
 #pragma once
 #include "UsbMessages.h"
 #include "../../utils/Task.h"
-#include "../../task/storage/SettingsStore.h"
 #include "../../task/storage/usb/UsbStorage.h"
 #include "../../task/storage/log/LogReader.h"
 #include "../../task/storage/export/LogExporter.h"

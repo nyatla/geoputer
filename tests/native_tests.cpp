@@ -141,10 +141,12 @@ static void testDirectionalPayloadCopies() {
     event.kind = MessageKind::ReadCompleted; event.source = TaskId::Storage;
     auto& result = event.payload.storage_completion;
     result.read_kind = StorageReadKind::LogBrowse;
-    result.logs.request = request.payload.log_read;
-    result.logs.count = LogReadCount;
+    LogReadReply read{};
+    read.request = request.payload.log_read;
+    read.count = LogReadCount;
+    result.logs = &read;
     for (unsigned n = 0; n < LogReadCount; ++n) for (unsigned b = 0; b < 32; ++b)
-        result.logs.data.records[n][b] = static_cast<uint8_t>(n * 32 + b);
+        read.data.records[n][b] = static_cast<uint8_t>(n * 32 + b);
     for (unsigned n = 0; n < 8; ++n) check(notifications.send(event), "all eight notification slots remain available");
     check(!notifications.send(event), "notification capacity is still eight");
     ReturnMessage reply{};
@@ -191,7 +193,8 @@ static void testDirectionalPayloadCopies() {
         else check(received_value.storage.log.saved==23456,"Storage snapshot preserved");
     }
     while (notifications.receive(event)) {
-        const auto& copied = event.payload.storage_completion.logs;
+        check(event.payload.storage_completion.logs == &read, "notification borrows the existing reader result");
+        const auto& copied = *event.payload.storage_completion.logs;
         check(copied.request.session_id == request.payload.log_read.session_id && copied.count == LogReadCount,
               "log batch identity is retained");
         for (unsigned n = 0; n < LogReadCount; ++n) for (unsigned b = 0; b < 32; ++b)
@@ -268,10 +271,12 @@ static void testSyncCallerEnvelopeAndQueuedSnapshot() {
     SyncClient client(returns);
     UiRequest request{};
     request.kind = MessageKind::SetUiScreen;
-    request.payload.screen.generation = 42;
-    request.payload.screen.data.editDatasets().detail = true;
-    request.payload.screen.data.editDatasets().info = {};
-    std::strcpy(request.payload.screen.data.editDatasets().info.description, "UTF-8 dataset description");
+    const AppUiData snapshot = [] {
+        AppUiData data{};
+        data.editBrowse().count = 3;
+        return data;
+    }();
+    new (&request.payload.screen) SetUiScreen{ScreenId::Logs, DisplayMode::View, 42, snapshot, 0, ActionResult::None};
     check(client.sendSync(TaskId::UI, destination, request, 0) == SyncSendResult::AwaitingResult,
           "full UI request is accepted from a caller-owned envelope");
     check(request.source == TaskId::Application && request.request_id && request.sequence,
@@ -282,12 +287,12 @@ static void testSyncCallerEnvelopeAndQueuedSnapshot() {
           request.request_id == first_id && request.sequence == first_sequence,
           "rejected overlapping sync does not mutate the outstanding envelope");
     request.payload.screen.generation = 99;
-    request.payload.screen.data.editDatasets().info.description[0] = 'X';
+    request.payload.screen.data = {};
     UiRequest queued{};
     check(destination.receive(queued) && queued.request_id == first_id &&
           queued.payload.screen.generation == 42 &&
-          !std::strcmp(queued.payload.screen.data.datasets().info.description, "UTF-8 dataset description"),
-          "queue owns an independent value snapshot after the send returns");
+          queued.payload.screen.data.browse().count == 3 && !queued.payload.screen.data.datasets,
+          "queue owns the envelope and refers to the immutable caller snapshot");
     auto reply = terminal(queued);
     returns.send(reply);
     SyncReturn result{};
@@ -295,19 +300,21 @@ static void testSyncCallerEnvelopeAndQueuedSnapshot() {
           "caller reuse cannot alter return matching for the accepted request");
 }
 
-static SetUiScreen initialScreen() {
+static SetUiScreen initialScreen(UiData& data) {
     SetUiScreen command{};
     command.screen = ScreenId::LivePlace;
     command.mode = DisplayMode::View;
     command.generation = 1;
-    command.data.revision = 1;
-    std::strcpy(command.data.place[0], "千葉県");
+    data.revision = 1;
+    std::strcpy(data.place[0], "千葉県");
+    command.data = data;
     return command;
 }
 
 static void testUiActionOwnershipAndStaleUpdates() {
     GpsUiModel model;
-    auto command = initialScreen();
+    UiData data{};
+    auto command = initialScreen(data);
     check(model.setScreen(command) == OperationStatus::Ok, "initial screen accepted");
     check(!model.notificationPending(), "App screen update does not notify App again");
     check(model.takeRedraw() && !model.takeRedraw(), "screen requests one redraw");
@@ -333,15 +340,17 @@ static void testUiActionOwnershipAndStaleUpdates() {
     check(!model.notificationPending(), "screen acknowledgement creates no feedback loop");
     model.keyPressed(UiKey::Down, 40);
     check(model.snapshot().selected_setting == 1, "selection is local to UI");
+    UiData update_data{};
     UpdateUiContent update{};
+    update.data = update_data;
     update.mode = DisplayMode::View;
     update.generation = 1;
-    update.data.revision = 10;
+    update_data.revision = 10;
     check(model.updateContent(update) == OperationStatus::StaleContent, "old generation cannot overwrite UI");
     update.generation = 2;
-    update.data.revision = 0;
+    update_data.revision = 0;
     check(model.updateContent(update) == OperationStatus::StaleContent, "old data revision cannot overwrite UI");
-    update.data.revision = 2;
+    update_data.revision = 2;
     check(model.updateContent(update) == OperationStatus::Ok, "current data update accepted");
     check(model.snapshot().selected_setting == 1, "App content update preserves local selection");
     model.notificationSent();
@@ -358,9 +367,10 @@ static void testUiActionOwnershipAndStaleUpdates() {
 
 static void testRepeatedUiRoundTripsAndValueCopies() {
     GpsUiModel model;
-    auto command = initialScreen();
+    UiData data{};
+    auto command = initialScreen(data);
     model.setScreen(command);
-    command.data.place[0][0] = 'X';
+    data.place[0][0] = 'X';
     check(std::strcmp(model.data().place[0], "千葉県") == 0, "UI keeps a value copy of App data");
     for (uint32_t i = 0; i < 1000; ++i) {
         const auto previous = model.snapshot().screen;

@@ -27,10 +27,16 @@ def ui_cpp_sources():
             + [directory / f"{name}.cpp" for name in ("LicenseText", "SettingsText", "Shinonome")])
 
 
+def panel_cpp_sources():
+    """Production renderers for the USB and Wi-Fi panels."""
+    apps = ROOT / "application/apps"
+    return [apps / name for name in ("common/PanelRenderer.cpp", "usb/UsbScreen.cpp", "wifi/WifiScreen.cpp")]
+
+
 def ui_renderer_source():
     directory = ROOT / "application/task/ui"
     return ("".join(path.read_text() for path in sorted(directory.glob("GpsUiRenderer*.cpp")))
-            + (directory / "UiCanvas.h").read_text())
+            + (directory / "UiCanvas.h").read_text() + (directory / "ScreenPainter.h").read_text())
 
 ADAPTER = r'''
 #pragma once

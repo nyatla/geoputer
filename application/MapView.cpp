@@ -22,7 +22,7 @@ bool GpsApplication::changeMapScale(uint8_t scale) {
 
 map::Error GpsApplication::mapAvailability() const {
     if(data_.storage.card_state!=CardState::Mounted)return map::Error::NoCard;
-    if(!data_.settings.dataset || datasetInactive(data_.dataset.state))return map::Error::NoDataset;
+    if(!data_.settings.dataset || data_.dataset.state!=PlaceState::Ready)return map::Error::NoDataset;
     const auto& fix=displayedFix(screen_,data_);
     if((viewingLogPoint(screen_) && (data_.browse().loading || data_.browse().error!=LogReadError::None)) || !fix.valid || (!viewingLogPoint(screen_) && data_.gps.reception!=GpsReception::Fix) || !std::isfinite(fix.latitude) || !std::isfinite(fix.longitude))return viewingLogPoint(screen_)?map::Error::InvalidInput:map::Error::NoFix;
     return map::Error::None;
@@ -54,7 +54,7 @@ void GpsApplication::processMap() {
     const auto now=taskTimeMs();
     const bool visible=!data_.boot.maintenance && showingMap(screen_,data_) && mode_==DisplayMode::View;
     const auto available=mapAvailability();
-    if(gpsState().map_session_.token && (!visible || gpsState().map_session_.screen_generation!=generation_ || gpsState().map_session_.dataset_generation!=data_.dataset.generation || !data_.settings.dataset))gpsState().map_session_close_=true;
+    if(gpsState().map_session_.token && (!visible || gpsState().map_session_.screen_generation!=generation_ || gpsState().map_session_.dataset_generation!=data_.dataset.generation || available==map::Error::NoCard || available==map::Error::NoDataset))gpsState().map_session_close_=true;
     if(gpsState().map_request_.token && (!visible || available!=map::Error::None || gpsState().map_request_.screen_generation!=generation_ || gpsState().map_request_.dataset_generation!=data_.dataset.generation || gpsState().map_request_.scale!=data_.map.scale))gpsState().map_cancel_=true;
     if(gpsState().map_cancel_ && gpsState().map_request_.token) {
         if(gpsState().map_storage_owned_) {
@@ -103,7 +103,7 @@ void GpsApplication::processMap() {
     if(!gpsState().map_request_.token && inside && (!region_known || data_.place_region==work.info.region)) {
         mapState(false,map::Error::None);return;
     }
-    if(gpsState().map_request_.token || static_cast<int32_t>(now-work.retry_at)<0 || gpsState().place_flow_.pending() || gpsState().place_borrow_.token || data_.storage.busy || gpsState().dataset_waiting_ || gpsState().dataset_check_waiting_ || browse_waiting_)return;
+    if(gpsState().map_request_.token || static_cast<int32_t>(now-work.retry_at)<0 || gpsState().place_flow_.pending() || gpsState().place_request_.token || data_.storage.busy || gpsState().dataset_waiting_ || gpsState().dataset_check_waiting_ || browse_waiting_)return;
     if(++gpsState().map_token_==0)++gpsState().map_token_;
     gpsState().map_request_={};gpsState().map_request_.token=gpsState().map_token_;gpsState().map_request_.screen_generation=generation_;
     gpsState().map_request_.dataset_generation=data_.dataset.generation;gpsState().map_request_.sample_seq=viewingLogPoint(screen_)?data_.browse().index+1:data_.gps.sample_seq;
@@ -124,6 +124,7 @@ void GpsApplication::processMap() {
         gpsState().map_cancel_=true;work.retry_at=now+config::MapViewRetryMs;return;
     }
     gpsState().map_storage_owned_=true;
+    gpsState().place_started_last_=false;
     if(!gpsState().map_request_.reuse)gpsState().map_session_ready_=false;
     gpsState().map_session_=gpsState().map_request_;
     mapState(true,map::Error::None);

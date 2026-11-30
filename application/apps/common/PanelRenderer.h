@@ -1,5 +1,4 @@
 #pragma once
-#include <cstring>
 #include "../../task/ui/UiFrameBuffer.h"
 #include "../../task/ui/PixelFont.h"
 #include "../../wifi/WifiQrCode.h"
@@ -13,15 +12,12 @@ public:
  void draw(const WifiUiModel& model,const wifi::QrCode& qr);
  void draw(const UsbUiModel& model);
 private:
- void text(int x,int y,const char* s,uint16_t color=TFT_WHITE){font_.draw(frame_,x,y,s,TextRole::UI,color);}
- void valueText(int l,int right,int y,const char* s,uint16_t color=TFT_WHITE){if(int(std::strlen(s))*8>right-l)s="OVR";text(right-int(std::strlen(s))*8,y,s,color);}
- void arrow(int x,int y,UiKey direction,bool enabled);
+ void beginFrame(uint8_t brightness, bool dimmed);
+ void text(int x, int y, const char* text, uint16_t color = TFT_WHITE);
  void header(BatteryStatus battery,bool active);
  void dialog(const ChoiceDialog& dialog,UiLanguage language);
- template<class Model>void present(const Model& model,bool wifi);
- void drawUsb(const UsbUiModel& model);
- void drawWifi(const WifiUiModel& model);
+ template<class Model>void present(const Model& model);
  void drawClock(const ClockEntryModel& model, UiLanguage language);
- M5GFX& display_;UiCanvas frame_;PixelFont font_;const wifi::QrCode* wifi_qr_=nullptr;
+ M5GFX& display_;UiCanvas frame_;PixelFont font_;
 };
 }

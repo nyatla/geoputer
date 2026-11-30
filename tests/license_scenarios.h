@@ -15,13 +15,15 @@ inline void licenseCheck(bool value, const char* message) {
 // non-overlapping pages so every document line reaches the physical renderer.
 template <typename Paint>
 void exerciseLicenses(GpsUiModel& ui, Paint paint) {
+    UiData data{};
     SetUiScreen command{};
+    command.data = data;
     command.screen = ScreenId::Settings;
     command.mode = DisplayMode::View;
     command.generation = 1;
-    command.data.revision = 1;
-    command.data.settings = defaultSettings();
-    command.data.storage.settings_state = SettingsState::Defaults;
+    data.revision = 1;
+    data.settings = defaultSettings();
+    data.storage.settings_state = SettingsState::Defaults;
     uint32_t now = 1000;
     licenseCheck(ui.setScreen(command) == OperationStatus::Ok, "set Settings");
     auto key = [&](UiKey value) { now += 10; ui.keyPressed(value, now); ui.tick(now); };
@@ -64,17 +66,19 @@ void exerciseLicenses(GpsUiModel& ui, Paint paint) {
             const size_t expected = pass == 0 ? step : last - step;
             licenseCheck(ui.licenseOffset() == expected, "scroll offset matches every step");
             if (step % 17 == 0) {
-                ++update.data.revision;
-                ++update.data.gps.revision;
-                update.data.gps.reception = step % 2 ? GpsReception::NoFix : GpsReception::NoData;
-                update.data.storage.busy = (step % 3 == 0);
-                std::strcpy(update.data.message, "STORAGE TEST");
-                update.data.message_at_ms = now;
+                ++data.revision;
+                ++data.gps.revision;
+                data.gps.reception = step % 2 ? GpsReception::NoFix : GpsReception::NoData;
+                data.storage.busy = (step % 3 == 0);
+                std::strcpy(data.message, "STORAGE TEST");
+                data.message_at_ms = now;
                 licenseCheck(ui.updateContent(update) == OperationStatus::Ok, "accept asynchronous status data");
                 licenseCheck(ui.licenseOffset() == expected && ui.snapshot().page == SettingsPage::Licenses,
                              "GPS/storage updates preserve license position");
                 auto stale = update;
-                --stale.data.revision;
+                UiData stale_data = data;
+                --stale_data.revision;
+                stale.data = stale_data;
                 licenseCheck(ui.updateContent(stale) == OperationStatus::StaleContent, "reject stale content while reading");
             }
             for (const auto ignored : {UiKey::Enter, UiKey::OpenSettings}) key(ignored);
@@ -97,9 +101,9 @@ void exerciseLicenses(GpsUiModel& ui, Paint paint) {
         key(UiKey::Down);
         paint(ui);
     }
-    ui.tick(now + ScreenTimeouts[update.data.settings.screen_timeout] * 1000u - 1u);
+    ui.tick(now + ScreenTimeouts[data.settings.screen_timeout] * 1000u - 1u);
     licenseCheck(ui.snapshot().action.kind == ActionKind::None, "reading remains active until idle deadline");
-    now += ScreenTimeouts[update.data.settings.screen_timeout] * 1000u;
+    now += ScreenTimeouts[data.settings.screen_timeout] * 1000u;
     ui.tick(now);
     const auto sleep = ui.snapshot().action;
     licenseCheck(sleep.kind == ActionKind::Sleep, "reading follows the configured screen timeout");

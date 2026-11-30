@@ -13,10 +13,6 @@
 
 namespace geoputer {
 
-namespace {
-constexpr uint32_t ClockAcquisitionTimeoutMs = 10000;
-}
-
 bool GpsApplication::beginClock() {
     if (!notifications_.initialize() || !results_.initialize() || !ui_.initialize()) return false;
     ui_.setPowerMode(BootMode::GpsLogger);
@@ -39,7 +35,7 @@ bool GpsApplication::beginClock() {
     StorageRequest storage_request{};
     storage_request.kind = MessageKind::InitializeStorage;
     storage_started_ = storage_.initialize() && storage_.start("Storage", 12288, 1);
-    if (!storage_started_ || !callTask(TaskId::Storage, storage_.inbox(), storage_request, result) || result.status != OperationStatus::Ok) {
+    if (!callTask(TaskId::Storage, storage_.inbox(), storage_request, result) || result.status != OperationStatus::Ok) {
         message("STORAGE UNAVAILABLE");
         data_.boot.set(BootItem::Settings, BootCheckState::Failed, "NO STORE");
         gpsState().boot_stage_ = BootStage::NeedClock;
@@ -70,7 +66,8 @@ bool GpsApplication::beginMode() {
     bootChanged();
     StorageRequest request{};request.kind=MessageKind::ActivateStorage;
     SyncReturn result{};
-    if (!storage_started_ || !callTask(TaskId::Storage,storage_.inbox(),request,result) || result.status!=OperationStatus::Ok) {
+    if (!callTask(TaskId::Storage,storage_.inbox(),request,result) || result.status!=OperationStatus::Ok) {
+        data_.storage.card_state=CardState::Failed;
         data_.boot.set(BootItem::SD,BootCheckState::Failed,"NO STORE");
         gpsState().boot_stage_=BootStage::SelectMode;
     } else {
@@ -192,18 +189,14 @@ bool GpsApplication::awaitSyncResult(SyncSendResult sent, SyncReturn& result) {
 bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult action_result) {
     if(!mode_started_ && target!=ScreenId::Boot && target!=ScreenId::Settings)return false;
     const auto previous=screen_;
+    AppUiData frame = data_;
+    prepareScreenView(frame,target,previous);
     UiRequest request{};
     request.kind = MessageKind::SetUiScreen;
-    auto& command = request.payload.screen;
-    command.screen = target;
-    command.mode = DisplayMode::View;
-    command.generation = generation_ + 1;
-    command.data = data_;
-    prepareScreenView(command.data,target,previous);
-    command.processed_action_id = action_id;
-    command.action_result = action_result;
-    command.clock_required=target==ScreenId::Settings && !mode_started_;
-    const uint32_t sent_revision = command.data.revision;
+    new (&request.payload.screen) SetUiScreen{
+        target, DisplayMode::View, generation_ + 1, frame, action_id, action_result,
+        target==ScreenId::Settings && !mode_started_};
+    const uint32_t sent_revision = frame.revision;
     SyncReturn result{};
     if (!callUi(request, result) || result.status != OperationStatus::Ok) return false;
     // Commit working-resource ownership only after UI accepts the screen.
@@ -221,7 +214,7 @@ bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult
     ++generation_;
     if (target == ScreenId::LivePlace || target == ScreenId::Map || viewingLogPoint(target)) refreshPlace();
     ui_data_dirty_ = data_.revision != sent_revision;
-    if (action_id) last_processed_action_ = action_id;
+    if (action_id) last_ui_action_ = {action_id, action_result};
     Console.printf("[APP] screen=%s generation=%lu action=%lu stack_free=%u\n",
                   target==ScreenId::Menu ? "Menu" : target==ScreenId::Map ? "Map" : target == ScreenId::LivePlace ? "LivePlace" : target == ScreenId::Boot ? "Boot" : target==ScreenId::Logs?"Logs":target==ScreenId::LogPoint?"LogPoint":target==ScreenId::LogProperties?"LogProperties":target==ScreenId::LogStatistics?"LogStatistics":target==ScreenId::GpsLogger?"GpsLogger":"Settings",
                   static_cast<unsigned long>(generation_), static_cast<unsigned long>(action_id),
@@ -231,6 +224,16 @@ bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult
 
 void GpsApplication::handleNotification(const AppNotification& event) {
 
+    if(event.source==TaskId::Storage && event.kind==MessageKind::AlarmRegionReady) {
+        auto& state=gpsState();
+        const auto& request=state.place_request_;
+        if(state.place_queued_ && !state.place_alarm_seen_ && request.alarm_sample &&
+           request.include_name && event.request_id==request.token) {
+            state.place_alarm_seen_=true;
+            completeAlarmSample(request,PlaceState::Ready,event.payload.alarm_region);
+        }
+        return;
+    }
     if(event.source==TaskId::Storage && event.kind==MessageKind::LogExportProgress) {
         if(screen_==ScreenId::LogExport && data_.hasBrowse()) {
             auto& view=data_.editBrowse();
@@ -282,7 +285,10 @@ void GpsApplication::handleNotification(const AppNotification& event) {
         }
 
         if (completed.read_kind == StorageReadKind::DatasetBrowser) { completeDataset(completed.dataset); return; }
-        if(completed.read_kind==StorageReadKind::LogBrowse) { completeBrowser(completed.logs); return; }
+        if(completed.read_kind==StorageReadKind::LogBrowse) {
+            if (completed.logs) completeBrowser(*completed.logs);
+            return;
+        }
         if (completed.read_kind == StorageReadKind::Log) { gpsState().log_retry_at_ = taskTimeMs(); return; }
         if (completed.read_kind == StorageReadKind::Dataset) {
             if (completed.request_id != gpsState().dataset_check_waiting_) return;
@@ -299,15 +305,23 @@ void GpsApplication::handleNotification(const AppNotification& event) {
             return;
         }
         if (completed.read_kind == StorageReadKind::Settings && gpsState().boot_stage_ == BootStage::WaitSettings && completed.request_id == BootSettingsRequest) {
-            data_.boot.settings(completed.snapshot.settings_state);
-            gpsState().boot_stage_ = BootStage::NeedClock;
+            if(event.kind==MessageKind::ReadFailed && completed.place.state==PlaceState::Waiting) {
+                gpsState().boot_stage_=BootStage::NeedSettings;
+            } else {
+                data_.boot.settings(completed.snapshot.settings_state);
+                gpsState().boot_stage_=BootStage::NeedClock;
+            }
             bootChanged();
             return;
         }
         if (completed.read_kind == StorageReadKind::Place) {
             // Only stage completion here: this handler also runs while another
             // synchronous call is waiting. UI commands run later in processPlace.
-            if(gpsState().place_queued_ && gpsState().place_borrow_.alarm_sample?completed.request_id==gpsState().place_borrow_.token:gpsState().place_flow_.owns(completed.request_id) && samePlaceRequest(gpsState().place_borrow_,completed.place.request))gpsState().place_completion_ready_=true;
+            auto& state=gpsState();
+            if(state.place_queued_ && completed.request_id==state.place_request_.token &&
+               samePlaceRequest(state.place_request_,completed.place.request)) {
+                state.place_completion_ready_=true;
+            }
             return;
         }
         const bool boot_setup=gpsState().boot_stage_==BootStage::WaitSdOperation &&
@@ -325,17 +339,13 @@ void GpsApplication::handleNotification(const AppNotification& event) {
             return;
         }
         if (!completed.snapshot.operation_ok) {
-            if(completed.snapshot.operation==StorageOperation::SaveAlarm || completed.snapshot.operation==StorageOperation::ReloadAlarm)
-                message(alarm::stateName(completed.snapshot.alarm.state));
-            else if (completed.snapshot.operation == StorageOperation::EnterUsbMode || completed.snapshot.operation == StorageOperation::EnterWifiMode)
+            if (completed.snapshot.operation == StorageOperation::EnterUsbMode || completed.snapshot.operation == StorageOperation::EnterWifiMode)
                 message("MODE SWITCH FAILED");
             else message(completed.snapshot.operation == StorageOperation::SaveSettings || completed.operation_id == 0
                         ? "SETTINGS ERROR" : "SD OPERATION FAILED");
         } else if (completed.snapshot.operation == StorageOperation::EnterUsbMode || completed.snapshot.operation == StorageOperation::EnterWifiMode) {
             restart_pending_ = true;
-        } else if(completed.snapshot.operation==StorageOperation::SaveAlarm) message("ALERT SETTINGS SAVED");
-        else if(completed.snapshot.operation==StorageOperation::ReloadAlarm) message(alarm::stateName(completed.snapshot.alarm.state));
-        else if (completed.snapshot.operation == StorageOperation::SaveSettings) message("SETTINGS SAVED");
+        } else if (completed.snapshot.operation == StorageOperation::SaveSettings) message("SETTINGS SAVED");
         else if (completed.snapshot.operation == StorageOperation::Unmount) message("SAFE TO REMOVE SD");
         else if (completed.snapshot.operation == StorageOperation::Format) restart_pending_ = true;
         else if (completed.snapshot.operation == StorageOperation::Remount) { gpsState().dataset_check_needed_ = true; message("SD MOUNTED"); refreshPlace(); }
@@ -344,11 +354,10 @@ void GpsApplication::handleNotification(const AppNotification& event) {
         const auto old_state = data_.gps.reception;
         const bool had_fix = data_.gps.fix.valid;
         if (!applyGpsSnapshot(data_.gps, event.payload.gps)) return;
-        if(clock_acquire_pending_ && data_.gps.sample_at_ms-clock_acquire_started_ms_<ClockAcquisitionTimeoutMs &&
-           data_.gps.sample_seq!=clock_acquire_seq_ &&
-           (data_.gps.fix.fields & GpsTime) && data_.gps.fix.utc_epoch_ms!=UINT64_MAX) {
-            clock_sample_utc_ms_=data_.gps.fix.utc_epoch_ms;
-            clock_sample_at_ms_=data_.gps.sample_at_ms;
+        const auto clock_sample=GpsClockSample::from(data_.gps);
+        if(clock_acquire_pending_ && clock_sample.follows(clock_acquire_started_ms_,clock_acquire_seq_)) {
+            clock_sample_utc_ms_=clock_sample.utc_ms;
+            clock_sample_at_ms_=clock_sample.at_ms;
             clock_acquire_ready_=true;
         }
         if ((!data_.gps.fix.valid || !had_fix) && !viewingLogPoint(screen_)) refreshPlace();
@@ -366,15 +375,11 @@ void GpsApplication::handleNotification(const AppNotification& event) {
 }
 
 bool GpsApplication::publishUiContent(uint32_t action_id, ActionResult action_result) {
+    const AppUiData frame = data_;
     UiRequest request{};
     request.kind = MessageKind::UpdateUiContent;
-    auto& command = request.payload.update;
-    command.mode = mode_;
-    command.generation = generation_;
-    command.data = data_;
-    command.processed_action_id = action_id;
-    command.action_result = action_result;
-    const uint32_t sent_revision = data_.revision;
+    new (&request.payload.update) UpdateUiContent{mode_, generation_, frame, action_id, action_result};
+    const uint32_t sent_revision = frame.revision;
     SyncReturn result{};
     const bool accepted = callUi(request, result) && result.status == OperationStatus::Ok;
     // A newer GPS notification may arrive while this update's result is awaited.
@@ -400,8 +405,9 @@ bool GpsApplication::readUiSnapshot(UiSnapshot& content) {
 }
 
 void GpsApplication::finishUiAction(uint32_t action_id,bool accepted) {
-    last_processed_action_=action_id;
-    if(!publishUiContent(action_id,accepted?ActionResult::Applied:ActionResult::Rejected))ui_changed_=true;
+    const auto result = accepted ? ActionResult::Applied : ActionResult::Rejected;
+    last_ui_action_ = {action_id, result};
+    if (!publishUiContent(action_id, result)) ui_changed_ = true;
 }
 
 void GpsApplication::readUiContent() {
@@ -418,8 +424,8 @@ void GpsApplication::readUiContent() {
         if (!publishUiContent(action.action_id, ActionResult::Rejected)) ui_changed_ = true;
         return;
     }
-    if (action.action_id == last_processed_action_) {
-        if (!publishUiContent(action.action_id, ActionResult::Applied)) ui_changed_ = true;
+    if (action.action_id == last_ui_action_.id) {
+        if (!publishUiContent(action.action_id, last_ui_action_.result)) ui_changed_ = true;
         return;
     }
 
@@ -455,16 +461,9 @@ void GpsApplication::readUiContent() {
     }
 
 
-    if(action.kind==ActionKind::SilenceAlarm) {
-        stopAlarm();setDisplayMode(DisplayMode::View);
-        finishUiAction(action.action_id,true);
-        return;
-    }
-    if(screen_==ScreenId::Settings && content.page==SettingsPage::Alarm && mode_==DisplayMode::View && (action.kind==ActionKind::SaveAlarm || action.kind==ActionKind::ReloadAlarm || action.kind==ActionKind::PreviewAlarm)) {
-        const bool accepted=action.kind==ActionKind::PreviewAlarm?
-            (data_.storage.alarm.usable() && action.alarm_identity==data_.storage.alarm.identity &&
-             alarm::valid(action.alarm_settings,data_.storage.alarm.depth) && playAlarm(action.alarm_settings,true)):operateStorage(action);
-        finishUiAction(action.action_id,accepted);
+    if(screen_==ScreenId::Settings && content.page==SettingsPage::Alarm && mode_==DisplayMode::View && action.kind==ActionKind::PreviewAlarm) {
+        const auto& candidate=action.settings.alert;
+        finishUiAction(action.action_id,!data_.storage.nvs_error && alarm::valid(candidate) && playAlarm(candidate,true));
         return;
     }
     if(action.kind==ActionKind::MapScale) {
@@ -558,7 +557,7 @@ void GpsApplication::readUiContent() {
         finishUiAction(action.action_id,accepted);
         return;
     }
-    if (screen_ == ScreenId::Settings && mode_ == DisplayMode::View && ((action.kind == ActionKind::SaveSettings && content.page == SettingsPage::Operation) || (action.kind == ActionKind::ResetSettings && content.page == SettingsPage::Reset && action.confirmed) || (action.kind == ActionKind::Storage && content.page == SettingsPage::Storage))) {
+    if (screen_ == ScreenId::Settings && mode_ == DisplayMode::View && ((action.kind == ActionKind::SaveSettings && (content.page == SettingsPage::Operation || content.page == SettingsPage::Alarm)) || (action.kind == ActionKind::ResetSettings && content.page == SettingsPage::Reset && action.confirmed) || (action.kind == ActionKind::Storage && content.page == SettingsPage::Storage))) {
         const bool accepted = operateStorage(action);
         finishUiAction(action.action_id,accepted);
         return;
@@ -577,12 +576,10 @@ void GpsApplication::readUiContent() {
     if(action.kind==ActionKind::Browse && isLogBrowser(screen_) && mode_==DisplayMode::View) {
         const auto before=generation_;
         const bool accepted=operateBrowser(action);
-        if(before==generation_)finishUiAction(action.action_id,accepted);
-        else last_processed_action_=action.action_id;
+        if (before == generation_) finishUiAction(action.action_id, accepted);
         return;
     }
-    const bool valid = !data_.boot.maintenance && action.kind == ActionKind::ChangeScreen && content.screen == screen_ &&
-                       action.screen_generation == generation_ && content.screen_generation == generation_ &&
+    const bool valid = mode_started_ && !data_.boot.maintenance && action.kind == ActionKind::ChangeScreen &&
                        ((screen_ == ScreenId::Boot && data_.boot.complete && action.target == ScreenId::LivePlace) ||
                         (rootScreenTransition(screen_, content.page, action.target) && !data_.browse().deleting) ||
                         (screen_==ScreenId::LogProperties && action.target==ScreenId::Logs) ||
@@ -590,14 +587,10 @@ void GpsApplication::readUiContent() {
                         (screen_==ScreenId::LogExport && data_.browse().export_job.phase!=ExportPhase::Running &&
                          action.target==(data_.browse().export_from_properties?ScreenId::LogProperties:ScreenId::Logs)) ||
                         (screen_==ScreenId::LogStatistics && action.target==(data_.browse().statistics_from_point?ScreenId::LogPoint:ScreenId::LogProperties)));
-    if (valid && mode_started_ && action.action_id != last_processed_action_) {
+    if (valid) {
         if (!setScreen(action.target, action.action_id, ActionResult::Applied)) ui_changed_ = true;
     } else {
-        // Acknowledge a rejected or already-processed action without executing it again.
-        if (!publishUiContent(action.action_id,
-                              action.action_id == last_processed_action_ ? ActionResult::Applied : ActionResult::Rejected)) {
-            ui_changed_ = true;
-        }
+        finishUiAction(action.action_id, false);
     }
 }
 
@@ -623,7 +616,6 @@ void GpsApplication::applyStorage(const StorageSnapshot& state) {
     if (applyLogSnapshot(data_.storage.log, log) || (log.revision && log.revision == data_.storage.log.revision)) data_.storage.log_result = log_result;
     applyActivity(data_.storage.rg, rg);
     applyActivity(data_.storage.sd, sd);
-    if (old_card != state.card_state && state.card_state == CardState::Mounted) { refreshPlace(); }
     if (state.settings_state == SettingsState::Defaults || state.settings_state == SettingsState::Loaded || state.settings_state == SettingsState::Saved || (state.dataset_failure.revision && !state.settings.dataset)) {
         data_.settings = state.settings;
         setSystemClockMode(data_.settings.clock_mode);
@@ -632,16 +624,23 @@ void GpsApplication::applyStorage(const StorageSnapshot& state) {
     if (!data_.settings.dataset) {
         data_.dataset.state = PlaceState::Unselected;
         if (old_dataset || data_.place_state != PlaceState::Unselected) refreshPlace();
+    } else if (state.card_state!=CardState::Mounted) {
+        if(data_.dataset.state!=PlaceState::NoCard || old_card!=state.card_state || !old_dataset) {
+            data_.dataset={PlaceState::NoCard,0,config::MaxDatasetChunks,data_.dataset.generation};
+            refreshPlace();
+        }
+    } else if (old_card!=CardState::Mounted) {
+        data_.dataset={PlaceState::Waiting,0,config::MaxDatasetChunks,data_.dataset.generation};
+        refreshPlace();
     }
     ++data_.revision;
     ui_data_dirty_ = true;
 }
 
 bool GpsApplication::operateStorage(const UiAction& action) {
-
+    if (!storage_started_) { message("STORAGE UNAVAILABLE"); return false; }
     if (gpsState().dataset_applying_ || data_.storage.busy || storage_operation_id_) { message("STORAGE BUSY"); return false; }
     const bool saving = action.kind == ActionKind::SaveSettings || action.kind == ActionKind::ResetSettings;
-    const bool alarm_operation=action.kind==ActionKind::SaveAlarm || action.kind==ActionKind::ReloadAlarm;
     const auto value = action.kind == ActionKind::ResetSettings ? defaultSettings() : action.settings;
     if (action.kind == ActionKind::ResetSettings && (data_.settings.dataset || data_.settings.wordbook_language[0])) {
         DatasetRequest reset{}; reset.action = DatasetAction::Clear; reset.reset_settings = true;
@@ -650,20 +649,16 @@ bool GpsApplication::operateStorage(const UiAction& action) {
     if (saving && (!validSettings(value) || value.gps_mode != 0 || value.dataset != data_.settings.dataset || std::strcmp(value.wordbook_language, data_.settings.wordbook_language))) {
         message("SETTING NOT AVAILABLE"); return false;
     }
-    if (!saving && !alarm_operation && (data_.storage.log.open || data_.storage.log.closing || data_.storage.log.buffered || gpsState().log_control_.action_id)) {
+    if (!saving && (data_.storage.log.open || data_.storage.log.closing || data_.storage.log.buffered || gpsState().log_control_.action_id)) {
         message("STOP LOGGER FIRST"); return false;
     }
-    if (!saving && !alarm_operation && (action.storage_operation == StorageOperation::None || action.storage_operation == StorageOperation::SaveSettings || (action.storage_operation == StorageOperation::Format && !action.confirmed))) {
+    if (!saving && (action.storage_operation == StorageOperation::None || action.storage_operation == StorageOperation::SaveSettings || (action.storage_operation == StorageOperation::Format && !action.confirmed))) {
         message("INVALID SD OPERATION"); return false;
     }
     StorageRequest request{};
     request.kind = saving ? MessageKind::SaveSettings : MessageKind::OperateStorage;
     request.payload.storage_command = {saving ? StorageOperation::SaveSettings : action.storage_operation,
                                        saving?value:data_.settings, action.action_id, action.confirmed};
-    if(alarm_operation) {
-        auto& command=request.payload.storage_command;command.operation=action.kind==ActionKind::SaveAlarm?StorageOperation::SaveAlarm:StorageOperation::ReloadAlarm;
-        command.alarm_settings=action.alarm_settings;command.alarm_identity=action.alarm_identity;
-    }
     SyncReturn result{};
     storage_operation_id_ = action.action_id;
     if (!callTask(TaskId::Storage, storage_.inbox(), request, result) || result.status != OperationStatus::Ok) {
@@ -672,7 +667,6 @@ bool GpsApplication::operateStorage(const UiAction& action) {
         return false;
     }
     applyStorage(result.storage);
-    if (saving) { data_.settings = value; ++data_.revision; ui_data_dirty_ = true; }
     if (storage_operation_id_) message(saving ? "SAVING SETTINGS..." : "SD WORKING...");
     return true;
 }
@@ -681,35 +675,53 @@ void GpsApplication::refreshPlace() {
 
     gpsState().place_flow_.refresh();
     clearPlacePresentation(data_, !data_.settings.dataset ? PlaceState::Unselected :
+                           data_.storage.card_state != CardState::Mounted ? PlaceState::NoCard :
                            datasetInactive(data_.dataset.state) ? data_.dataset.state :
-                           !displayedFix(screen_,data_).valid ? PlaceState::NoFix :
-                           data_.storage.card_state != CardState::Mounted ? PlaceState::NoCard : PlaceState::Waiting);
+                           !displayedFix(screen_,data_).valid ? PlaceState::NoFix : PlaceState::Waiting);
     ++data_.revision;
     ui_data_dirty_ = true;
 }
 
 bool GpsApplication::canSearchPlace() const {
-    return data_.settings.dataset && !data_.boot.maintenance && (screen_ == ScreenId::LivePlace || screen_ == ScreenId::Map ||
+    return canRequestRegion() && !data_.boot.maintenance && (screen_ == ScreenId::LivePlace || screen_ == ScreenId::Map ||
             (viewingLogPoint(screen_) && data_.browse().point_loaded && !data_.browse().loading && data_.browse().error==LogReadError::None)) &&
-           mode_ == DisplayMode::View && displayedFix(screen_,data_).valid && !browse_waiting_ &&
-           !gpsState().map_request_.token && !gpsState().place_borrow_.token &&
-           data_.storage.card_state == CardState::Mounted && !data_.storage.busy &&
-           data_.dataset.state == PlaceState::Ready && !gpsState().dataset_check_needed_ && !gpsState().dataset_check_waiting_;
+           mode_ == DisplayMode::View && displayedFix(screen_,data_).valid;
+}
+
+bool GpsApplication::canRequestRegion() const {
+    const auto& state=gpsState();
+    return storage_started_ && data_.settings.dataset && data_.storage.card_state==CardState::Mounted &&
+           data_.dataset.state==PlaceState::Ready && !data_.storage.busy && !browse_waiting_ &&
+           !state.place_request_.token && !state.map_request_.token && !state.dataset_pending_ && !state.dataset_waiting_ &&
+           !state.dataset_check_needed_ && !state.dataset_check_waiting_;
 }
 
 void GpsApplication::requestPlace() {
-    if (!canSearchPlace()) return;
-    const auto& fix=displayedFix(screen_,data_);
-    const uint32_t sample=viewingLogPoint(screen_)?data_.browse().index+1:data_.gps.sample_seq;
-    if (gpsState().place_flow_.sameCell(fix,data_.dataset.unit_inv_x,data_.dataset.unit_inv_y)) {
+    if(!canRequestRegion())return;
+    auto& state=gpsState();
+    const bool replay=viewingLogPoint(screen_);
+    const auto& displayed=displayedFix(screen_,data_);
+    const uint32_t displayed_sample=replay?data_.browse().index+1:data_.gps.sample_seq;
+    bool show_name=canSearchPlace();
+    if(show_name && state.place_flow_.sameCell(displayed,data_.dataset.unit_inv_x,data_.dataset.unit_inv_y)) {
         // The area is already known: keep the main-screen coordinates current
         // without reading code pixels, touching the name LRU or issuing SD work.
-        if(data_.place_fix.latitude!=fix.latitude || data_.place_fix.longitude!=fix.longitude) {
-            data_.place_fix=fix;++data_.revision;ui_data_dirty_=true;
+        if(data_.place_fix.latitude!=displayed.latitude || data_.place_fix.longitude!=displayed.longitude) {
+            data_.place_fix=displayed;++data_.revision;ui_data_dirty_=true;
         }
-        return;
+        show_name=false;
     }
-    if (gpsState().place_flow_.waitMs(sample) != 0) return;
+    show_name=show_name && state.place_flow_.waitMs(displayed_sample)==0;
+    bool check_alarm=alarmAvailable() && data_.gps.sample_seq && state.alarm_sample_seq_!=data_.gps.sample_seq;
+    if(replay && show_name && check_alarm) {
+        // Replay and the live alarm use different coordinates. Let each proceed
+        // on its own turn when both have pending fixes.
+        if(state.place_last_replay_)show_name=false;
+        else check_alarm=false;
+    }
+    if(!show_name && !check_alarm)return;
+    const auto& fix=show_name?displayed:data_.gps.fix;
+    const uint32_t sample=show_name?displayed_sample:data_.gps.sample_seq;
     StorageRequest request{};
     request.kind = MessageKind::SearchPlace;
     request.source = TaskId::Application;
@@ -718,17 +730,30 @@ void GpsApplication::requestPlace() {
     request.sent_at_ms = taskTimeMs();
     auto& search=request.payload.place_request;
     search={generation_,sample,fix};search.token=request.request_id;
-    search.dataset_generation=data_.dataset.generation;search.work_bytes=config::IndexReadBufferBytes;
+    search.dataset_generation=data_.dataset.generation;
+    search.alarm_sample=check_alarm;
+    search.include_name=show_name;
+    if(check_alarm) {
+        search.alarm_revision=state.alarm_revision_;
+        search.neighborhood=data_.settings.alert.judgement!=alarm::Judgement::Immediate;
+    }
+    search.work_bytes=config::IndexReadBufferBytes;
     if(!placeUiCommand(MessageKind::BeginPlaceSearch,search,&search.buffer))return;
-    gpsState().place_borrow_=search;gpsState().place_queued_=gpsState().place_discard_=false;
     // A queue-full or changed dataset still leaves a loan to return to UI.
     if(search.dataset_generation!=data_.dataset.generation || sendSpeculative(storage_.inbox(),request)!=SpeculativeResult::Queued) {
-        gpsState().place_completion_ready_=true;gpsState().place_discard_=true;return;
+        state.place_request_=search;state.place_queued_=false;
+        state.place_completion_ready_=state.place_discard_=true;
+        return;
     }
-    gpsState().place_completion_ready_=false;gpsState().place_queued_=true;
-    gpsState().place_flow_.sent(request.request_id,search);
-    beginPlacePresentation(data_,search);
-    ++data_.revision;ui_data_dirty_=true;
+    state.place_request_=search;state.place_queued_=true;
+    state.place_completion_ready_=state.place_discard_=false;
+    state.place_started_last_=true;state.place_last_replay_=replay && show_name;
+    if(check_alarm)state.alarm_sample_seq_=search.sample_seq;
+    if(show_name) {
+        state.place_flow_.sent(request.request_id,search);
+        beginPlacePresentation(data_,search);
+        ++data_.revision;ui_data_dirty_=true;
+    }
 }
 
 bool GpsApplication::placeUiCommand(MessageKind kind,const PlaceRequest& request,map::BufferLease* buffer) {
@@ -740,38 +765,47 @@ bool GpsApplication::placeUiCommand(MessageKind kind,const PlaceRequest& request
 }
 
 void GpsApplication::processPlace() {
-    if(!gpsState().place_borrow_.token || !gpsState().place_completion_ready_)return;
-    if(gpsState().place_borrow_.alarm_sample) {completeAlarmSample();return;}
-    if(!gpsState().place_queued_) {
-        if(!placeUiCommand(MessageKind::DiscardPlaceSearch,gpsState().place_borrow_))return;
-    } else {
-        // Reader use ended before Storage sent completion. Copy the fixed-size
-        // result before UI commit destroys it and returns the workspace.
-        const PlaceResult place=*placeResultMemory(gpsState().place_borrow_);
-        const bool valid=samePlaceRequest(place.request,gpsState().place_borrow_);
-        const bool accepted=valid && applyDatasetInfo(data_.dataset,place.dataset);
-        const bool current=valid && gpsState().place_flow_.accepts(gpsState().place_borrow_.token,place.request.screen_generation,generation_);
-        const bool publish=!gpsState().place_discard_ && current && accepted && !datasetInactive(data_.dataset.state) &&
-            !datasetInactive(place.state) && mode_==DisplayMode::View &&
-            (screen_==ScreenId::LivePlace || screen_==ScreenId::Map || viewingLogPoint(screen_)) && displayedFix(screen_,data_).valid &&
-            (!viewingLogPoint(screen_) || (!data_.browse().loading && place.request.sample_seq==data_.browse().index+1));
-        bool committed=false;
-        if(publish)committed=placeUiCommand(MessageKind::CommitPlaceSearch,gpsState().place_borrow_);
+    auto& state=gpsState();
+    if(!state.place_request_.token || !state.place_completion_ready_)return;
+    const auto request=state.place_request_;
+    const auto& result=*placeResultMemory(request);
+    const bool valid=state.place_queued_ && samePlaceRequest(result.request,request);
+    const auto alarm_state=valid?result.state:PlaceState::NotFound;
+    const auto observation=valid?result.alarm:alarm::Observation{};
+    if(state.place_queued_ && request.include_name) {
+        // UI retains the display text. Read the state before the synchronous
+        // commit returns the workspace and ends the result's lifetime.
+        const auto place = placeCompletion(result);
+        const bool has_text = result.lines[0][0] || result.lines[1][0];
+        const bool accepted=valid && place.state!=PlaceState::Waiting && applyDatasetInfo(data_.dataset,place.dataset);
+        const auto canPublish = [&] {
+            const bool replay=viewingLogPoint(screen_);
+            return accepted && !state.place_discard_ &&
+                state.place_flow_.accepts(request.token,request.screen_generation,generation_) &&
+                request.dataset_generation==data_.dataset.generation &&
+                !datasetInactive(data_.dataset.state) && !datasetInactive(place.state) && mode_==DisplayMode::View &&
+                (screen_==ScreenId::LivePlace || screen_==ScreenId::Map || replay) && displayedFix(screen_,data_).valid &&
+                (!replay || (!data_.browse().loading && request.sample_seq==data_.browse().index+1));
+        };
+        const bool committed=canPublish() && placeUiCommand(MessageKind::CommitPlaceSearch,request);
         if(!committed) {
-            gpsState().place_discard_=true;
-            if(!placeUiCommand(MessageKind::DiscardPlaceSearch,gpsState().place_borrow_))return;
+            state.place_discard_=true;
+            if(!placeUiCommand(MessageKind::DiscardPlaceSearch,request))return;
         }
-        gpsState().place_flow_.completed(gpsState().place_borrow_.token,gpsState().place_borrow_.screen_generation,generation_);
-        if(committed) {
-            // Keep App's normal UI snapshot coherent with the UI's commit;
-            // subsequent clock/GPS updates cannot restore an older name.
-            completePlacePresentation(data_,place);
-            Console.printf("[APP] place=%s / %s (%s)\n",data_.place[0],data_.place[1],placeStateName(place.state));
-        } else gpsState().place_flow_.refresh();
-        if(accepted && datasetInactive(data_.dataset.state))refreshPlace();
+        // GPS or Storage notifications may invalidate the result while App
+        // waits for UI. A successful commit already returned the loan.
+        const bool publish=committed && canPublish();
+        state.place_flow_.completed(request.token,request.screen_generation,generation_);
+        if(publish) {
+            applyPlaceState(data_,place,has_text);
+            if constexpr (config::DetailedDiagnostics) Console.printf("[APP] place state=%s\n",placeStateName(place.state));
+        } else if(committed || (accepted && datasetInactive(data_.dataset.state))) {
+            refreshPlace();
+        } else state.place_flow_.refresh();
         ++data_.revision;ui_data_dirty_=true;
-    }
-    gpsState().place_borrow_={};gpsState().place_completion_ready_=gpsState().place_queued_=gpsState().place_discard_=false;
+    } else if(!placeUiCommand(MessageKind::DiscardPlaceSearch,request))return;
+    if(valid && !state.place_alarm_seen_)completeAlarmSample(request,alarm_state,observation);
+    state.place_request_={};state.place_completion_ready_=state.place_queued_=state.place_discard_=state.place_alarm_seen_=false;
 }
 
 void GpsApplication::bootChanged() {
@@ -857,7 +891,10 @@ void GpsApplication::advanceBoot() {
         // Process a pending maintenance key before starting the dataset check.
         if (ui_changed_) return;
     }
-    if (gpsState().boot_stage_ == BootStage::NeedDataset) {
+    if (gpsState().boot_stage_ == BootStage::NeedDataset && !storage_started_) {
+        data_.boot.set(BootItem::Dataset,BootCheckState::Warning,"NO STORE");
+        gpsState().boot_stage_ = BootStage::Complete;
+    } else if (gpsState().boot_stage_ == BootStage::NeedDataset) {
         StorageRequest request{};
         request.kind = MessageKind::CheckDataset;
         request.source = TaskId::Application;
@@ -881,7 +918,9 @@ void GpsApplication::advanceBoot() {
 }
 
 void GpsApplication::processDatasetCheck() {
-    if (!gpsState().dataset_check_needed_ || gpsState().dataset_check_waiting_ || screen_ == ScreenId::Boot || data_.storage.busy || restart_pending_ || gpsState().dataset_applying_) return;
+    if (!gpsState().dataset_check_needed_ || gpsState().dataset_check_waiting_ || screen_ == ScreenId::Boot ||
+        data_.storage.card_state!=CardState::Mounted || data_.storage.busy || restart_pending_ ||
+        gpsState().dataset_applying_ || gpsState().map_request_.token) return;
     StorageRequest request{}; request.kind = MessageKind::CheckDataset; request.source = TaskId::Application;
     if (++gpsState().place_request_id_ == 0) ++gpsState().place_request_id_;
     request.request_id = gpsState().place_request_id_; request.sent_at_ms = taskTimeMs();
@@ -1052,6 +1091,7 @@ void GpsApplication::runOnce() {
         return;
     }
 
+    processAlarm();
     updateLogElapsed();
     processLog();
     if (ui_changed_) {
@@ -1061,11 +1101,16 @@ void GpsApplication::runOnce() {
     processClockAcquisition();
     advanceBoot();
     processDatasetCheck();
-    processAlarm();
-    processBrowser();
-    requestPlace();
-    processMap();
     processReplay();
+    processBrowser();
+    // Both requests use a single Storage worker. Alternate when both can start.
+    if(gpsState().place_started_last_) {
+        processMap();
+        requestPlace();
+    } else {
+        requestPlace();
+        processMap();
+    }
     if (ui_data_dirty_) {
         if (!publishUiContent()) vTaskDelay(pdMS_TO_TICKS(10));
         return;

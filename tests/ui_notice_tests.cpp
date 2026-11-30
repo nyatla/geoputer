@@ -36,11 +36,11 @@ void testUiNotices(){
   check(!std::strcmp(model.screenNameText(),expected),"screen-name overlay stays English under Japanese UI");
   data.settings.language=UiLanguage::English;
  }
- data.settings.dataset=1;data.storage.alarm.dataset=1;data.storage.alarm.depth=4;data.storage.alarm.state=alarm::State::Ready;data.storage.alarm.settings.enabled=true;
+ data.settings.dataset=1;data.dataset.state=PlaceState::Ready;data.storage.card_state=CardState::Mounted;data.settings.alert.enabled=true;
  model.setScreen({ScreenId::LivePlace,DisplayMode::View,generation++,data,0,ActionResult::None});
  check(model.alarmSet()&&!model.alarmRinging(),"valid ON profile shows armed bell even without GPS FIX");
  model.setAudioPreview(true);model.setAudioActive(true);check(!model.alarmRinging(),"tone audition is not an active region alert");
  model.setAudioPreview(false);check(model.alarmRinging(),"real alert changes the bell to ringing");
- model.setAudioActive(false);data.storage.alarm.settings.enabled=false;model.setScreen({ScreenId::LivePlace,DisplayMode::View,generation++,data,0,ActionResult::None});
+ model.setAudioActive(false);data.settings.alert.enabled=false;model.setScreen({ScreenId::LivePlace,DisplayMode::View,generation++,data,0,ActionResult::None});
  check(!model.alarmSet(),"OFF profile hides bell");
 }

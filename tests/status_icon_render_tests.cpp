@@ -20,6 +20,58 @@ constexpr int X=sd_icon::X,Y=sd_icon::Y,W=sd_icon::Width,H=sd_icon::Height;
 static_assert(X-(gps_header::AlarmX+alarm_icon::Width)==2,"bell to SD has a two-pixel gap");
 static_assert(180-(X+W)==2,"SD to battery has a two-pixel gap");
 using Mask=std::array<bool,W*H>;
+
+void clockEntryLayout(bool japanese, int depth) {
+    UiData gps_data{};
+    gps_data.settings=defaultSettings();
+    gps_data.settings.language=japanese?UiLanguage::Japanese:UiLanguage::English;
+    gps_data.settings.clock_mode=SystemClockMode::Manual;
+    gps_data.storage.clock_hint_valid=true;
+    gps_data.storage.clock_hint={2024,1,31,12,34};
+    GpsUiModel gps;
+    check(gps.setScreen({ScreenId::Settings,DisplayMode::View,1,gps_data,0,ActionResult::None,true})==
+          OperationStatus::Ok,"GPS opens the manual clock form");
+    UsbUiData usb_data{};
+    usb_data.settings.language=gps_data.settings.language;
+    usb_data.clock.required=true;
+    usb_data.clock.hint_valid=true;
+    usb_data.clock.hint=gps_data.storage.clock_hint;
+    usb_data.clock.offset_hours=gps_data.settings.utc_offset_hours;
+    UsbUiModel usb;usb.update(usb_data,0);
+    WifiUiData wifi_data{};
+    wifi_data.settings.language=gps_data.settings.language;
+    wifi_data.clock=usb_data.clock;
+    WifiUiModel wifi;wifi.update(wifi_data,0);
+
+    M5GFX display;
+    GpsUiRenderer gps_renderer(display);
+    PanelRenderer panel(display);
+    alignas(4) uint8_t gps_buffer[240*135*2+4]{},panel_buffer[240*135*2+4]{};
+    check(gps_renderer.begin(depth,gps_buffer,sizeof(gps_buffer)) &&
+          panel.begin(panel_buffer,sizeof(panel_buffer),depth),"clock renderers start");
+    wifi::QrCode qr;
+    auto compare=[&] {
+        gps_renderer.draw(gps);
+        const auto pixels=display.pixels;
+        auto same_fields=[&] {
+            for(int y=16;y<108;++y)for(int x=0;x<240;++x)
+                check(display.pixels[y*240+x]==pixels[y*240+x],"clock rows and edited field use the same pixels");
+        };
+        panel.draw(usb);same_fields();
+        const auto usb_pixels=display.pixels;
+        panel.draw(wifi,qr);same_fields();
+        check(display.pixels==usb_pixels,"USB and Wi-Fi clock screens render identically");
+    };
+    compare();
+    for(const auto key:{UiKey::Enter,UiKey::Enter,UiKey::Right,UiKey::Down,UiKey::Enter,UiKey::Left}) {
+        gps.keyPressed(key,100);usb.key(key);wifi.key(key);
+        compare();
+    }
+    check(gps.clockInput().month==2 && gps.clockInput().day==29 &&
+          usb.clockEntry().editor().time.day==29 && wifi.clockEntry().editor().time.day==29,
+          "all clock editors clamp a day that disappears when the month changes");
+}
+
 void checkHeaderName(const M5GFX& display,const GpsUiModel& model) {
     const auto* label=model.screenNameText();const int length=std::strlen(label);
     for(int n=0;n<length;++n)check(label[n]>=32 && label[n]<=126,"screen names stay ASCII in every UI language");
@@ -42,14 +94,19 @@ Mask render(ScreenId screen,int page,bool active,bool japanese,int depth,bool di
         view.point_loaded=true;view.map_mode=page==-1;view.loading=loading;
         view.replay_speed=replay_speed;view.replay_reverse=reverse;view.playing=playing;
         std::strcpy(view.name,"20261026_120000_0.gps.dat");
+        if (screen == ScreenId::LogStatistics) {
+            view.statistics_total = 10;
+            view.statistics.processed = 4;
+        }
     }
     if(screen==ScreenId::Logs) {
         auto& list=data.editBrowse();list.count=2;list.total_files=61;
         list.list_records[0]=3527;list.list_records[1]=99;
         std::strcpy(list.names[0],"20261026_120000_0.gps.dat");std::strcpy(list.names[1],"20261025_120000_0.gps.dat");
     }
-    if(alert){data.settings.dataset=1;data.storage.alarm.dataset=1;data.storage.alarm.depth=4;data.storage.alarm.state=alarm::State::Ready;data.storage.alarm.settings.enabled=true;}
+    if(alert){data.settings.dataset=1;data.dataset.state=PlaceState::Ready;data.storage.card_state=CardState::Mounted;data.settings.alert.enabled=true;}
     GpsUiModel model;if(screen!=ScreenId::UsbStorage)check(model.setScreen({screen,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,"test screen");
+    model.setClockUtc(true, 1000); // The production UI receives this from SystemClock before drawing.
     if(screen==ScreenId::Settings)model.screen_resources_.settings.page=static_cast<SettingsPage>(page);
     model.setBattery(percent,charging,charge_known);model.setAudioActive(sounding);model.tick(notice?200:1200);
     if(dialog) {model.keyPressed(UiKey::GpsControl,1201);check(model.confirming(),"dialog must open");}
@@ -134,6 +191,11 @@ Mask render(ScreenId screen,int page,bool active,bool japanese,int depth,bool di
     }
     if(loading && screen==ScreenId::LogPoint && page!=-1)
         for(int y=75;y<83;++y)for(int x=124;x<232;++x)check(display.pixels[y*240+x]==TFT_BLACK,"READING must be replaced by SD access");
+    if (loading && screen == ScreenId::LogStatistics) {
+        check(display.pixels[63*240+4] == TFT_DARKGREY, "statistics progress frame");
+        check(display.pixels[64*240+5] == TFT_CYAN && display.pixels[64*240+96] == TFT_CYAN &&
+              display.pixels[64*240+97] == TFT_BLACK, "statistics progress fills 40 percent of the bar");
+    }
     if(loading && screen==ScreenId::UsbStorage && page==static_cast<int>(UsbPage::Files))
         for(int y=56;y<64;++y)for(int x=12;x<112;++x)check(display.pixels[y*240+x]==TFT_BLACK,"LOADING must be replaced by SD access");
     if(loading && screen==ScreenId::Settings && page==static_cast<int>(SettingsPage::DatasetList))
@@ -144,9 +206,16 @@ Mask render(ScreenId screen,int page,bool active,bool japanese,int depth,bool di
     auto ascii=[&](int left,int top,const char* value,uint16_t color) {
         for(unsigned n=0;value[n];++n)for(int y=0;y<8;++y)for(int x=0;x<8;++x) {
             const bool ink=font8x8_c64[(value[n]-32)*8+x]&(1u<<y);
-            check(display.pixels[(top+y)*240+left+n*8+x]==(ink?color:TFT_BLACK),"log list filename/footer pixels");
+            check(display.pixels[(top+y)*240+left+n*8+x]==(ink?color:TFT_BLACK),"small ASCII text pixels");
         }
     };
+    if (screen == ScreenId::Settings && page == static_cast<int>(SettingsPage::ClockWait)) {
+        const char* hint = japanese ? "ESC: 手動設定" : "ESC: set time";
+        if (!japanese) ascii(4, 91, hint, TFT_LIGHTGREY);
+        for (int y = 91; y < 99; ++y)
+            for (int x = 4 + PixelFont::width(hint, TextRole::UI); x < 240; ++x)
+                check(display.pixels[y*240+x] == TFT_BLACK, "GPS wait shows only the manual entry hint");
+    }
     if(screen==ScreenId::Logs && !loading && !dialog) {
         ascii(20,27,"20261026_120000_0",TFT_CYAN);
         ascii(4,106,"1/11",TFT_LIGHTGREY);ascii(172,106,"3527 PTS",TFT_LIGHTGREY);
@@ -211,6 +280,46 @@ void headerOverlayContinuity(ScreenId screen,bool japanese,int depth) {
         check(during[y*240+x]==display.pixels[y*240+x],"bell, SD and battery remain visible through the overlay");
 }
 
+void datasetRetryCaption(int depth) {
+    UiData data{};
+    data.settings = defaultSettings();
+    data.settings.language = UiLanguage::English;
+    data.storage.card_state = CardState::Mounted;
+    data.storage.settings_state = SettingsState::Loaded;
+    auto& dataset = data.editDatasets();
+    dataset.detail = true;
+    dataset.id.assign("jp-tokyo");
+    std::strcpy(dataset.info.language, "en");
+    dataset.error = DatasetError::IndexFailed;
+    GpsUiModel model;
+    check(model.setScreen({ScreenId::Settings, DisplayMode::View, 1, data, 0, ActionResult::None}) == OperationStatus::Ok,
+          "dataset retry fixture screen");
+    model.screen_resources_.settings.page = SettingsPage::DatasetChoice;
+    M5GFX display;
+    GpsUiRenderer renderer(display);
+    alignas(4) uint8_t backing[240*135*2+4]{};
+    check(renderer.begin(depth, backing, sizeof(backing)), "dataset retry fixture renderer");
+    const auto checkCaption = [&](const char* caption) {
+        renderer.draw(model);
+        const unsigned cells = std::strlen(caption);
+        for (unsigned y = 0; y < 8; ++y) for (unsigned x = 0; x < 236; ++x) {
+            const bool ink = x / 8 < cells && (font8x8_c64[(caption[x / 8] - 32) * 8 + x % 8] & (1u << y));
+            check(display.pixels[(91 + y) * 240 + 4 + x] == (ink ? TFT_YELLOW : TFT_BLACK),
+                  "dataset failure caption reflects retry availability");
+        }
+    };
+    checkCaption("ENTER RETRY");
+    model.keyPressed(UiKey::Enter, 1);
+    const auto action = model.snapshot().action;
+    check(action.kind == ActionKind::Dataset && action.dataset_action == DatasetAction::Apply, "retry fixture sends Apply");
+    checkCaption("");
+    data.recording.state = RecordingState::Recording;
+    ++data.revision;
+    check(model.updateContent({DisplayMode::View, 1, data, action.action_id, ActionResult::Rejected}) == OperationStatus::Ok,
+          "dataset retry fixture publishes a blocked state");
+    checkCaption("Stop logger first");
+}
+
 int main(int argc,char** argv) {
     try {
         if(argc==3) {
@@ -223,13 +332,15 @@ int main(int argc,char** argv) {
             return 0;
         }
         const auto reference=render(ScreenId::LivePlace,0,false,false,4);
+        for(bool ja:{false,true})for(int depth:{4,16})clockEntryLayout(ja,depth);
+        std::puts("PASS: shared GPS/USB/Wi-Fi manual clock fields in both languages and color depths");
         unsigned cases=0;
         for(bool ja:{false,true})for(int depth:{4,16})for(bool active:{false,true}) {
             for(auto screen:{ScreenId::LivePlace,ScreenId::Map,ScreenId::GpsLogger,ScreenId::Logs,ScreenId::LogPoint,ScreenId::LogProperties,ScreenId::LogStatistics,ScreenId::Menu,ScreenId::Boot}) {
                 check(render(screen,0,active,ja,depth)==reference,"screen changes the card shape");++cases;
             }
             check(render(ScreenId::LogPoint,-1,active,ja,depth)==reference,"log map changes the card shape");++cases;
-            for(unsigned page=0;page<=static_cast<unsigned>(SettingsPage::Alarm);++page) {
+            for(unsigned page=0;page<=static_cast<unsigned>(SettingsPage::ClockWait);++page) {
                 check(render(ScreenId::Settings,page,active,ja,depth)==reference,"settings page changes the card shape");++cases;
             }
             for(unsigned page=0;page<=static_cast<unsigned>(UsbPage::Busy);++page) {
@@ -248,7 +359,7 @@ int main(int argc,char** argv) {
         for(auto screen:{ScreenId::LivePlace,ScreenId::GpsLogger,ScreenId::Settings,ScreenId::UsbStorage}) {
             check(render(screen,0,false,false,4,false,false,72,true,false)==reference,"unknown charging state changes SD shape");++cases;
         }
-        for(auto screen:{ScreenId::LogPoint,ScreenId::UsbStorage,ScreenId::Settings}) {
+        for(auto screen:{ScreenId::LogPoint,ScreenId::LogStatistics,ScreenId::UsbStorage,ScreenId::Settings}) {
             const int page=screen==ScreenId::UsbStorage?static_cast<int>(UsbPage::Files):screen==ScreenId::Settings?static_cast<int>(SettingsPage::DatasetList):0;
             check(render(screen,page,true,false,4,false,false,72,false,true,true)==reference,"loading changes common status");++cases;
         }
@@ -261,6 +372,8 @@ int main(int argc,char** argv) {
         std::puts("PASS: 16 header-only overlay cases; body/footer and status icons remain pixel-identical across expiry");
         for(bool map_mode:{false,true})for(bool ja:{false,true})for(int depth:{4,16})replayLabelContinuity(map_mode,ja,depth);
         std::puts("PASS: 8 log label continuity cases; Ready/Waiting/Searching pixel identity and completed replacement, text/map, both languages and color depths");
+        for (int depth : {4,16}) datasetRetryCaption(depth);
+        std::puts("PASS: dataset retry captions when available, already requested or blocked, in both color depths");
         std::printf("PASS: %u renderer cases; common shortcut footer and SD/battery header on all screens/pages, battery thresholds/charging/unknown, loading, dialogs, languages and 4/16-bit pixels\n",cases);
     } catch(const std::exception& e) {std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }

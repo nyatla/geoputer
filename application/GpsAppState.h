@@ -17,13 +17,16 @@ struct GpsAppState {
     bool map_cancel_=false,map_storage_owned_=false;
     alarm::Engine alarm_engine_;
     alarm::SoundSession alarm_sound_;
-    uint32_t alarm_profile_revision_=0,alarm_identity_=0,alarm_sample_seq_=0;
-    uint8_t alarm_dataset_=0;
+    alarm::Settings alarm_applied_settings_{};
+    uint32_t alarm_revision_=0,alarm_dataset_generation_=0,alarm_sample_seq_=0;
+    bool alarm_dataset_ready_=false;
     bool alarm_audio_owned_=false,alarm_preview_=false;
     PlaceSearchFlow place_flow_;
-    // Loan ownership survives screen replacement and accepted async work.
-    PlaceRequest place_borrow_{};
+    // Pending region query with a UI loan that survives screen replacement.
+    PlaceRequest place_request_{};
+    bool place_started_last_=false,place_last_replay_=false;
     bool place_completion_ready_=false,place_queued_=false,place_discard_=false;
+    bool place_alarm_seen_=false,alarm_play_pending_=false;
     uint32_t dataset_token_ = 0, dataset_waiting_ = 0;
     DatasetRequest dataset_borrow_{},dataset_next_{};
     IndexProgress dataset_progress_{};
