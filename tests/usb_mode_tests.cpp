@@ -105,8 +105,11 @@ void ui() {
     clock_wait.clock.hint={2026,11,26,12,34};
     UsbUiModel gated;gated.update(clock_wait,0);
     gated.key(UiKey::Enter);
-    check(gated.action().kind==UsbActionKind::None,"USB export is blocked before clock acquisition");
+    check(!gated.clockEntry().waiting() && gated.action().kind==UsbActionKind::None,
+          "Enter opens USB time entry before USB export is available");
     gated.key(UiKey::Escape);
+    check(gated.clockEntry().waiting(),"Escape returns USB to startup GPS wait");
+    gated.key(UiKey::Enter);
     for(unsigned i=0;i<4;++i)gated.key(UiKey::Down);
     gated.key(UiKey::Enter);
     check(gated.action().kind==UsbActionKind::Clock && gated.action().clock.command==ModeClockCommand::SetLocal &&

@@ -17,8 +17,8 @@ LogPointScreen::LogPointScreen(const GpsUiModel& model)
       map_{model.mapFrame(), model.mapCursor(), model.data().map,
            {model.data().place, model.data().place_state, model.data().dataset.place_text_mode,
             settings_.language == UiLanguage::Japanese},
-           model.data().place_state, log_.point.valid, true, log_.index + 1},
-      map_available_(logMapAvailable(model.data())), confirming_(model.confirming()) {}
+           placeIssue(model.data()), log_.point.valid, true, log_.index + 1},
+      map_available_(logMapAvailable(model.data())) {}
 
 ScreenKeys LogPointScreen::keys() const {
     auto keys = logScreenKeys(log_, map_available_, log_.map_mode ? BrowseAction::Map : BrowseAction::Text);

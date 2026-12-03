@@ -56,6 +56,8 @@ private:
     bool operateStorage(const UiAction& action);
     bool operateBootMode(const UiAction& action);
     void message(const char* value);
+    void notifyResult(const char* text, ResultTone tone);
+    void notifyError(const char* text) { notifyResult(text, ResultTone::Error); }
     void refreshPlace();
     bool canSearchPlace() const;
     bool canRequestRegion() const;
@@ -108,6 +110,7 @@ private:
     bool ui_data_dirty_ = false;
     DisplayMode mode_ = DisplayMode::View;
     uint32_t storage_operation_id_ = 0;
+    bool quiet_settings_save_ = false;
     uint32_t browse_token_=0,browse_waiting_=0,browse_release_generation_=0;
     bool browse_cancel_=false,restart_pending_=false;
     uint32_t active_cpu_mhz_=0;

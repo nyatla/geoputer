@@ -1,16 +1,15 @@
 #include "WifiScreen.h"
+#include "../../task/ui/SettingsLayout.h"
 #include <cstdio>
 #include <cstring>
 
 namespace geoputer {
 
-namespace { constexpr int ViewHeaderTextY = 4; }
-
 void WifiScreen::draw(ScreenPainter& painter, const WifiUiModel& model, const wifi::QrCode& qr) {
     const auto& data=model.data();const auto& wifi=data.storage.wifi;const auto page=model.wifiPage();
     const bool ja=data.settings.language==UiLanguage::Japanese;
-    painter.text(4,ViewHeaderTextY,"WI-FI FILES");
-    char number[8];std::snprintf(number,sizeof(number),"%u/3",static_cast<unsigned>(page)+1);painter.text(128,ViewHeaderTextY,number,TFT_LIGHTGREY);
+    painter.text(4,SettingsLayout::HeaderTextY,"WI-FI FILES");
+    char number[8];std::snprintf(number,sizeof(number),"%u/3",static_cast<unsigned>(page)+1);painter.text(128,SettingsLayout::HeaderTextY,number,TFT_LIGHTGREY);
     if(page==WifiPage::Text) {
         painter.text(4,25,"SSID",TFT_LIGHTGREY);painter.drawText(4,36,wifi.ssid,TextRole::Ascii8x16,TFT_CYAN);
         painter.text(4,56,"PASSWORD",TFT_LIGHTGREY);painter.drawText(4,67,wifi.password,TextRole::Ascii8x16,TFT_WHITE);

@@ -3,6 +3,7 @@
 #include "LivePlaceLayout.h"
 #include "GpsPresentation.h"
 #include "PlacePresentation.h"
+#include "SettingsLayout.h"
 #include <cstdio>
 #include <cstring>
 
@@ -11,8 +12,8 @@ namespace geoputer {
 void BootScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const Settings& settings) {
     const auto& data = model.data();
     char line[64];
-    painter.text(4, 8, "GEOPUTER", TFT_CYAN);
-    painter.text(76, 8, "STARTUP", TFT_LIGHTGREY);
+    painter.text(4, SettingsLayout::HeaderTextY, "GEOPUTER", TFT_CYAN);
+    painter.text(76, SettingsLayout::HeaderTextY, "STARTUP", TFT_LIGHTGREY);
     for (unsigned i = 0; i < BootStatus::Count; ++i) {
         const auto& check = data.boot.checks[i];
         const bool passed = check.state == BootCheckState::Passed;
@@ -25,7 +26,8 @@ void BootScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const Set
         painter.text(36, y, bootItemName(i), color);
         painter.text(156, y, check.detail[0] ? check.detail : "WAIT", color);
     }
-    if(data.storage.dataset_failure.revision && !settings.dataset) formatDatasetRelease(data.storage.dataset_failure,line,sizeof(line));
+    if(data.boot.clock_waiting)std::snprintf(line,sizeof(line),"WAITING FOR GPS TIME");
+    else if(data.storage.dataset_failure.revision && !settings.dataset) formatDatasetRelease(data.storage.dataset_failure,line,sizeof(line));
     else if(settings.dataset)std::snprintf(line,sizeof(line),"GPS:MESH  DATASET:ON");
     else std::snprintf(line,sizeof(line),"GPS:MESH  DATASET:NONE");
     painter.text(4,110,line,TFT_LIGHTGREY);
@@ -150,13 +152,14 @@ void GpsLoggerScreen::draw(ScreenPainter& painter, const GpsUiModel& model) {
 }
 
 void MenuScreen::draw(ScreenPainter& painter, uint8_t selected, UiLanguage language) {
-    painter.text(4, 7, "MENU", TFT_LIGHTGREY);
+    painter.text(4, SettingsLayout::HeaderTextY, "MENU", TFT_LIGHTGREY);
     const bool japanese = language == UiLanguage::Japanese;
     const auto role = japanese ? TextRole::UiLarge : TextRole::Ascii8x16;
     for (unsigned row = 0; row < MenuCount; ++row) {
         const auto color = selected == row ? TFT_CYAN : TFT_WHITE;
         painter.drawText(4, 25 + row * 18, selected == row ? ">" : " ", role, color);
         painter.drawText(20, 25 + row * 18, menuLabel(row, japanese), role, color);
+        painter.childMarker(25+row*18,color);
     }
 }
 

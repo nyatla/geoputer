@@ -21,7 +21,6 @@ private:
     const Settings& settings_;
     MapPaintView map_;
     bool map_available_;
-    bool confirming_;
 };
 
 } // namespace geoputer

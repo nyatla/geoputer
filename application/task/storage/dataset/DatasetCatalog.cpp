@@ -17,7 +17,7 @@ DatasetView DatasetCatalog::read(const DatasetRequest& request,UiLanguage ui) co
 void DatasetCatalog::readInto(const DatasetRequest& request,UiLanguage ui,DatasetView& view) const {
     view={};view.purpose=request.purpose;
     try {
-        if(request.action==DatasetAction::Open || request.action==DatasetAction::Older || request.action==DatasetAction::Newer)
+        if(datasetListing(request.action))
             readListInto(request,ui,view);
         else readDetailInto(request,ui,view);
     } catch(const MapChunkLimitExceeded& error) {view.error=DatasetError::TooManyChunks;view.info.chunks=error.count;}
@@ -117,13 +117,7 @@ void DatasetCatalog::readDetailInto(const DatasetRequest& request,UiLanguage ui,
     view.info.north=(double(info.south)+info.height)/view.info.unit_inv_y;
     view.info.books[metadata.language_index]=reader.inspectWordBook(TemporaryPath({base.view(),"/",metadata.wordbook}).view());
     if(request.action!=DatasetAction::Detail)return;
-    {
-        SdAccessScope access(observer_);
-        struct stat st{};
-        view.info.has_index=stat(TemporaryPath({base.view(),"/_mapindex.dat"}).c_str(),&st)==0 &&
-                            S_ISREG(st.st_mode) && st.st_size>=0;
-        if(view.info.has_index)view.info.index_bytes=st.st_size;
-    }
+    readIndexInfo(base.view(),view.info);
     for(unsigned i=0;i<wordbook_types.count;++i) {
         if(i==metadata.language_index)continue;
         DatasetMetadata book;
@@ -135,6 +129,14 @@ void DatasetCatalog::readDetailInto(const DatasetRequest& request,UiLanguage ui,
             // A damaged alternate Wordbook does not invalidate the candidate's details.
         }
     }
+}
+
+void DatasetCatalog::readIndexInfo(std::string_view directory,DatasetDetail& info) const {
+    SdAccessScope access(observer_);
+    struct stat st{};
+    info.has_index=stat(TemporaryPath({directory,"/_mapindex.dat"}).c_str(),&st)==0 &&
+                   S_ISREG(st.st_mode) && st.st_size>=0;
+    info.index_bytes=info.has_index?st.st_size:0;
 }
 
 } // namespace geoputer

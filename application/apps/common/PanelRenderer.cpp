@@ -4,6 +4,8 @@
 #include "../../task/ui/ClockEntryLayout.h"
 #include "../../task/ui/SdCardIcon.h"
 #include "../../task/ui/ShortcutRenderer.h"
+#include "../../task/ui/ResultDialog.h"
+#include "../../task/ui/SettingsText.h"
 #include <cstdio>
 namespace geoputer {
 
@@ -11,6 +13,7 @@ void PanelRenderer::beginFrame(uint8_t brightness, bool dimmed) {
     display_.setBrightness(brightness * 255 / 100);
     frame_.setDimmed(dimmed);
     frame_.fillSprite(TFT_BLACK);
+    frame_.drawFastHLine(0,SettingsLayout::HeaderBottom,240,TFT_DARKGREY);
 }
 
 void PanelRenderer::text(int x, int y, const char* text, uint16_t color) {
@@ -19,28 +22,22 @@ void PanelRenderer::text(int x, int y, const char* text, uint16_t color) {
 
 void PanelRenderer::drawClock(const ClockEntryModel& model,UiLanguage language) {
     const bool japanese=language==UiLanguage::Japanese;
-    text(4,SettingsLayout::HeaderTextY,model.waiting()?"TIME SYNC":"SET CLOCK",TFT_LIGHTGREY);
-    frame_.drawFastHLine(0,SettingsLayout::HeaderBottom,240,TFT_DARKGREY);
+    text(4,SettingsLayout::HeaderTextY,model.waiting()?"GEOPUTER":"SET CLOCK",model.waiting()?TFT_CYAN:TFT_LIGHTGREY);
     frame_.drawFastHLine(0,118,240,TFT_DARKGREY);
     ScreenPainter painter{frame_,font_};
     if(model.waiting()) {
+        text(76,SettingsLayout::HeaderTextY,"STARTUP",TFT_LIGHTGREY);
         drawClockWait(painter,japanese);
         return;
     }
-    const char* gps_label=model.gpsChoice() ? clockGpsLabel(japanese,model.gpsFallback()) : nullptr;
+    const char* gps_label=model.gpsChoice() ? clockGpsLabel(japanese) : nullptr;
     const char* hint=clockAcquisitionHint(model.acquisition());
-    if (model.invalid()) hint=japanese?"日時を確認":"Invalid date/time";
     if (!hint) hint="TIME REQUIRED";
-    drawClockEntry(painter,model.editor(),model.row(),japanese,gps_label,hint,model.invalid()?TFT_RED:TFT_LIGHTGREY);
+    drawClockEntry(painter,model.editor(),model.row(),japanese,gps_label,hint,true);
 }
-void PanelRenderer::header(BatteryStatus battery,bool active) {
-    frame_.fillRect(sd_icon::ReservedLeft,0,240-sd_icon::ReservedLeft,16,TFT_BLACK);
-    for(int y=0;y<sd_icon::Height;++y)
-        for(int x=0;x<sd_icon::Width;++x)
-            if(sd_icon::Rows[y]&(1u<<(sd_icon::Width-1-x)))
-                frame_.drawPixel(sd_icon::X+x,sd_icon::Y+y,
-                    sd_icon::InkRows[y]&(1u<<(sd_icon::Width-1-x))?
-                        (active?TFT_WHITE:TFT_DARKGREY):(active?TFT_BLUE:TFT_BLACK));
+void PanelRenderer::header(BatteryStatus battery,bool active,bool sd_unavailable) {
+    frame_.fillRect(sd_icon::ReservedLeft,0,240-sd_icon::ReservedLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
+    sd_icon::draw(frame_, active, sd_unavailable);
     char line[8];
     const uint16_t battery_frame = battery.charge_known && battery.charging ? TFT_CYAN : TFT_WHITE;
     const uint16_t battery_fill = battery.percent >= 0 && battery.percent <= 10 ? TFT_RED :
@@ -75,31 +72,37 @@ void PanelRenderer::dialog(const ChoiceDialog& d,UiLanguage language){
  font_.draw(frame_,(d.selected()?152:56)-(ja?24:16),84,">",role,TFT_CYAN);font_.draw(frame_,56,84,ja?"取消":"Cancel",role,d.selected()?TFT_WHITE:TFT_CYAN);
  font_.draw(frame_,152,84,d.kind()==DialogKind::RegenerateWifi?(ja?"再生成":"Renew"):(ja?"終了":"Exit"),role,d.selected()?TFT_CYAN:TFT_WHITE);
 }
-template<class Model>void PanelRenderer::present(const Model& model){
- frame_.setDimmed(false);if(model.confirming())dialog(model.dialog(),model.data().settings.language);
+template<class Model>void PanelRenderer::present(const Model& model,bool sd_unavailable){
+ frame_.setDimmed(false);
+ if(const auto* error=model.resultError()) {
+    const auto language=model.data().settings.language;
+    drawResult(frame_,font_,settingsMessage(language,error),language==UiLanguage::Japanese);
+ }
+ else if(model.confirming())dialog(model.dialog(),model.data().settings.language);
  drawShortcutGuide(frame_, font_, model.shortcutGuide());
- header(model.battery(),model.sdAccessLit());frame_.pushSprite(0,0);
+ header(model.battery(),model.sdAccessLit(),sd_unavailable);frame_.pushSprite(0,0);
 }
 void PanelRenderer::draw(const WifiUiModel& model, const wifi::QrCode& qr) {
     const auto& data = model.data();
-    beginFrame(data.settings.brightness, model.confirming());
+    beginFrame(data.settings.brightness, model.confirming() || model.resultError());
     if (data.clock.required) drawClock(model.clockEntry(), data.settings.language);
     else {
         ScreenPainter painter{frame_, font_};
         WifiScreen::draw(painter, model, qr);
     }
-    present(model);
+    present(model,sd_icon::unavailable(data.storage.card_state));
 }
 
 void PanelRenderer::draw(const UsbUiModel& model) {
     const auto& data = model.data();
-    beginFrame(data.settings.brightness, !data.clock.required && model.confirming());
+    beginFrame(data.settings.brightness, (!data.clock.required && model.confirming()) || model.resultError());
     if (data.clock.required) drawClock(model.clockEntry(), data.settings.language);
     else {
         ScreenPainter painter{frame_, font_};
         UsbScreen::draw(painter, model);
     }
-    present(model);
+    const auto& usb = data.storage.usb;
+    present(model,data.storage.revision && (!usb.ready || usb.io_error));
 }
 
 } // namespace geoputer

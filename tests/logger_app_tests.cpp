@@ -104,6 +104,15 @@ void route(QueueHandle_t queue) {
             check(app->results_.send(reply),"storage activation return");
             return;
         }
+        if(command.kind==MessageKind::SaveClockHint) {
+            result.status=OperationStatus::Ok;
+            result.storage=app->data_.storage;
+            ++result.storage.revision;
+            result.storage.clock_hint=command.payload.clock_hint;
+            result.storage.clock_hint_valid=true;
+            check(app->results_.send(reply),"saved clock hint return");
+            return;
+        }
         if(command.kind==MessageKind::CancelLogRead)return;
         if(command.kind==MessageKind::ReleaseLogBrowse)return; // One-way, like cancellation.
         if(command.kind==MessageKind::CloseMapSession) {
@@ -192,6 +201,26 @@ int main(){
     app->ui_.model_.setScreen({app->screen_,DisplayMode::View,2,app->data_,0,ActionResult::None});
     check(!app->setScreen(ScreenId::LivePlace) && app->screen_==ScreenId::GpsLogger,
           "clock unknown blocks normal GPS screen transitions");
+    app->gpsState().boot_stage_=AppBootStage::WaitClock;
+    app->gpsState().boot_wait_started_at_=host_tick;
+    app->data_.boot.clock_waiting=true;
+    check(app->setScreen(ScreenId::Boot),"GPS startup starts on Boot before time is known");
+    app->advanceClockStartup();
+    check(app->screen_==ScreenId::Boot,"waiting for GPS does not open Settings immediately");
+    app->ui_.model_.keyPressed(UiKey::Enter,host_tick);app->readUiContent();
+    check(app->screen_==ScreenId::Settings && app->ui_.model_.snapshot().page==SettingsPage::Clock,
+          "Enter opens time entry from Boot");
+    app->ui_.model_.keyPressed(UiKey::Escape,host_tick);app->readUiContent();
+    check(app->screen_==ScreenId::Boot,"Escape restarts GPS time wait on Boot");
+    host_tick+=ClockAcquisitionTimeoutMs-1;
+    app->advanceClockStartup();
+    check(app->screen_==ScreenId::Boot,"Boot still waits before the deadline");
+    ++host_tick;
+    app->advanceClockStartup();
+    check(app->screen_==ScreenId::Settings && app->ui_.model_.snapshot().page==SettingsPage::Clock,
+          "deadline opens the time entry form");
+    app->ui_.model_.keyPressed(UiKey::Escape,host_tick);app->readUiContent();
+    check(app->screen_==ScreenId::Boot,"returning to Boot waits for the next GPS sample");
     setSystemClockMode(SystemClockMode::Manual);
     check(!synchronizeGpsClock(1789309921000ull),"manual mode ignores GPS time");
     uint64_t manual_utc=0;
@@ -208,9 +237,8 @@ int main(){
     setSystemClockMode(SystemClockMode::Gps);
     calls.clear();
     check(synchronizeGpsClock(1789309921000ull),"system clock accepts UTC before logging");
-    check(app->setScreen(ScreenId::Settings) && app->ui_.model_.snapshot().page==SettingsPage::ClockWait,
-          "a clock update during screen transition cannot expose normal settings before startup");
-    app->gpsState().boot_stage_=AppBootStage::WaitClock;
+    app->advanceClockStartup();
+    check(app->screen_==ScreenId::Boot,"a valid clock continues startup without opening time entry");
     app->storage_started_=true;
     check(app->clockReady() && app->beginMode() &&
           app->screen_==ScreenId::Boot && app->gpsState().boot_stage_==AppBootStage::NeedSdDecision &&
@@ -238,6 +266,10 @@ int main(){
     check(app->data_.recording.state==RecordingState::Recording && app->data_.storage.log.accepted==1 && app->data_.storage.log.session_id!=session,"restart uses fresh session and sequence");
     operation(LogAction::Stop);app->storage_.gpsState().log_writer_.flush(host_tick);app->data_.storage.log=app->storage_.gpsState().log_writer_.snapshot();app->publishUiContent();
     fail_open=true;operation(LogAction::Start);check(app->data_.recording.state==RecordingState::Stopped && !app->gpsState().log_accepting_,"failed session start cannot enable recording");
+    check(app->ui_.model_.resultNotice(),"failed session start reports an error dialog");
+    app->ui_.model_.keyPressed(UiKey::ScreenOff,host_tick);app->readUiContent();
+    check(!app->ui_.model_.resultNotice() && app->mode_==DisplayMode::View && host_cpu_mhz==240,
+          "the dismissal key does not change the display power policy");
     // Display sleep/wake never changes task, record or current screen state.
     app->ui_.model_.keyPressed(UiKey::ScreenOff,host_tick);app->readUiContent();check(app->mode_==DisplayMode::Background && host_cpu_mhz==80,"S sleep reduces CPU at maximum");
     app->ui_.model_.keyPressed(UiKey::OpenMap,host_tick);app->readUiContent();check(app->mode_==DisplayMode::View && app->screen_==ScreenId::GpsLogger && host_cpu_mhz==240,"wake restores CPU without shortcut execution");
@@ -392,6 +424,30 @@ int main(){
     check(app->ui_.model_.data().datasets().progress.percent==55,"App forwards progress without copying display text");
     current=makeCatalog(app->gpsState().dataset_borrow_,"test-maintenance");app->handleNotification(current);app->processDataset();
     check(app->gpsState().dataset_check_needed_ && !app->gpsState().dataset_applying_ && !app->ui_.model_.data().datasets().applying,"maintenance completion schedules dataset check and releases UI loan");
+    check(app->ui_.model_.resultNotice() && app->ui_.model_.resultTone()==ResultTone::Information,
+          "completed verification reports information without keeping a second result message");
+    app->ui_.model_.keyPressed(UiKey::Other,host_tick);
+    app->gpsState().dataset_check_needed_=false;
+    auto& dataset_ui=app->ui_.model_;
+    dataset_ui.screen_resources_.settings.page=SettingsPage::DatasetChoice;
+    DatasetRequest apply{};apply.action=DatasetAction::Apply;apply.id.assign("a02");
+    std::strcpy(apply.language,"en");
+    check(app->requestDataset(apply),"Apply starts a dataset mutation");
+    current=makeCatalog(app->gpsState().dataset_borrow_,"a02");
+    auto& saved=current.payload.storage_completion.snapshot;
+    saved.selected_dataset=apply.id;saved.settings=app->data_.settings;
+    saved.settings_state=SettingsState::Saved;saved.settings.dataset=1;
+    std::strcpy(saved.settings.wordbook_language,"en");
+    app->handleNotification(current);reject_ui_update=true;app->processDataset();
+    check(app->gpsState().dataset_ready_ && dataset_ui.data().datasets().applying &&
+          !dataset_ui.resultNotice(),"a rejected UI update retains the completed apply until it can publish the saved pair");
+    app->processDataset();
+    check(!app->gpsState().dataset_borrow_.token && dataset_ui.resultNotice() &&
+          dataset_ui.snapshot().page==SettingsPage::DatasetChoice &&
+          dataset_ui.data().storage.selected_dataset==apply.id &&
+          !std::strcmp(dataset_ui.data().settings.wordbook_language,"en"),
+          "Apply delivers the saved pair before its successful result and stays on the candidate");
+    dataset_ui.keyPressed(UiKey::Other,host_tick);
     app->gpsState().dataset_check_needed_=false;
     // Scratch contention during initialization is retryable and keeps the selected dataset.
     const auto selected=app->data_.settings.dataset;app->gpsState().dataset_check_waiting_=123;
@@ -639,7 +695,18 @@ int main(){
     points.request=last_read.payload.log_read;points.count=10;
     for(unsigned n=0;n<10;++n) {GpsFix fix{35.68+n*.00001,140.02,0,true};check(encodeLogRecord(fix,points.data.records[n]),"reverse batch fixture");}
     app->completeBrowser(points);check(v.index==9 && !v.loading && v.playing,"reverse IO publishes the requested point and retains play");
-    v.playing=true;v.error=LogReadError::Corrupt;app->processReplay();check(!v.playing,"bad record pauses replay");
+    const auto previous_point=v.point;
+    const auto notice_revision=app->data_.result_notice_revision;
+    LogReadReply bad_point{};
+    app->browse_waiting_=8000;
+    bad_point.request.token=app->browse_waiting_;
+    bad_point.request.screen_generation=app->generation_;
+    bad_point.request.kind=LogReadKind::Records;
+    bad_point.request.start=v.target;bad_point.request.count=1;bad_point.error=LogReadError::Corrupt;
+    app->completeBrowser(bad_point);
+    check(!v.playing && v.error==LogReadError::Corrupt && app->data_.result_notice_revision==notice_revision,
+          "bad record pauses replay for a map error message without a second result dialog");
+    v.point=previous_point;
     app->data_.settings.dataset=0;v.error=LogReadError::None;app->publishUiContent();ui.keyPressed(UiKey::OpenLivePlace,host_tick);app->readUiContent();
     check(!v.map_mode,"text remains available without dataset");
     ui.keyPressed(UiKey::OpenMap,host_tick);app->readUiContent();check(!v.map_mode,"2 map rejected without dataset");
@@ -830,15 +897,36 @@ int main(){
     app->clock_acquire_started_ms_=host_tick;
     app->clock_sample_at_ms_=host_tick;app->clock_sample_utc_ms_=gps_candidate;
     app->data_.clock_acquire=ClockAcquireState::Waiting;
+    const auto before_gps_notice=app->data_.result_notice_revision;
     app->processClockAcquisition();
     check(!app->clock_acquire_pending_ && app->data_.clock_acquire==ClockAcquireState::Applied &&
           systemClockUtcNow(manual_utc) && manual_utc>=gps_candidate && manual_utc<gps_candidate+1000,
           "App applies a fresh GPS sample at full precision without leaving Manual mode");
+    check(app->data_.result_notice_revision==before_gps_notice+1 &&
+          app->data_.result_tone==ResultTone::Information &&
+          std::strcmp(app->data_.result_notice,"CLOCK SET")==0,"one-shot GPS setting reports success");
     app->clock_acquire_pending_=true;app->clock_acquire_ready_=false;
     app->clock_acquire_started_ms_=host_tick-10000;app->data_.clock_acquire=ClockAcquireState::Waiting;
     app->processClockAcquisition();
     check(!app->clock_acquire_pending_ && app->data_.clock_acquire==ClockAcquireState::TimedOut,
           "one-shot acquisition times out after ten seconds without changing the clock");
+    check(app->setScreen(ScreenId::Settings),"open settings to enter a clock manually");
+    auto& clock_ui=app->ui_.model_;
+    if(clock_ui.resultNotice())clock_ui.keyPressed(UiKey::Other,host_tick);
+    clock_ui.keyPressed(UiKey::Enter,host_tick);
+    for(unsigned row=0;row<OperationRowCount-1;++row)clock_ui.keyPressed(UiKey::Down,host_tick);
+    clock_ui.keyPressed(UiKey::Enter,host_tick);
+    check(clock_ui.snapshot().page==SettingsPage::Clock,"open the manual clock form");
+    clock_ui.keyPressed(UiKey::Down,host_tick);
+    clock_ui.keyPressed(UiKey::Down,host_tick);
+    clock_ui.keyPressed(UiKey::Right,host_tick);
+    clock_ui.keyPressed(UiKey::Escape,host_tick);
+    check(clock_ui.snapshot().action.kind==ActionKind::SetClock,"apply the edited time on exit");
+    const auto before_manual_notice=app->data_.result_notice_revision;
+    app->readUiContent();
+    check(last_ui_result==ActionResult::Applied && app->data_.storage.clock_hint_valid &&
+          clock_ui.snapshot().page==SettingsPage::Operation && !clock_ui.resultNotice() &&
+          app->data_.result_notice_revision==before_manual_notice,"manual time saves and returns without a success dialog");
     app->data_.gps.fix.valid=true;app->data_.gps.reception=GpsReception::Fix;
     app->data_.storage.card_state=CardState::Mounted;app->data_.dataset.state=PlaceState::Ready;
     app->data_.place_has_text = true;
@@ -866,6 +954,44 @@ int main(){
     check(app->data_.settings.dataset && app->mapAvailability()==map::Error::None,
           "the saved selection resumes after verification on the new mount");
 
+    check(app->setScreen(ScreenId::Settings),"open settings for operation result checks");
+    {
+        AppNotification event{};
+        event.source=TaskId::Storage;event.kind=MessageKind::SettingsWritten;
+        auto& completed=event.payload.storage_completion;
+        completed.operation_id=++app->storage_operation_id_;
+        completed.snapshot=app->data_.storage;
+        ++completed.snapshot.revision;
+        completed.snapshot.operation=StorageOperation::SaveSettings;
+        completed.snapshot.operation_ok=true;
+        app->quiet_settings_save_=true;
+        const auto revision=app->data_.result_notice_revision;
+        app->handleNotification(event);
+        check(app->data_.result_notice_revision==revision && !app->quiet_settings_save_,
+              "ordinary settings saves are silent on success");
+    }
+    for (const auto operation : {StorageOperation::SaveSettings, StorageOperation::Unmount, StorageOperation::Remount}) {
+        const auto id=++app->storage_operation_id_;
+        AppNotification event{};
+        event.source=TaskId::Storage;
+        event.kind=operation==StorageOperation::SaveSettings?MessageKind::SettingsWritten:MessageKind::StorageOperationCompleted;
+        auto& completed=event.payload.storage_completion;
+        completed.operation_id=id;
+        completed.snapshot=app->data_.storage;
+        ++completed.snapshot.revision;
+        completed.snapshot.operation=operation;
+        completed.snapshot.operation_ok=true;
+        app->message("SD WORKING...");
+        app->handleNotification(event);
+        check(!app->data_.message[0] && app->publishUiContent() && app->ui_.model_.resultNotice() &&
+              app->ui_.model_.resultTone()==ResultTone::Information,"an explicit storage success replaces the progress message");
+        app->ui_.model_.keyPressed(UiKey::Escape,host_tick);
+        const auto revision=app->data_.result_notice_revision;
+        app->handleNotification(event);
+        check(app->data_.result_notice_revision==revision && !app->ui_.model_.resultNotice() &&
+              app->ui_.model_.snapshot().action.kind==ActionKind::None,"repeated completion and dismissal do not trigger actions");
+    }
+
     static GpsApplication degraded;
     app=&degraded;
     check(app->results_.initialize() && app->notifications_.initialize() &&
@@ -885,8 +1011,8 @@ int main(){
     for(unsigned row=0;row<4;++row)degraded_ui.keyPressed(UiKey::Down,host_tick);
     degraded_ui.keyPressed(UiKey::Enter,host_tick);app->readUiContent();
     check(last_ui_result==ActionResult::Applied && app->clockReady() && localUtcOffsetHours()==10 &&
-          !std::strcmp(app->data_.message,"CLOCK PRESET NOT SAVED"),
-          "manual clock is usable when its preset cannot be saved");
+          !degraded_ui.resultNotice(),
+          "manual clock opens the startup gate silently even when its preset cannot be saved");
     check(app->beginMode(),"enter boot checks without Storage");
     host_tick+=config::BootMaintenanceWindowMs;app->advanceBoot();
     StorageRequest orphan{};
@@ -894,6 +1020,7 @@ int main(){
           !app->gpsState().dataset_check_waiting_ && !app->storage_.inbox().receive(orphan),
           "boot finishes without asking the unstarted worker to check the dataset");
     check(app->publishUiContent(),"publish degraded boot completion");
+    check(!degraded_ui.resultNotice(),"startup leaves no pending clock notice to dismiss");
     degraded_ui.keyPressed(UiKey::Enter,host_tick);app->readUiContent();
     check(app->screen_==ScreenId::LivePlace,"completed boot can enter Live without Storage");
     check(app->setScreen(ScreenId::Logs),"open logs without Storage");

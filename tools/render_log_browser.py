@@ -138,12 +138,11 @@ int main(int argc,char** argv) {
             if(display.pixels[(84+y)*240+4+x]!=((first[y]&(0x8000u>>x))?TFT_WHITE:TFT_BLACK))
                 throw std::runtime_error("POINT first place row must use native Shinonome 16x16 at y=84");
     }
-    // An error label at y=48 intentionally outlines the adjacent row y=47.
-    const int map_band_end=data.map.error==map::Error::None?48:47;
-    if(log_map)for(int y=40;y<map_band_end;++y)for(int x=4;x<220;++x) {
-        const bool boundary=x==53 || x==176 || y-18==63 || x+y-18==140;
+    if(log_map)for(int y=40;y<48;++y)for(int x=4;x<220;++x) {
+        const bool boundary=data.map.error==map::Error::None &&
+            (x==53 || x==176 || y-18==63 || x+y-18==140);
         if(display.pixels[y*240+x]!=(boundary?TFT_WHITE:TFT_BLACK))
-            throw std::runtime_error("obsolete playback/time row covers map boundary pixels");
+            throw std::runtime_error("a valid map keeps its boundaries; an error hides the map");
     }
     const int header=16;
     if(screen!=ScreenId::LivePlace && !log_map)for(int y=0;y<135;++y)for(int x=236;x<240;++x)

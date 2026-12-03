@@ -2,12 +2,55 @@
 #include "ScreenPainter.h"
 #include "MapPaintView.h"
 #include "PlacePresentation.h"
+#include "SettingsText.h"
+#include "../../utils/UiTextClip.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
 namespace geoputer {
+namespace {
+
+constexpr int MapTop = 18;
+constexpr int MapHeight = map::MaxHeight;
+constexpr int MapWidth = map::MaxWidth;
+
+const char* mapErrorMessage(map::Error error, bool japanese) {
+    if (!japanese) return map::errorText(error);
+    switch (error) {
+        case map::Error::NoFix: return "GPSの測位を待っています";
+        case map::Error::NoDataset: return "データセット未選択";
+        case map::Error::NoCard: return "SDカードが利用できません";
+        case map::Error::NoMemory: return "地図用のメモリが不足";
+        case map::Error::TooLarge: return "地図が大きすぎます";
+        case map::Error::ReadError: return "地図を読み込めません";
+        case map::Error::Stale: return "地図データが変わりました";
+        case map::Error::InvalidInput: return "地図の位置が不正です";
+        default: return "";
+    }
+}
+
+void drawMapMessage(ScreenPainter& painter, const char* first, bool japanese, const char* second = nullptr) {
+    constexpr unsigned Columns = 28; // 224 pixels, with room on both sides.
+    constexpr int FontHeight = 16, RowStep = 20;
+    const unsigned rows = second ? 2 : uiTextLines(first,japanese,0,nullptr,0,Columns);
+    const auto role = japanese ? TextRole::UiLarge : TextRole::Ascii8x16;
+    const int top = MapTop + (MapHeight - FontHeight - RowStep * (static_cast<int>(rows)-1)) / 2;
+    char line[Columns * 2 + 1];
+    for (unsigned row=0;row<rows;++row) {
+        const char* text = first;
+        if (second) text = row ? second : first;
+        else {
+            uiTextLines(first,japanese,row,line,sizeof(line),Columns);
+            text = line;
+        }
+        const int x = (MapWidth - PixelFont::width(text,role)) / 2;
+        painter.drawText(x,top+RowStep*row,text,role,TFT_WHITE);
+    }
+}
+
+} // namespace
 
 void MapScreen::draw(ScreenPainter& painter, const GpsUiModel& model) {
     const auto& data = model.data();
@@ -17,11 +60,26 @@ void MapScreen::draw(ScreenPainter& painter, const GpsUiModel& model) {
                       placeIssue(data), data.gps.fix.valid && data.gps.reception == GpsReception::Fix});
 }
 
-void drawMapFrame(ScreenPainter& painter, const MapPaintView& view) {
+void drawMapFrame(ScreenPainter& painter, const MapPaintView& view, LogReadError log_error) {
     auto& canvas = painter.canvas();
     const auto& image = view.frame.image();
     const auto& info = view.frame.info();
-    canvas.fillRect(0,17,240,103,TFT_BLACK);
+    canvas.fillRect(0,MapTop-1,MapWidth,MapHeight+2,TFT_BLACK);
+    const bool japanese = view.place.japanese;
+    if (log_error!=LogReadError::None) {
+        const auto language = japanese ? UiLanguage::Japanese : UiLanguage::English;
+        drawMapMessage(painter,settingsMessage(language,logReadErrorName(log_error)),japanese);
+        return;
+    }
+    if (datasetInactive(view.dataset_issue)) {
+        const auto issue = datasetIssueText(view.dataset_issue,japanese);
+        drawMapMessage(painter,issue.first,japanese,issue.second);
+        return;
+    }
+    if (view.state.error!=map::Error::None) {
+        drawMapMessage(painter,mapErrorMessage(view.state.error,japanese),japanese);
+        return;
+    }
     for(unsigned y=0;y<image.height();++y)for(unsigned x=0;x<image.width();++x) {
         const auto pixel=image.get(x,y);if(pixel)canvas.drawPixel(x,y+18,pixel==2?TFT_WHITE:TFT_DARKGREY);
     }
@@ -57,12 +115,7 @@ void drawMapFrame(ScreenPainter& painter, const MapPaintView& view) {
     }
     // Current-position names arrive through the same point/code/name caches as
     // Live Place. Neither an old frame nor an in-flight frame owns these rows.
-    const auto issue_state=view.dataset_issue;
-    if(datasetInactive(issue_state)) {
-        const auto issue=datasetIssueText(issue_state,view.place.japanese);
-        overlay(4,88,issue.first,TextRole::UI,TFT_WHITE);
-        overlay(4,100,issue.second,view.place.japanese?TextRole::Place:TextRole::Ascii8x16,TFT_WHITE);
-    } else if(view.place.lines[0][0] || view.place.lines[1][0] || view.place.state==PlaceState::Ready) {
+    if(view.place.lines[0][0] || view.place.lines[1][0] || view.place.state==PlaceState::Ready) {
         char first[config::PlaceCachedLineBytes],second[config::PlaceCachedLineBytes];
         fitPlaceDisplayLine(view.place.lines[0],first,view.place.mode,true);
         fitPlaceDisplayLine(view.place.lines[1],second,view.place.mode);
@@ -71,8 +124,6 @@ void drawMapFrame(ScreenPainter& painter, const MapPaintView& view) {
     } else if(view.place.state==PlaceState::NotFound) {
         overlay(4,88,"NO REGION",TextRole::UI,TFT_WHITE);
     }
-    if(view.state.error!=map::Error::None)
-        overlay(4,48,map::errorText(view.state.error),TextRole::UI,TFT_RED);
     // Draw last so the moving marker remains visible over the two place rows.
     const auto& cursor=view.cursor;
     const double px=info.width/2+cursor.x,py=info.height/2+cursor.y;
@@ -81,7 +132,7 @@ void drawMapFrame(ScreenPainter& painter, const MapPaintView& view) {
         auto pixel=[&](int x,int y,uint16_t color) {
             if(x>=0 && x<240 && y>=18 && y<119)canvas.drawPixel(x,y,color);
         };
-        const auto color=view.state.error==map::Error::None && view.active_cursor?TFT_CYAN:TFT_DARKGREY;
+        const auto color=view.active_cursor?TFT_CYAN:TFT_DARKGREY;
         for(int y=-8;y<=8;++y)for(int x=-8;x<=8;++x)pixel(cx+x,cy+y,TFT_BLACK);
         for(int y=-5;y<=5;++y)for(int x=-5;x<=5;++x)if(std::abs(x)+std::abs(y)==5)pixel(cx+x,cy+y,color);
         for(int i=8;i<=10;++i) {pixel(cx-i,cy,color);pixel(cx+i,cy,color);pixel(cx,cy-i,color);pixel(cx,cy+i,color);}

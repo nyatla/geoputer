@@ -4,6 +4,7 @@
 #include "ScreenPainter.h"
 #include "SdCardIcon.h"
 #include "ShortcutRenderer.h"
+#include "ResultDialog.h"
 #include "ScreenNavigation.h"
 #include "GpsControls.h"
 #include "../../LogReplay.h"
@@ -24,7 +25,6 @@
 namespace geoputer {
 namespace {
 constexpr int ViewHeaderTextY = SettingsLayout::HeaderTextY;
-constexpr int ViewHeaderBottom = SettingsLayout::HeaderBottom;
 }
 
 bool GpsUiRenderer::begin(uint8_t color_depth, void* buffer, size_t capacity) {
@@ -131,11 +131,14 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
             detail=dialog.actionEnabled()?(japanese?"地名表示を停止":"Disable place lookup"):
                 datasetErrorText(datasetRowBlock(model.data(),content.selected_setting),japanese);
             accept=japanese?"解除":"Clear";break;
+        case DialogKind::DiscardDatasetEdits:
+            title=japanese?"保存せずに終了しますか？":"Exit without saving?";
+            accept="OK";break;
         case DialogKind::RebuildIndex:case DialogKind::VerifyIndex:
             title=dialog.kind()==DialogKind::RebuildIndex?(japanese?"キャッシュ再生成？":"Rebuild cache?"):(japanese?"キャッシュを検証？":"Verify cache?");
             std::snprintf(target_detail,sizeof(target_detail),"DATASET %s / ALL LANGUAGES",model.datasetDialogId().c_str());
             if(dialog.actionEnabled()) {detail=target_detail;detail_role=TextRole::UI;}
-            else detail=datasetErrorText(datasetRowBlock(model.data(),content.selected_setting),japanese);
+            else detail=datasetErrorText(datasetCacheBlock(model.data()),japanese);
             accept=japanese?"実行":"Run";break;
         case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::RegenerateWifi: case DialogKind::DisconnectUsbForExport:
         case DialogKind::GpsControl: case DialogKind::None: return;
@@ -179,11 +182,10 @@ void GpsUiRenderer::draw(const GpsUiModel& model) {
     const Settings fallback = defaultSettings();
     const auto& settings = validSettings(data.settings) ? data.settings : fallback;
     display_.setBrightness(Brightnesses[settings.brightness] * 255 / 100);
-    frame_.setDimmed(model.confirming());
+    frame_.setDimmed(model.confirming() || model.resultNotice());
     frame_.fillSprite(TFT_BLACK);
     const bool live = content.screen == ScreenId::LivePlace || showingMap(content.screen,data);
-    const bool view_header = live || content.screen == ScreenId::GpsLogger || isLogBrowser(content.screen) || content.screen == ScreenId::Settings;
-    frame_.drawFastHLine(0, view_header ? ViewHeaderBottom : 22, 240, live ? TFT_WHITE : TFT_DARKGREY);
+    frame_.drawFastHLine(0, SettingsLayout::HeaderBottom, 240, live ? TFT_WHITE : TFT_DARKGREY);
     frame_.drawFastHLine(0, live ? LivePlaceLayout::FooterTop : 118, 240, live ? TFT_WHITE : TFT_DARKGREY);
 
 
@@ -214,20 +216,20 @@ void GpsUiRenderer::drawBody(const GpsUiModel& model, const UiSnapshot& content,
 
 // GPS screens share status icons; dialogs retain priority over transient names.
 void GpsUiRenderer::present(const GpsUiModel& model,const UiSnapshot& content,UiLanguage language) {
-    frame_.setDimmed(model.confirming());
+    frame_.setDimmed(model.confirming() || model.resultNotice());
     if(hasPlaybackHeader(content.screen,model.data()))drawPlaybackHeader(model);
     else if(hasRuntimeHeader(content.screen))drawRuntimeHeader(model);
     frame_.setDimmed(false);
     if(model.screenNameVisible())drawScreenName(model);
-    if(model.confirming())drawDialog(model,content,language);
-    const char* enter_label=!model.confirming() && content.screen==ScreenId::Settings &&
-        content.page==SettingsPage::DatasetDetail?(language==UiLanguage::Japanese?"区域数を計測":"Count regions"):nullptr;
-    drawShortcutGuide(frame_,font_,model.shortcutGuide(),enter_label);
+    if (const auto* notice=model.resultNotice())
+        drawResult(frame_,font_,notice,language==UiLanguage::Japanese,model.resultTone());
+    else if(model.confirming())drawDialog(model,content,language);
+    drawShortcutGuide(frame_,font_,model.shortcutGuide());
     drawHeaderStatus(model);
     frame_.pushSprite(0,0);
 }
 void GpsUiRenderer::drawRuntimeHeader(const GpsUiModel& model) {
-    frame_.fillRect(0,0,gps_header::IconsLeft,16,TFT_BLACK);
+    frame_.fillRect(0,0,gps_header::IconsLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
     const auto& data=model.data();const auto state=data.recording.state;
     const bool error=mainError(data)!=nullptr;
     const char* status=error?"ERROR":data.storage.log.closing?"SAVING":recordingName(state);
@@ -236,7 +238,7 @@ void GpsUiRenderer::drawRuntimeHeader(const GpsUiModel& model) {
     char clock[16];model.clock().format(clock,sizeof(clock));text(gps_header::ClockX,ViewHeaderTextY,clock);
 }
 void GpsUiRenderer::drawPlaybackHeader(const GpsUiModel& model) {
-    frame_.fillRect(0,0,gps_header::IconsLeft,16,TFT_BLACK);
+    frame_.fillRect(0,0,gps_header::IconsLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
     const auto& view=model.data().browse();
     text(gps_header::StatusX,ViewHeaderTextY,view.playing?"PLAY":"PAUSE",view.playing?TFT_GREEN:TFT_YELLOW);
     text(60,ViewHeaderTextY,view.replay_reverse?"<":">");
@@ -245,20 +247,14 @@ void GpsUiRenderer::drawPlaybackHeader(const GpsUiModel& model) {
 void GpsUiRenderer::drawScreenName(const GpsUiModel& model) {
     const char* label=model.screenNameText();const auto role=TextRole::UI;
     // Cover only the status/clock for one second; body, controls and icons stay visible.
-    frame_.fillRect(0,0,gps_header::IconsLeft,16,TFT_BLACK);
+    frame_.fillRect(0,0,gps_header::IconsLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
     font_.draw(frame_,gps_header::StatusX,ViewHeaderTextY,label,role,TFT_CYAN);
 }
 void GpsUiRenderer::drawHeaderStatus(const GpsUiModel& model) {
-    frame_.fillRect(gps_header::IconsLeft,0,240-gps_header::IconsLeft,16,TFT_BLACK);
+    frame_.fillRect(gps_header::IconsLeft,0,240-gps_header::IconsLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
     if(model.alarmSet())for(unsigned y=0;y<alarm_icon::Height;++y)for(unsigned x=0;x<alarm_icon::Width;++x)
         if(alarm_icon::Rows[y]&(1u<<(alarm_icon::Width-1-x)))frame_.drawPixel(gps_header::AlarmX+x,gps_header::AlarmY+y,model.alarmRinging()?TFT_YELLOW:TFT_WHITE);
-    const bool active=model.sdAccessLit();
-    for(int y=0;y<sd_icon::Height;++y)
-        for(int x=0;x<sd_icon::Width;++x)
-            if(sd_icon::Rows[y]&(1u<<(sd_icon::Width-1-x)))
-                frame_.drawPixel(sd_icon::X+x,sd_icon::Y+y,
-                    sd_icon::InkRows[y]&(1u<<(sd_icon::Width-1-x))?
-                        (active?TFT_WHITE:TFT_DARKGREY):(active?TFT_BLUE:TFT_BLACK));
+    sd_icon::draw(frame_, model.sdAccessLit(), sd_icon::unavailable(model.data().storage.card_state));
     char line[8];
     const auto battery = model.battery();
     const uint16_t battery_frame = battery.charge_known && battery.charging ? TFT_CYAN : TFT_WHITE;

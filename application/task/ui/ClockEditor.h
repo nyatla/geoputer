@@ -13,6 +13,7 @@ enum class ClockEditResult : uint8_t { Ignored, Changed, GetGpsTime, Submit };
 struct ClockEditor {
     static constexpr uint8_t TimeZoneRow = 0, DateRow = 1, TimeRow = 2, GpsRow = 3;
     static constexpr uint8_t setRow(bool gps_choice) { return GpsRow + gps_choice; }
+    static constexpr uint8_t rowCount(bool gps_choice, bool submit) { return setRow(gps_choice) + submit; }
     static constexpr bool editable(unsigned row) { return row <= TimeRow; }
 
     ManualClockInput time{};
@@ -29,17 +30,18 @@ struct ClockEditor {
         return {static_cast<uint16_t>(year),static_cast<uint8_t>(m),static_cast<uint8_t>(day),0,0};
     }
 
-    ClockEditResult key(UiKey key, uint8_t& row, bool gps_choice) {
-        if ((key==UiKey::Up && row>TimeZoneRow) || (key==UiKey::Down && row<setRow(gps_choice))) {
+    ClockEditResult key(UiKey key, uint8_t& row, bool gps_choice, bool submit=true) {
+        if ((key==UiKey::Up && row>TimeZoneRow) || (key==UiKey::Down && row+1<rowCount(gps_choice,submit))) {
             row += key==UiKey::Up ? -1 : 1;
             field=0;
             return ClockEditResult::Changed;
         }
         if (key==UiKey::Enter) {
-            if (row==setRow(gps_choice)) return ClockEditResult::Submit;
-            if (row==GpsRow) return ClockEditResult::GetGpsTime;
+            if (submit && row==setRow(gps_choice)) return ClockEditResult::Submit;
+            if (gps_choice && row==GpsRow) return ClockEditResult::GetGpsTime;
             if ((row==DateRow && field<2) || (row==TimeRow && field<1)) ++field;
-            else { ++row; field=0; }
+            else if (row+1<rowCount(gps_choice,submit)) { ++row; field=0; }
+            else return ClockEditResult::Ignored;
             return ClockEditResult::Changed;
         }
         if (!editable(row) || (key!=UiKey::Left && key!=UiKey::Right)) return ClockEditResult::Ignored;

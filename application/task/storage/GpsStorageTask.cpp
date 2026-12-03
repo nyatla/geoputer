@@ -379,7 +379,7 @@ void GpsStorageTask::sendReturn() {
 void GpsStorageTask::completeDatasetJob() {
     auto& view=*datasetResultMemory(gpsState().dataset_request_);
     view={};view.purpose=gpsState().dataset_request_.purpose;view.id=gpsState().dataset_request_.id;
-    const bool listing=gpsState().dataset_request_.action==DatasetAction::Open || gpsState().dataset_request_.action==DatasetAction::Older || gpsState().dataset_request_.action==DatasetAction::Newer;
+    const bool listing=datasetListing(gpsState().dataset_request_.action);
     const bool maintenance=gpsState().dataset_request_.action==DatasetAction::RebuildIndex || gpsState().dataset_request_.action==DatasetAction::VerifyIndex;
     const bool clearing = gpsState().dataset_request_.action == DatasetAction::Clear;
     const auto action=gpsState().dataset_request_.action;
@@ -485,7 +485,8 @@ void GpsStorageTask::applyDatasetSelection(DatasetView& view) {
     Settings candidate = gpsState().dataset_request_.reset_settings ? defaultSettings() : state_.settings;
     candidate.dataset = 1;
     std::snprintf(candidate.wordbook_language, sizeof(candidate.wordbook_language), "%s", view.info.language);
-    const auto directory = DatasetCatalog{}.directory(gpsState().dataset_request_.id.view());
+    const DatasetCatalog catalog(config::DatasetRoot,this,drive_);
+    const auto directory = catalog.directory(gpsState().dataset_request_.id.view());
     DatasetMetadata metadata;
     readDatasetMetadataInto(directory.view(),candidate.language,candidate.wordbook_language,metadata,this);
     if (metadata.error != DatasetError::None) view.error = metadata.error;
@@ -499,6 +500,7 @@ void GpsStorageTask::applyDatasetSelection(DatasetView& view) {
             const auto& apply = *static_cast<ApplyContext*>(pointer);
             return apply.task->saveSettings(*apply.settings,apply.id);
         }, &context);
+        if(view.error==DatasetError::None)catalog.readIndexInfo(directory.view(),view.info);
         Console.printf("[DATASET INDEX] result=%u elapsed_ms=%lu\n", static_cast<unsigned>(view.error),
                        static_cast<unsigned long>(taskTimeMs() - index_started));
     }

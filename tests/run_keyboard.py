@@ -1,4 +1,5 @@
 """Exercise the vendored keyboard implementation with fake GPIO/I2C and an allocation probe."""
+from host_sanitizers import sanitizer_env
 from pathlib import Path
 import subprocess
 import tempfile
@@ -25,4 +26,4 @@ with tempfile.TemporaryDirectory(prefix='geoputer-keyboard-') as directory:
             str(root/'tests'/f'{name}.cpp'), str(root/'application/hardware/AdvKeyboardReader.cpp'),
             *map(str, extra), '-o', str(binary),
         ], check=True, timeout=60)
-        subprocess.run([str(binary)], check=True, timeout=10)
+        subprocess.run([str(binary)], check=True, timeout=10, env=sanitizer_env())

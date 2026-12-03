@@ -41,7 +41,7 @@ public:
     bool takeRedraw();
     static constexpr uint32_t ScreenNameMs=1000;
     bool screenNameVisible()const {
-        return screen_name_active_ && mode_==DisplayMode::View && !dialog_.active() &&
+        return screen_name_active_ && mode_==DisplayMode::View && !dialog_.active() && !resultNotice() &&
             last_tick_ms_-screen_name_started_ms_<ScreenNameMs;
     }
     const char* screenNameText()const {return screenName(screen_);}
@@ -58,17 +58,19 @@ public:
     const ManualClockInput& clockInput() const { return clockEditor().time; }
     int8_t clockOffsetHours() const { return clockEditor().offset_hours; }
     bool clockPrompt() const { return screen_resources_.settings.clock_prompt; }
-    bool clockAttempted() const { return screen_resources_.settings.clock_attempted; }
     void setAudioActive(bool active) {if(active!=audio_active_){audio_active_=active;redraw_=true;}if(!active)audio_preview_=false;}
     void setAudioPreview(bool preview) {if(preview!=audio_preview_){audio_preview_=preview;redraw_=true;}}
     bool confirming() const { return dialog_.active(); }
+    const char* resultNotice() const { return result_notice_; }
+    ResultTone resultTone() const { return result_tone_; }
     bool confirmChoice() const { return dialog_.selected(); }
     const ChoiceDialog& dialog() const { return dialog_; }
     UiKeyGuide keyGuide() const;
     UiShortcutGuide shortcutGuide() const;
     uint32_t licenseOffset() const { return screen_resources_.settings.license_offset; }
-    unsigned datasetTitleOffset() const { return screen_resources_.settings.dataset.title_offset; }
+    unsigned datasetDetailFirstRow() const { return screen_resources_.settings.dataset.detail_first_row; }
     unsigned datasetWordbookIndex() const { return screen_resources_.settings.dataset.wordbook_index; }
+    bool datasetListLoaded() const { return screen_resources_.settings.dataset.list_loaded; }
     const DatasetId& datasetDialogId() const { return screen_resources_.settings.dataset.dialog_id; }
     static constexpr uint32_t DatasetNoticeMs = 5000;
     bool datasetFailureVisible() const {
@@ -109,6 +111,8 @@ private:
     ScreenKeys logViewKeys() const;
     void openGpsControls();
     void openClockInput(ClockInputSource source);
+    void closeClockInput();
+    void leaveEditableSettings();
 
     void updateScreenName();
     void copyData(const UiFrame& frame);
@@ -119,7 +123,8 @@ private:
     bool canExportLog() const;
     void acknowledge(uint32_t action_id, ActionResult result);
     void changed();
-    void datasetAction(DatasetAction kind, uint32_t index = 0);
+    void datasetAction(DatasetAction kind);
+    void returnToDatasetList();
     void browseAction(BrowseAction kind,uint32_t index=0);
     void action(ActionKind kind, ScreenId target = ScreenId::LivePlace);
     void acceptDialog(DialogKind kind);
@@ -129,7 +134,14 @@ private:
     UiScreenResources screen_resources_;
     DatasetRequest dataset_borrow_{};
     bool dataset_owned_=false,dataset_publishable_=false;
+    ResultTone result_tone_ = ResultTone::Error;
     PlaceRequest place_borrow_{}; // Survives screen changes until Storage has stopped.
+    const char* result_notice_ = nullptr;
+    void showResult(const char* text, ResultTone tone = ResultTone::Error) {
+        result_notice_ = text;
+        result_tone_ = tone;
+        redraw_ = true;
+    }
     void updateMapCursor();
     bool acceptsMap(const map::Request& request) const;
     bool acceptsMap(const map::FrameInfo& info) const;

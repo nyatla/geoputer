@@ -1,4 +1,5 @@
 """Exercise the real App map flow with queued Storage and UI peers on the host."""
+from host_sanitizers import sanitizer_env
 from pathlib import Path
 import subprocess,tempfile
 r=Path(__file__).resolve().parents[1]
@@ -14,4 +15,4 @@ with tempfile.TemporaryDirectory(prefix='geoputer-map-scale-') as d:
         '-D_GLIBCXX_ASSERTIONS','-pthread','-I'+str(r/'tests/support/gps-control'),'-I'+str(r/'tests/support/map-app'),'-I'+str(r/'tests/support/storage-task'),
         '-I'+str(r/'tests/support/usb'),'-I'+str(r/'tests/support'),'-I'+str(r/'application'),
         '-I'+str(r/'third_party/galuchat/include'),*[str(r/p) for p in sources],'-o',str(binary)],check=True,timeout=120)
-    subprocess.run([str(binary)],check=True,timeout=15)
+    subprocess.run([str(binary)],check=True,timeout=15, env=sanitizer_env())

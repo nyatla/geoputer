@@ -5,23 +5,6 @@
 
 namespace geoputer {
 
-inline const char* uiTextAt(const char* source,unsigned offset) {
-    if(!source)return "";
-    while(offset && *source){source+=utf8CharacterBytes(static_cast<unsigned char>(*source));--offset;}
-    return source;
-}
-
-inline unsigned uiTextPixels(const char* source,bool japanese) {
-    unsigned pixels=0;
-    for(const char* text=source;text && *text;text+=utf8CharacterBytes(static_cast<unsigned char>(*text)))
-        pixels+=japanese || (static_cast<unsigned char>(*text)>=128 && !isEllipsis(text))?16:8;
-    return pixels;
-}
-
-inline bool uiTextCanScroll(const char* source,bool japanese,unsigned offset,unsigned max_pixels) {
-    return uiTextPixels(uiTextAt(source,offset),japanese)>max_pixels;
-}
-
 // Clip UTF-8 text at a pixel boundary without allocating or splitting a code point.
 inline void clipUiText(const char* source,bool japanese,char* out,size_t capacity,unsigned max_pixels) {
     if(!capacity)return;
@@ -45,6 +28,21 @@ inline void clipUiText(const char* source,bool japanese,char* out,size_t capacit
         used+=EllipsisBytes;
     }
     out[used]='\0';
+}
+
+// A large Japanese cell is 16px; English ASCII is 8px, Japanese remains 16px.
+inline unsigned uiTextLines(const char* text,bool japanese,unsigned wanted,char* out,size_t capacity,unsigned columns) {
+    unsigned row=0,width=0;size_t used=0;
+    if(capacity) out[0]=0;
+    for(size_t i=0;text[i];) {
+        const auto c=static_cast<unsigned char>(text[i]);
+        const size_t bytes=c<0x80?1:c<0xe0?2:c<0xf0?3:4;
+        const unsigned advance=japanese || (c>=0x80 && !isEllipsis(text+i))?2:1;
+        if(width+advance>columns) {++row;width=0;}
+        if(row==wanted && used+bytes<capacity) {std::memcpy(out+used,text+i,bytes);used+=bytes;out[used]=0;}
+        width+=advance;i+=bytes;
+    }
+    return row+1;
 }
 
 } // namespace geoputer

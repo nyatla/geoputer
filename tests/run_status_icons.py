@@ -5,7 +5,7 @@ r=Path(__file__).resolve().parents[1];sys.path.insert(0,str(r/'tools'))
 from ui_preview_support import ADAPTER,M5GFX,panel_cpp_sources
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',type=Path);a=p.parse_args()
 ui=r/'application/task/ui'
-sources=[ui/f'{n}.cpp' for n in ('PixelFont','LicenseText','SettingsText','Shinonome')]
+sources=[ui/f'{n}.cpp' for n in ('PixelFont','LicenseText','Shinonome')]
 sources.extend(sorted(ui.glob('GpsUiRenderer*.cpp')))
 sources.extend(sorted(ui.glob('GpsUiModel*.cpp')))
 sources.extend(panel_cpp_sources())

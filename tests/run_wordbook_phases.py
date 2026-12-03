@@ -1,5 +1,5 @@
 """Exercise 32 TT references, TM batch boundaries and one shared Reader buffer."""
-import os
+from host_sanitizers import sanitizer_env
 import struct
 import subprocess
 import tempfile
@@ -122,7 +122,7 @@ def main():
             for count in (32, 33, 65, 111, 159, 160):
                 subprocess.run([str(binary), str(directory / str(count)), str(count)],
                                check=True, timeout=30,
-                               env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+                               env=sanitizer_env())
             print('PASS:', backend, flush=True)
 
 

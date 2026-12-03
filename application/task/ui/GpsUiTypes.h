@@ -15,15 +15,15 @@ namespace geoputer {
 
 inline bool isLogBrowser(ScreenId screen) { return screen==ScreenId::Logs || screen==ScreenId::LogPoint || screen==ScreenId::LogProperties || screen==ScreenId::LogStatistics || screen==ScreenId::LogExport; }
 
-enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, MapScale, PreviewAlarm, BootSetup, SetClock, AcquireGpsClock, CancelGpsClock };
+enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, MapScale, PreviewAlarm, BootSetup, SetClock, AcquireGpsClock, CancelGpsClock, BootClock };
 enum class BrowseAction : uint8_t { OpenFile, Older, Newer, Reload, Point, Delete, Playback, PausePlayback, OpenPoint, Text, Map, Statistics, Recalculate, ReplayFaster, ReplaySlower, ReplayForward, ReplayReverse, Export, StartExport };
-enum class SettingsPage : uint8_t { Root, Operation, Storage, Reset, Licenses, DatasetList, DatasetChoice, DatasetDetail, About, DatasetIndex, DatasetMenu, System, Alarm, Clock, ClockWait };
+enum class SettingsPage : uint8_t { Root, Operation, Storage, Reset, Licenses, DatasetList, DatasetChoice, DatasetDetail, About, DatasetIndex, DatasetCache, System, Alarm, Clock };
 inline constexpr bool isDatasetBrowserPage(SettingsPage page) {
     return page == SettingsPage::DatasetList || page == SettingsPage::DatasetChoice ||
         page == SettingsPage::DatasetDetail;
 }
 inline constexpr bool isDatasetSettingsPage(SettingsPage page) {
-    return isDatasetBrowserPage(page) || page == SettingsPage::DatasetMenu ||
+    return isDatasetBrowserPage(page) || page == SettingsPage::DatasetCache ||
         page == SettingsPage::DatasetIndex;
 }
 // Menu commands are separate from persisted settings and page identifiers.
@@ -34,7 +34,6 @@ constexpr unsigned SettingsSystemRow = settingsRootIndex(SettingsRootItem::Syste
 constexpr unsigned SettingsSystemResetRow = 3;
 constexpr unsigned SettingsSystemCount = 4;
 constexpr unsigned SettingsStorageCount = 4;
-constexpr unsigned DatasetMenuRows = 3;
 
 struct UiAction {
     ActionKind kind;
@@ -63,6 +62,7 @@ struct UiState {
     BootStatus boot;
     PlaceState place_state;
     bool place_has_text = false;
+    ResultTone result_tone = ResultTone::Error;
     DatasetInfo dataset;
     GpsFix place_fix;
     map::RegionCode place_region=0;
@@ -73,6 +73,8 @@ struct UiState {
     RecordingSnapshot recording;
     char message[40];
     uint32_t message_at_ms;
+    const char* result_notice = nullptr; // Static result text, shared within this firmware.
+    uint32_t result_notice_revision = 0;
 };
 
 inline constexpr LogBrowserView EmptyBrowse{};

@@ -4,8 +4,13 @@
 
 namespace geoputer {
 
+inline bool settingsSavePending(const UiData& data) {
+    return data.storage.busy && data.storage.operation==StorageOperation::SaveSettings;
+}
+
 inline bool operationSettingEnabled(const UiData& data, unsigned row) {
-    if (row == OperationRowCount-1) return data.settings.clock_mode == SystemClockMode::Manual;
+    if (row == OperationRowCount-1)
+        return data.settings.clock_mode == SystemClockMode::Manual && !settingsSavePending(data);
     return row < OperationRowCount && !data.storage.busy;
 }
 

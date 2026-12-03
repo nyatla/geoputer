@@ -18,6 +18,9 @@ public:
     void text(int x, int y, const char* value, uint16_t color = TFT_WHITE) {
         drawText(x, y, value, TextRole::UI, color);
     }
+    void childMarker(int y, uint16_t color = TFT_WHITE) {
+        text(228, y + 4, ">", color);
+    }
     void valueText(int left, int right, int y, const char* value, uint16_t color = TFT_WHITE) {
         if (static_cast<int>(std::strlen(value)) * 8 > right - left) value = "OVR";
         text(right - static_cast<int>(std::strlen(value)) * 8, y, value, color);

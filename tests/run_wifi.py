@@ -1,6 +1,7 @@
 """Exercise production Wi-Fi file operations on an actual in-memory FAT32 volume."""
+from host_sanitizers import sanitizer_env
 from pathlib import Path
-import subprocess,tempfile,os
+import subprocess,tempfile
 r=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='rgp-wifi-') as d:
  d=Path(d)
@@ -20,4 +21,4 @@ with tempfile.TemporaryDirectory(prefix='rgp-wifi-') as d:
  binary=d/'files'
  subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-pedantic','-fno-access-control',*flags,'-no-pie',
   '-I'+str(d),'-I'+str(folder),'-I'+str(r/'application'),str(r/'tests/wifi_files_tests.cpp'),str(r/'application/wifi/WifiFiles.cpp'),*objects,'-o',str(binary)],check=True,timeout=90)
- subprocess.run([str(binary)],check=True,timeout=20,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+ subprocess.run([str(binary)],check=True,timeout=20,env=sanitizer_env())

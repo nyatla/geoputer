@@ -1,16 +1,34 @@
 #pragma once
 #include "UsbMessages.h"
 #include "../common/PanelModel.h"
-#include "../common/ClockEntryModel.h"
 namespace geoputer {
 class UsbUiModel:public PanelModel<UsbUiData,UsbUiAction> {
 public:
  void update(const UsbUiData& next,uint32_t processed,ActionResult result=ActionResult::Applied){
-  const auto previous=data_.storage.export_job.phase;const bool rejected=processed==action_.id && result==ActionResult::Rejected;
-  clock_.update(next.clock,rejected);
+  const auto previous=data_.storage.export_job.phase;
+  const auto old_files=data_.browse().revision;
+  const bool rejected=processed && processed==action_.id && result==ActionResult::Rejected;
+  updateClock(clock_,next,rejected);
   if(await_page_&&!next.browse().loading&&next.browse().revision!=data_.browse().revision){selected_=page_direction_==LogListDirection::Older?0:next.browse().count?next.browse().count-1:0;await_page_=false;}
-  updateData(next,processed);if(next.clock.required)return;if(rejected)page_=return_page_;
+  updateData(next,processed);
+  if(next.clock.required)return;
+  const auto language=next.settings.language;
+  if(rejected){
+   page_=return_page_;
+   showResultError("USBの操作に失敗しました","USB operation failed",language);
+  }
+  if(next.browse().revision!=old_files && next.browse().error!=LogReadError::None &&
+     next.browse().error!=LogReadError::Cancelled){
+   const auto* detail=logReadErrorName(next.browse().error);
+   showResultError(detail,detail,language);
+  }
   const auto phase=next.storage.export_job.phase;
+  if(phase==ExportPhase::Failed && previous!=ExportPhase::Failed) {
+   const auto& job=next.storage.export_job;
+   const auto* detail=job.error!=ExportError::None?exportErrorName(job.error):"Export failed";
+   showResultError(job.output_created?"出力済みです。USBの再接続に失敗しました":detail,
+                   job.output_created?"File saved.\nUSB reconnect failed":detail,language);
+  }
   if(phase!=previous || (!pending() && page_==UsbPage::Busy)) {
    switch(phase){case ExportPhase::Idle:page_=UsbPage::Menu;selected_=0;break;case ExportPhase::Preparing:case ExportPhase::Publishing:page_=UsbPage::Busy;break;
    case ExportPhase::Selecting:page_=UsbPage::Files;if(phase!=previous)selected_=0;break;case ExportPhase::Running:page_=UsbPage::Progress;break;case ExportPhase::Complete:page_=UsbPage::Menu;selected_=0;break;case ExportPhase::Failed:page_=UsbPage::Error;break;}
@@ -19,9 +37,11 @@ public:
  }
  UsbPage usbPage()const{return page_;}uint8_t usbFile()const{return file_;}
  const ClockEntryModel& clockEntry()const{return clock_;}
+ void tick(uint32_t now){PanelModel::tick(now);if(clock_.tick(now))changed();}
  struct Snapshot{uint8_t selected_setting;};Snapshot snapshot()const{return {selected_};}
  bool accepting()const{return !pending() && !data_.storage.restart_ready;}
  UiShortcutGuide shortcutGuide()const {
+  if(resultError())return {};
   if(data_.clock.required)return clock_.guide(accepting());
   const auto active=accepting();if(confirming())return dialogGuide(active);UiShortcutGuide row;
   if(page_==UsbPage::Busy||page_==UsbPage::Progress)return row;
@@ -33,9 +53,9 @@ public:
   else if(page_==UsbPage::Format){row.key(UiKey::Up,active&&selected_>0);row.key(UiKey::Down,active&&selected_<2);}
   return row;
  }
- void key(UiKey k){if(k==UiKey::Back)k=UiKey::Escape;if(!accepting())return;
+ void key(UiKey k){if(dismissResultError())return;if(k==UiKey::Back)k=UiKey::Escape;if(!accepting())return;
   if(data_.clock.required){
-   const auto command=clock_.key(k);
+   const auto command=clockKey(clock_,k);
    if(command!=ModeClockCommand::None){beginAction();action_.kind=UsbActionKind::Clock;action_.clock=clock_.action(command);}
    changed();return;
   }

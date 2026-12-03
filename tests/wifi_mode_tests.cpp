@@ -27,8 +27,10 @@ void testWifiMode() {
     check(gated.clockEntry().waiting(),"Wi-Fi waits for GPS clock before serving files");
     gated.key(UiKey::Recalculate);
     check(gated.action().kind==WifiActionKind::None,"Wi-Fi actions are blocked by the clock gate");
-    gated.key(UiKey::Escape);
-    check(!gated.clockEntry().waiting(),"Esc opens manual clock input");
+    gated.tick(0);gated.tick(ClockAcquisitionTimeoutMs-1);
+    check(gated.clockEntry().waiting(),"Wi-Fi stays on startup during the GPS wait");
+    gated.tick(ClockAcquisitionTimeoutMs);
+    check(!gated.clockEntry().waiting(),"Wi-Fi opens manual clock input at the deadline");
     gated.key(UiKey::Enter);  // Time zone -> year
     gated.key(UiKey::Enter);  // Year -> month
     gated.key(UiKey::Right);

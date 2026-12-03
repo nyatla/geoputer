@@ -14,9 +14,9 @@ public:
 private:
  void beginFrame(uint8_t brightness, bool dimmed);
  void text(int x, int y, const char* text, uint16_t color = TFT_WHITE);
- void header(BatteryStatus battery,bool active);
+ void header(BatteryStatus battery,bool active,bool sd_unavailable);
  void dialog(const ChoiceDialog& dialog,UiLanguage language);
- template<class Model>void present(const Model& model);
+ template<class Model>void present(const Model& model,bool sd_unavailable);
  void drawClock(const ClockEntryModel& model, UiLanguage language);
  M5GFX& display_;UiCanvas frame_;PixelFont font_;
 };

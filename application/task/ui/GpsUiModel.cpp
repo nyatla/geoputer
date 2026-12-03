@@ -1,3 +1,4 @@
+#include "SettingsText.h"
 #include "GpsUiModel.h"
 #include "GpsUiScreens.h"
 #include "AlarmText.h"
@@ -41,7 +42,7 @@ OperationStatus GpsUiModel::setScreen(const SetUiScreen& command) {
     screen_resources_.settings.clock_gate=command.clock_required;
     if (command.screen==ScreenId::Settings && command.clock_required) {
         if (data_.settings.clock_mode==SystemClockMode::Manual) openClockInput(ClockInputSource::Startup);
-        else screen_resources_.settings.page=SettingsPage::ClockWait;
+        else openClockInput(ClockInputSource::GpsFallback);
     }
     selection_ = command.screen==ScreenId::Logs ? command.data.browse().selected : 0;
     dialog_.close();
@@ -62,13 +63,14 @@ OperationStatus GpsUiModel::updateContent(const UpdateUiContent& command) {
     const bool gps_clock_applied=screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::Clock &&
         data_.clock_acquire==ClockAcquireState::Waiting && command.data.state->clock_acquire==ClockAcquireState::Applied;
     copyData(command.data);
-    if(gps_clock_applied && !screen_resources_.settings.clock_gate) {
-        screen_resources_.settings.page=SettingsPage::Operation;
-        screen_resources_.settings.clock_prompt=false;
-        selection_=OperationRowCount-1;
-    }
+    if(gps_clock_applied && !screen_resources_.settings.clock_gate)closeClockInput();
     mode_ = command.mode;
     acknowledge(command.processed_action_id, command.action_result);
+    if(screen_==ScreenId::Settings && screen_resources_.settings.leave_after_save &&
+       !settingsSavePending(data_)) {
+        screen_resources_.settings.leave_after_save=false;
+        if(!resultNotice())leaveEditableSettings();
+    }
     redraw_ = true;
     updateScreenName();
     return OperationStatus::Ok;
@@ -90,6 +92,11 @@ void GpsUiModel::copyData(const UiFrame& frame) {
     if(data.dataset.generation!=data_.dataset.generation ||
        (data_.dataset.state==PlaceState::Ready && data.dataset.state!=PlaceState::Ready) ||
        (showingMap(screen_,data_) && viewingLogPoint(screen_) && !frame.browse().map_mode))screen_resources_.map.clear();
+    if (data.result_notice_revision!=data_.result_notice_revision && data.result_notice)
+        showResult(settingsMessage(data.settings.language,data.result_notice),data.result_tone);
+    if (screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::Clock &&
+        data_.clock_acquire==ClockAcquireState::Waiting && data.clock_acquire==ClockAcquireState::TimedOut)
+        showResult(settingsMessage(data.settings.language,"GPS TIMEOUT"));
     static_cast<UiState&>(data_) = data;
     if (frame.place_text) {
         static_cast<UiPlaceText&>(data_) = *frame.place_text;
@@ -100,7 +107,13 @@ void GpsUiModel::copyData(const UiFrame& frame) {
     }
     if (!dataset_owned_ || screen_!=ScreenId::Settings || !data_.hasDatasets()) {
         if (frame.logs) data_.editBrowse() = *frame.logs;
-        else if (frame.datasets && screen_==ScreenId::Settings) data_.editDatasets() = *frame.datasets;
+        else if (frame.datasets && screen_==ScreenId::Settings) {
+            const auto& view=*frame.datasets;
+            data_.editDatasets()=view;
+            if (screen_resources_.settings.page==SettingsPage::DatasetList)
+                screen_resources_.settings.dataset.list_loaded=
+                    view.revision && !view.detail && !view.loading && !view.applying && view.error==DatasetError::None;
+        }
         else data_.clearPage();
     }
     clock_.setOffsetHours(data_.settings.utc_offset_hours);
@@ -134,9 +147,12 @@ void GpsUiModel::updateDialogState() {
     if (dialog_.kind() == DialogKind::DeleteLog)
         dialog_.setActionEnabled(canDeleteLog());
     if (dialog_.kind() == DialogKind::EnterUsbMode || dialog_.kind()==DialogKind::EnterWifiMode) dialog_.setActionEnabled(screen_resources_.settings.usb_mode && usbEntryAllowed(data_));
-    if (dialog_.kind() == DialogKind::ClearDataset || dialog_.kind() == DialogKind::RebuildIndex || dialog_.kind() == DialogKind::VerifyIndex)
-        dialog_.setActionEnabled(data_.datasets().purpose==screen_resources_.settings.dataset.purpose && selection_<data_.datasets().count &&
-            data_.datasets().rows[selection_].id==screen_resources_.settings.dataset.dialog_id && datasetRowBlock(data_,selection_)==DatasetError::None);
+    if (dialog_.kind()==DialogKind::ClearDataset)
+        dialog_.setActionEnabled(selection_<data_.datasets().count && !data_.datasets().rows[selection_].id &&
+            datasetRowBlock(data_,selection_)==DatasetError::None);
+    if (dialog_.kind()==DialogKind::RebuildIndex || dialog_.kind()==DialogKind::VerifyIndex)
+        dialog_.setActionEnabled(data_.datasets().detail && data_.datasets().id==datasetDialogId() &&
+            datasetCacheBlock(data_)==DatasetError::None);
     if (dialog_.kind() == DialogKind::GpsControl) {
         if (gps_dialog_state_ != data_.recording.state) dialog_.close();
         else for (unsigned i = 0; i < dialog_.choices(); ++i)
@@ -146,24 +162,10 @@ void GpsUiModel::updateDialogState() {
 
 void GpsUiModel::acknowledge(uint32_t action_id, ActionResult result) {
     if (action_.kind != ActionKind::None && action_id == action_.action_id && result != ActionResult::None) {
-        if (action_.kind==ActionKind::AcquireGpsClock && result==ActionResult::Rejected)
-            screen_resources_.settings.clock_attempted=false;
         if (action_.kind==ActionKind::SetClock && result==ActionResult::Applied &&
             screen_resources_.settings.page==SettingsPage::Clock &&
             !screen_resources_.settings.clock_gate) {
-            screen_resources_.settings.page=SettingsPage::Operation;
-            selection_=OperationRowCount-1;
-            changed();
-        }
-        if (action_.kind==ActionKind::CancelGpsClock && result==ActionResult::Applied &&
-            screen_resources_.settings.page==SettingsPage::Clock) {
-            auto& edit=screen_resources_.settings;
-            edit.page=edit.clock_gps_fallback?SettingsPage::ClockWait:
-                edit.clock_gate?SettingsPage::Clock:edit.clock_prompt?SettingsPage::Root:SettingsPage::Operation;
-            edit.clock_prompt=false;
-            selection_=edit.page==SettingsPage::Clock?3:
-                edit.page==SettingsPage::Root?0:OperationRowCount-1;
-            changed();
+            closeClockInput();
         }
         action_ = {};
     }
@@ -215,7 +217,7 @@ UiKey GpsUiModel::nextNumericKey(const UiKeyGuide& guide) const {
 
 UiShortcutGuide GpsUiModel::shortcutGuide() const {
     UiShortcutGuide row;
-    if(mode_==DisplayMode::Background)return row;
+    if(mode_==DisplayMode::Background || resultNotice())return row;
     const auto guide=keyGuide();
     const auto active=guide.accepting;
     if(dialog_.active()) {
@@ -230,9 +232,6 @@ UiShortcutGuide GpsUiModel::shortcutGuide() const {
     if (screen_ == ScreenId::Boot) {
         BootScreen::appendShortcuts(*this, row, active);
         return row;
-    }
-    if(screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::ClockWait) {
-        row.key(UiKey::Escape,active);return row;
     }
     if(screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::Clock &&
        data_.clock_acquire==ClockAcquireState::Waiting) {row.key(UiKey::Escape,active);return row;}
@@ -281,6 +280,12 @@ UiShortcutGuide GpsUiModel::shortcutGuide() const {
 
 void GpsUiModel::keyPressed(UiKey key, uint32_t now_ms) {
     last_input_ms_ = now_ms;
+    if (resultNotice()) {
+        if (mode_==DisplayMode::Background) {
+            if (action_.kind==ActionKind::None) action(ActionKind::Wake);
+        } else showResult(nullptr);
+        return;
+    }
     // Physical Del remains Back/Cancel, but cannot select maintenance.
     const bool maintenance_key = key == UiKey::Escape;
     if (key == UiKey::Back) key = UiKey::Escape;
@@ -294,10 +299,6 @@ void GpsUiModel::keyPressed(UiKey key, uint32_t now_ms) {
        data_.datasets().applying)return;
     if (screen_ == ScreenId::Boot) {
         BootScreen::keyPressed(*this, key, maintenance_key);
-        return;
-    }
-    if(screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::ClockWait) {
-        GpsClockScreen::keyPressed(*this, key);
         return;
     }
     if (mode_ == DisplayMode::Background) { action(ActionKind::Wake); return; }
@@ -363,11 +364,7 @@ void GpsUiModel::keyPressed(UiKey key, uint32_t now_ms) {
     if (!data_.boot.maintenance && isScreenRoot(screen_, screen_resources_.settings.page) && !screen_resources_.settings.editing && !screen_resources_.settings.card_info) {
         if (screen_ == ScreenId::Menu && MenuScreen::keyPressed(*this, key)) return;
         if(key==UiKey::Escape) {
-            if(screen_==ScreenId::Settings && screen_resources_.settings.clock_gate && !clock_.known()) {
-                if(data_.settings.clock_mode==SystemClockMode::Manual)openClockInput(ClockInputSource::Startup);
-                else {screen_resources_.settings.page=SettingsPage::ClockWait;selection_=0;changed();}
-                return;
-            }
+            if(screen_==ScreenId::Settings && screen_resources_.settings.clock_gate)return;
             // Only LIVE opens the selector. Del has no Back destination on LIVE.
             if(screen_!=ScreenId::LivePlace || maintenance_key)
                 action(ActionKind::ChangeScreen,screen_==ScreenId::LivePlace?ScreenId::Menu:ScreenId::LivePlace);
@@ -414,8 +411,10 @@ void GpsUiModel::acceptDialog(DialogKind kind) {
             break;
         case DialogKind::ClearDataset:
             datasetAction(DatasetAction::Clear);break;
+        case DialogKind::DiscardDatasetEdits:
+            returnToDatasetList();return;
         case DialogKind::RebuildIndex:case DialogKind::VerifyIndex:
-            datasetAction(kind==DialogKind::RebuildIndex?DatasetAction::RebuildIndex:DatasetAction::VerifyIndex,selection_);
+            datasetAction(kind==DialogKind::RebuildIndex?DatasetAction::RebuildIndex:DatasetAction::VerifyIndex);
             screen_resources_.settings.page=SettingsPage::DatasetIndex;changed();break;
         case DialogKind::GpsControl: case DialogKind::BootFormat: case DialogKind::BootDirectories:
         case DialogKind::None: return;
@@ -460,7 +459,7 @@ void GpsUiModel::tick(uint32_t now_ms) {
     if (sdAccessLit() != was_lit) redraw_ = true;
     // Keep a requested scan visible; the inactivity interval starts at completion.
     // Explicit S still enters Background through the normal key handler.
-    if((screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::ClockWait) ||
+    if(resultNotice() || (screen_==ScreenId::Settings && screen_resources_.settings.clock_gate) ||
        (screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::Clock &&
         data_.clock_acquire==ClockAcquireState::Waiting) ||
        (screen_==ScreenId::LogStatistics && data_.browse().loading) ||

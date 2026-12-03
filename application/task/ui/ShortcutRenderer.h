@@ -18,7 +18,7 @@ inline void drawShortcutArrow(UiCanvas& frame, int x, int y, UiKey direction, bo
     for (int i = 1; i < 4; ++i) { pixel(3 - i, i); pixel(3 + i, i); }
 }
 
-inline void drawShortcutGuide(UiCanvas& frame, PixelFont& font, const UiShortcutGuide& guide,const char* enter_label=nullptr) {
+inline void drawShortcutGuide(UiCanvas& frame, PixelFont& font, const UiShortcutGuide& guide) {
     frame.fillRect(0, 121, 240, 14, TFT_BLACK);
     int x = 4;
     for (unsigned i = 0; i < guide.size(); ++i) {
@@ -37,10 +37,6 @@ inline void drawShortcutGuide(UiCanvas& frame, PixelFont& font, const UiShortcut
             font.draw(frame, x, 124, label, TextRole::UI, color);
         } else drawShortcutArrow(frame, x, 124, hint.key, hint.tone != ShortcutTone::Disabled);
         x += shortcutWidth(hint.key);
-        if(hint.key==UiKey::Enter && enter_label) {
-            font.draw(frame,x+4,124,enter_label,TextRole::UI,color);
-            x+=8+PixelFont::width(enter_label,TextRole::UI);
-        }
     }
 }
 

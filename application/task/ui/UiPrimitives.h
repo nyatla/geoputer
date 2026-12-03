@@ -3,6 +3,7 @@
 namespace geoputer {
 enum class ScreenId : uint8_t { LivePlace, Settings, Boot, GpsLogger, Logs, LogPoint, UsbStorage, Map, Menu, LogProperties, LogStatistics, WifiManagement, LogExport };
 enum class DisplayMode : uint8_t { Background, View };
+enum class ResultTone : uint8_t { Error, Information };
 enum class TextRole { UI, Place, UiLarge, Ascii8x16 };
 enum class LogAction : uint8_t { Start, Pause, Resume, Stop };
 enum class ActionResult : uint8_t { None, Applied, Rejected };

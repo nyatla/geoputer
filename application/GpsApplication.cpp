@@ -60,7 +60,8 @@ bool GpsApplication::clockReady() const {
 }
 
 bool GpsApplication::beginMode() {
-    if (!setScreen(ScreenId::Boot)) return false;
+    data_.boot.clock_waiting=false;
+    if (screen_!=ScreenId::Boot && !setScreen(ScreenId::Boot)) return false;
     mode_started_=true;
     data_.boot.set(BootItem::SD,BootCheckState::Checking,"MOUNTING");
     bootChanged();
@@ -75,7 +76,7 @@ bool GpsApplication::beginMode() {
         data_.boot.card(result.storage.card_state);
         gpsState().boot_stage_=BootStage::NeedSdDecision;
     }
-    gpsState().boot_selection_at_=taskTimeMs();
+    gpsState().boot_wait_started_at_=taskTimeMs();
     bootChanged();
     if(!publishUiContent())ui_data_dirty_=true;
     return true;
@@ -146,7 +147,7 @@ void GpsApplication::processClockAcquisition() {
             clock_acquire_pending_=clock_acquire_ready_=false;
             data_.clock_acquire=ClockAcquireState::Idle;
             ++data_.revision;ui_data_dirty_=true;
-            message("TIME ZONE SAVE FAILED");
+            notifyError("TIME ZONE SAVE FAILED");
             return;
         }
         if(age<=ClockAcquisitionTimeoutMs &&
@@ -154,6 +155,7 @@ void GpsApplication::processClockAcquisition() {
             clock_acquire_pending_=clock_acquire_ready_=false;
             data_.clock_acquire=ClockAcquireState::Applied;
             ++data_.revision;ui_data_dirty_=true;
+            if(mode_started_)notifyResult("CLOCK SET",ResultTone::Information);
             return;
         }
         clock_acquire_ready_=false;
@@ -278,7 +280,10 @@ void GpsApplication::handleNotification(const AppNotification& event) {
             if(screen_==ScreenId::LogExport && data_.hasBrowse()) {
                 auto& view=data_.editBrowse();
                 if(std::strcmp(view.export_job.name,completed.export_job.name)==0) {
+                    const bool failed=completed.export_job.phase==ExportPhase::Failed &&
+                        view.export_job.phase!=ExportPhase::Failed;
                     view.export_job=completed.export_job;++view.revision;++data_.revision;ui_data_dirty_=true;
+                    if(failed)notifyError(exportErrorName(completed.export_job.error));
                 }
             }
             return;
@@ -324,31 +329,44 @@ void GpsApplication::handleNotification(const AppNotification& event) {
             }
             return;
         }
-        const bool boot_setup=gpsState().boot_stage_==BootStage::WaitSdOperation &&
-            completed.operation_id && completed.operation_id==storage_operation_id_;
-        if (completed.operation_id == storage_operation_id_) storage_operation_id_ = 0;
+        const bool requested=completed.operation_id && completed.operation_id==storage_operation_id_;
+        const bool boot_setup=gpsState().boot_stage_==BootStage::WaitSdOperation && requested;
+        const bool quiet_save=requested && quiet_settings_save_;
+        if (requested) {
+            storage_operation_id_ = 0;
+            quiet_settings_save_ = false;
+        }
         if(boot_setup) {
             if(completed.snapshot.operation_ok && completed.snapshot.card_state==CardState::Mounted)restart_pending_=true;
             else {
+                notifyError("SD SETUP FAILED");
                 data_.boot.card(completed.snapshot.card_state);
                 data_.boot.set(BootItem::SD,BootCheckState::Failed,"SETUP ERR");
                 gpsState().boot_stage_=BootStage::SelectMode;
-                gpsState().boot_selection_at_=taskTimeMs();
+                gpsState().boot_wait_started_at_=taskTimeMs();
                 bootChanged();
             }
             return;
         }
         if (!completed.snapshot.operation_ok) {
-            if (completed.snapshot.operation == StorageOperation::EnterUsbMode || completed.snapshot.operation == StorageOperation::EnterWifiMode)
-                message("MODE SWITCH FAILED");
-            else message(completed.snapshot.operation == StorageOperation::SaveSettings || completed.operation_id == 0
-                        ? "SETTINGS ERROR" : "SD OPERATION FAILED");
+            const char* text=completed.snapshot.operation==StorageOperation::EnterUsbMode ||
+                completed.snapshot.operation==StorageOperation::EnterWifiMode ? "MODE SWITCH FAILED" :
+                completed.snapshot.operation==StorageOperation::SaveSettings || completed.operation_id==0
+                    ? "SETTINGS ERROR" : "SD OPERATION FAILED";
+            if (requested) notifyError(text);
+            else if (!completed.operation_id) message(text);
         } else if (completed.snapshot.operation == StorageOperation::EnterUsbMode || completed.snapshot.operation == StorageOperation::EnterWifiMode) {
             restart_pending_ = true;
-        } else if (completed.snapshot.operation == StorageOperation::SaveSettings) message("SETTINGS SAVED");
-        else if (completed.snapshot.operation == StorageOperation::Unmount) message("SAFE TO REMOVE SD");
-        else if (completed.snapshot.operation == StorageOperation::Format) restart_pending_ = true;
-        else if (completed.snapshot.operation == StorageOperation::Remount) { gpsState().dataset_check_needed_ = true; message("SD MOUNTED"); refreshPlace(); }
+        } else if (completed.snapshot.operation == StorageOperation::SaveSettings) {
+            if (requested && !quiet_save) notifyResult("SETTINGS SAVED",ResultTone::Information);
+        } else if (completed.snapshot.operation == StorageOperation::Unmount) {
+            if (requested) notifyResult("SAFE TO REMOVE SD",ResultTone::Information);
+        } else if (completed.snapshot.operation == StorageOperation::Format) restart_pending_ = true;
+        else if (completed.snapshot.operation == StorageOperation::Remount) {
+            gpsState().dataset_check_needed_ = true;
+            refreshPlace();
+            if (requested) notifyResult("SD MOUNTED",ResultTone::Information);
+        }
     }
     if (event.source == TaskId::GPS && (event.kind == MessageKind::GpsSampleReady || event.kind == MessageKind::GpsStatusChanged)) {
         const auto old_state = data_.gps.reception;
@@ -429,6 +447,16 @@ void GpsApplication::readUiContent() {
         return;
     }
 
+    if(action.kind==ActionKind::BootClock && !mode_started_ &&
+       gpsState().boot_stage_==BootStage::WaitClock && data_.boot.clock_waiting && !clockReady()) {
+        const bool open=screen_==ScreenId::Boot && action.target==ScreenId::Settings;
+        const bool retry=screen_==ScreenId::Settings && content.page==SettingsPage::Clock && action.target==ScreenId::Boot;
+        if((open || retry) && setScreen(action.target,action.action_id,ActionResult::Applied)) {
+            if(retry)gpsState().boot_wait_started_at_=taskTimeMs();
+        } else finishUiAction(action.action_id,false);
+        return;
+    }
+
     // Before the clock gate opens, only time entry and the deferred boot
     // maintenance request are legal. Storage and mode operations start later.
     if(!mode_started_ && action.kind!=ActionKind::SetClock &&
@@ -452,9 +480,8 @@ void GpsApplication::readUiContent() {
         }
         if(!action.confirmed || !accepted) {
             gpsState().boot_stage_=BootStage::SelectMode;
-            gpsState().boot_selection_at_=taskTimeMs();
+            gpsState().boot_wait_started_at_=taskTimeMs();
             data_.boot.card(data_.storage.card_state);
-            if(!accepted)message("SD SETUP FAILED");
         }
         bootChanged();finishUiAction(action.action_id,accepted);
         return;
@@ -482,7 +509,7 @@ void GpsApplication::readUiContent() {
             clock_acquire_offset_hours_=action.clock_offset_hours;
             data_.clock_acquire=ClockAcquireState::Waiting;
             ++data_.revision;ui_data_dirty_=true;
-        } else message("GPS UNAVAILABLE");
+        } else notifyError("GPS UNAVAILABLE");
         finishUiAction(action.action_id,available);
         return;
     }
@@ -503,7 +530,7 @@ void GpsApplication::readUiContent() {
         uint64_t validated_utc=0;
         const bool valid=localMinuteUtc(local,action.clock_offset_hours,validated_utc);
         if(valid && !saveClockTimeZone(action.clock_offset_hours)) {
-            message("TIME ZONE SAVE FAILED");
+            notifyError("TIME ZONE SAVE FAILED");
             finishUiAction(action.action_id,false);
             return;
         }
@@ -513,11 +540,12 @@ void GpsApplication::readUiContent() {
             data_.clock_acquire=ClockAcquireState::Idle;
             StorageRequest request{};request.kind=MessageKind::SaveClockHint;request.payload.clock_hint=input;
             SyncReturn saved{};
-            if(callTask(TaskId::Storage,storage_.inbox(),request,saved) && saved.status==OperationStatus::Ok)
+            if(callTask(TaskId::Storage,storage_.inbox(),request,saved) && saved.status==OperationStatus::Ok) {
                 applyStorage(saved.storage);
-            else message("CLOCK PRESET NOT SAVED");
+            } else if(mode_started_)notifyError("CLOCK PRESET NOT SAVED");
+            else Console.println("[CLOCK] preset not saved");
         }
-        if(!accepted)message("INVALID TIME");
+        if(!accepted)notifyError("INVALID TIME");
         finishUiAction(action.action_id,accepted);
         return;
     }
@@ -594,6 +622,15 @@ void GpsApplication::readUiContent() {
     }
 }
 
+void GpsApplication::notifyResult(const char* text, ResultTone tone) {
+    data_.message[0] = '\0';
+    data_.result_notice = text && *text ? text : "OPERATION FAILED";
+    data_.result_tone = tone;
+    ++data_.result_notice_revision;
+    ++data_.revision;
+    ui_data_dirty_ = true;
+}
+
 void GpsApplication::message(const char* value) {
     std::snprintf(data_.message, sizeof(data_.message), "%s", value);
     data_.message_at_ms = taskTimeMs();
@@ -638,8 +675,8 @@ void GpsApplication::applyStorage(const StorageSnapshot& state) {
 }
 
 bool GpsApplication::operateStorage(const UiAction& action) {
-    if (!storage_started_) { message("STORAGE UNAVAILABLE"); return false; }
-    if (gpsState().dataset_applying_ || data_.storage.busy || storage_operation_id_) { message("STORAGE BUSY"); return false; }
+    if (!storage_started_) { notifyError("STORAGE UNAVAILABLE"); return false; }
+    if (gpsState().dataset_applying_ || data_.storage.busy || storage_operation_id_) { notifyError("STORAGE BUSY"); return false; }
     const bool saving = action.kind == ActionKind::SaveSettings || action.kind == ActionKind::ResetSettings;
     const auto value = action.kind == ActionKind::ResetSettings ? defaultSettings() : action.settings;
     if (action.kind == ActionKind::ResetSettings && (data_.settings.dataset || data_.settings.wordbook_language[0])) {
@@ -647,13 +684,13 @@ bool GpsApplication::operateStorage(const UiAction& action) {
         return requestDataset(reset);
     }
     if (saving && (!validSettings(value) || value.gps_mode != 0 || value.dataset != data_.settings.dataset || std::strcmp(value.wordbook_language, data_.settings.wordbook_language))) {
-        message("SETTING NOT AVAILABLE"); return false;
+        notifyError("SETTING NOT AVAILABLE"); return false;
     }
     if (!saving && (data_.storage.log.open || data_.storage.log.closing || data_.storage.log.buffered || gpsState().log_control_.action_id)) {
-        message("STOP LOGGER FIRST"); return false;
+        notifyError("STOP LOGGER FIRST"); return false;
     }
     if (!saving && (action.storage_operation == StorageOperation::None || action.storage_operation == StorageOperation::SaveSettings || (action.storage_operation == StorageOperation::Format && !action.confirmed))) {
-        message("INVALID SD OPERATION"); return false;
+        notifyError("INVALID SD OPERATION"); return false;
     }
     StorageRequest request{};
     request.kind = saving ? MessageKind::SaveSettings : MessageKind::OperateStorage;
@@ -661,13 +698,15 @@ bool GpsApplication::operateStorage(const UiAction& action) {
                                        saving?value:data_.settings, action.action_id, action.confirmed};
     SyncReturn result{};
     storage_operation_id_ = action.action_id;
+    quiet_settings_save_ = action.kind==ActionKind::SaveSettings;
     if (!callTask(TaskId::Storage, storage_.inbox(), request, result) || result.status != OperationStatus::Ok) {
         storage_operation_id_ = 0;
-        message(saving ? "SETTINGS SAVE REJECTED" : "SD OPERATION REJECTED");
+        quiet_settings_save_ = false;
+        notifyError(saving ? "SETTINGS SAVE REJECTED" : "SD OPERATION REJECTED");
         return false;
     }
     applyStorage(result.storage);
-    if (storage_operation_id_) message(saving ? "SAVING SETTINGS..." : "SD WORKING...");
+    if (storage_operation_id_ && !quiet_settings_save_) message(saving ? "SAVING SETTINGS..." : "SD WORKING...");
     return true;
 }
 
@@ -865,9 +904,11 @@ void GpsApplication::advanceClockStartup() {
     if (gpsState().boot_stage_ == BootStage::NeedClock) {
         initializeGps();
         gpsState().boot_stage_=BootStage::WaitClock;
+        gpsState().boot_wait_started_at_=taskTimeMs();
+        data_.boot.clock_waiting=data_.settings.clock_mode==SystemClockMode::Gps && !clockReady();
     }
-    // Retry if the UI did not accept the clock page on the first attempt.
-    if (gpsState().boot_stage_ == BootStage::WaitClock && screen_==ScreenId::Boot && !clockReady())
+    if (gpsState().boot_stage_ == BootStage::WaitClock && screen_==ScreenId::Boot && !clockReady() &&
+        (!data_.boot.clock_waiting || taskTimeMs()-gpsState().boot_wait_started_at_>=ClockAcquisitionTimeoutMs))
         setScreen(ScreenId::Settings);
 }
 
@@ -886,7 +927,7 @@ void GpsApplication::advanceBoot() {
         if(gpsState().boot_stage_==BootStage::AwaitSdDecision)return;
     }
     if (gpsState().boot_stage_ == BootStage::SelectMode) {
-        if (taskTimeMs() - gpsState().boot_selection_at_ < config::BootMaintenanceWindowMs) return;
+        if (taskTimeMs() - gpsState().boot_wait_started_at_ < config::BootMaintenanceWindowMs) return;
         gpsState().boot_stage_ = BootStage::NeedDataset;
         // Process a pending maintenance key before starting the dataset check.
         if (ui_changed_) return;
@@ -984,10 +1025,12 @@ bool GpsApplication::logRequest(MessageKind kind, const LogCommand& command) {
     StorageRequest request{};
     request.kind = kind; request.payload.log = command;
     SyncReturn result{};
-    if (!callTask(TaskId::Storage, storage_.inbox(), request, result)) return false;
+    if (!callTask(TaskId::Storage, storage_.inbox(), request, result)) {
+        notifyError("LOG ERROR"); return false;
+    }
     applyStorage(result.storage);
     if (result.status != OperationStatus::Ok) {
-        message(logErrorName(result.storage.log_result)); return false;
+        notifyError(logErrorName(result.storage.log_result)); return false;
     }
     return true;
 }
@@ -1012,7 +1055,7 @@ bool GpsApplication::ensureGpsReception() {
     GpsRequest request{}; request.kind = MessageKind::StartGpsReception;
     SyncReturn result{};
     if (!callTask(TaskId::GPS, gps_.inbox(), request, result) || result.status != OperationStatus::Ok) {
-        message("GPS CONTROL FAILED"); return false;
+        notifyError("GPS CONTROL FAILED"); return false;
     }
     applyGpsSnapshot(data_.gps, result.gps);
     refreshPlace();
@@ -1043,7 +1086,7 @@ void GpsApplication::processLog() {
         if (ok) systemClockUtcNow(command.created_utc_ms);
         char filename_time[32];
         if (ok && !formatLocalFilenameTime(command.created_utc_ms, command.utc_offset_hours, filename_time, sizeof(filename_time))) {
-            message("TIME INVALID");
+            notifyError("TIME INVALID");
             ok = false;
         }
         if (ok) ok = logRequest(MessageKind::OpenLogSession, command);

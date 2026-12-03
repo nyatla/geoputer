@@ -13,6 +13,7 @@ public:
     DatasetCatalog(T&&,Args&&...)=delete;
     DatasetView read(const DatasetRequest& request,UiLanguage ui) const;
     void readInto(const DatasetRequest& request,UiLanguage ui,DatasetView& view) const;
+    void readIndexInfo(std::string_view directory,DatasetDetail& info) const;
     TemporaryPath directory(std::string_view id) const;
 private:
     void readListInto(const DatasetRequest& request,UiLanguage ui,DatasetView& view) const;

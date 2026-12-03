@@ -66,6 +66,9 @@ struct DatasetCompletion {
     DatasetRequest request;
     DatasetError error;
 };
+inline bool datasetListing(DatasetAction action) {
+    return action==DatasetAction::Open || action==DatasetAction::Older || action==DatasetAction::Newer;
+}
 inline bool datasetMutation(DatasetAction action) {
     return action==DatasetAction::Apply || action==DatasetAction::Clear ||
         action==DatasetAction::RebuildIndex || action==DatasetAction::VerifyIndex;

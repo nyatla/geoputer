@@ -30,7 +30,8 @@ def ui_cpp_sources():
 def panel_cpp_sources():
     """Production renderers for the USB and Wi-Fi panels."""
     apps = ROOT / "application/apps"
-    return [apps / name for name in ("common/PanelRenderer.cpp", "usb/UsbScreen.cpp", "wifi/WifiScreen.cpp")]
+    return [apps / name for name in ("common/PanelRenderer.cpp", "usb/UsbScreen.cpp", "wifi/WifiScreen.cpp")] + [
+        ROOT / "application/task/ui/SettingsText.cpp"]
 
 
 def ui_renderer_source():

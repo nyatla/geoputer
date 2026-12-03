@@ -1,3 +1,5 @@
+#include "task/ui/DatasetDetailLayout.h"
+#include "task/storage/dataset/DatasetReadMemory.h"
 #include "task/ui/GpsUiRenderer.h"
 #include "task/ui/GpsHeaderLayout.h"
 #include "task/ui/AlarmBellIcon.h"
@@ -20,6 +22,83 @@ constexpr int X=sd_icon::X,Y=sd_icon::Y,W=sd_icon::Width,H=sd_icon::Height;
 static_assert(X-(gps_header::AlarmX+alarm_icon::Width)==2,"bell to SD has a two-pixel gap");
 static_assert(180-(X+W)==2,"SD to battery has a two-pixel gap");
 using Mask=std::array<bool,W*H>;
+
+void checkHeaderDivider(const M5GFX& display) {
+    const auto divider=display.pixels[16*240];
+    check(divider==TFT_DARKGREY || divider==TFT_WHITE,"header divider is at y=16");
+    for(int x=0;x<240;++x)
+        check(display.pixels[16*240+x]==divider,"header divider spans the display");
+}
+
+void checkSdWarning(const M5GFX& display,bool unavailable) {
+    checkHeaderDivider(display);
+    for(int y=0;y<H;++y)for(int x=0;x<W;++x) {
+        const bool mark=(x==5 || x==6) && ((y>=4 && y<=7) || y==9 || y==10);
+        const auto pixel=display.pixels[(Y+y)*240+X+x];
+        check((pixel==TFT_YELLOW)==(unavailable && mark),"unavailable SD uses the yellow exclamation mark");
+        if(unavailable)check(pixel!=TFT_BLUE,"SD warning takes priority over access");
+    }
+    if(unavailable)
+        check(display.pixels[Y*240+X+3]==TFT_DARKGREY &&
+              display.pixels[(Y+H-1)*240+X+W-1]==TFT_DARKGREY,
+              "warning retains the SD silhouette");
+}
+
+void sdAvailability(int depth) {
+    M5GFX display;
+    GpsUiRenderer gps(display);
+    PanelRenderer panel(display);
+    alignas(4) uint8_t gps_buffer[240*135*2+4]{},panel_buffer[240*135*2+4]{};
+    check(gps.begin(depth,gps_buffer,sizeof(gps_buffer)) &&
+          panel.begin(panel_buffer,sizeof(panel_buffer),depth),"SD test renderers start");
+    UiData gps_data{};
+    gps_data.settings=defaultSettings();
+    gps_data.storage.sd={1,1,true};
+    GpsUiModel model;
+    check(model.setScreen({ScreenId::Boot,DisplayMode::View,1,gps_data,0,ActionResult::None})==
+          OperationStatus::Ok,"GPS boot screen opens with unknown card state");
+    for(auto state:{CardState::Unknown,CardState::Mounted,CardState::NoCard,CardState::Unmounted,
+                    CardState::Unsupported,CardState::Failed,CardState::NeedsSetup,CardState::Mounted}) {
+        gps_data.storage.card_state=state;
+        check(model.updateContent({DisplayMode::View,1,gps_data,0,ActionResult::None})==
+              OperationStatus::Ok,"GPS boot screen accepts the card state");
+        gps.draw(model);
+        checkSdWarning(display,state!=CardState::Unknown && state!=CardState::Mounted);
+    }
+
+    UsbUiData usb_data{};
+    UsbUiModel usb;
+    panel.draw(usb);
+    checkSdWarning(display,false);
+    usb_data.storage.revision=1;
+    usb_data.storage.sd={1,1,true};
+    usb.update(usb_data,0);
+    panel.draw(usb);
+    checkSdWarning(display,true);
+    usb_data.storage.usb.ready=true;
+    usb_data.storage.usb.ejected=true;
+    usb.update(usb_data,0);
+    panel.draw(usb);
+    checkSdWarning(display,false);
+    usb_data.storage.usb.io_error=true;
+    usb.update(usb_data,0);
+    panel.draw(usb);
+    checkSdWarning(display,true);
+
+    WifiUiData wifi_data{};
+    WifiUiModel wifi;
+    wifi::QrCode qr;
+    for(auto state:{CardState::Unknown,CardState::Mounted,CardState::NoCard,CardState::Unsupported}) {
+        wifi_data.storage.card_state=state;
+        wifi_data.storage.sd={1,1,true};
+        wifi.update(wifi_data,0);
+        for(auto page:{WifiPage::ConnectionQr,WifiPage::WebQr,WifiPage::Text}) {
+            wifi.page_=page;
+            panel.draw(wifi,qr);
+            checkSdWarning(display,state!=CardState::Unknown && state!=CardState::Mounted);
+        }
+    }
+}
 
 void clockEntryLayout(bool japanese, int depth) {
     UiData gps_data{};
@@ -120,6 +199,7 @@ Mask render(ScreenId screen,int page,bool active,bool japanese,int depth,bool di
         usb.update(content,0);usb.page_=static_cast<UsbPage>(page);usb.setBattery(percent,charging,charge_known);usb.tick(200);
         PanelRenderer panel(display);check(panel.begin(backing,sizeof(backing),depth),"USB renderer begin");panel.draw(usb);
     }else renderer.draw(model);
+    checkHeaderDivider(display);
     if((hasRuntimeHeader(screen) || hasPlaybackHeader(screen,data)) && !notice) {
         std::array<uint16_t,gps_header::IconsLeft*16> expected{};
         auto label=[&](unsigned x,const char* value,uint16_t color) {
@@ -209,13 +289,9 @@ Mask render(ScreenId screen,int page,bool active,bool japanese,int depth,bool di
             check(display.pixels[(top+y)*240+left+n*8+x]==(ink?color:TFT_BLACK),"small ASCII text pixels");
         }
     };
-    if (screen == ScreenId::Settings && page == static_cast<int>(SettingsPage::ClockWait)) {
-        const char* hint = japanese ? "ESC: 手動設定" : "ESC: set time";
-        if (!japanese) ascii(4, 91, hint, TFT_LIGHTGREY);
-        for (int y = 91; y < 99; ++y)
-            for (int x = 4 + PixelFont::width(hint, TextRole::UI); x < 240; ++x)
-                check(display.pixels[y*240+x] == TFT_BLACK, "GPS wait shows only the manual entry hint");
-    }
+    if(screen==ScreenId::Menu)ascii(4,4,"MENU",TFT_LIGHTGREY);
+    if(screen==ScreenId::Boot)ascii(4,4,"GEOPUTER",TFT_CYAN);
+    if(screen==ScreenId::UsbStorage)ascii(4,4,page==static_cast<int>(UsbPage::Menu)?"USB":"EXPORT",TFT_WHITE);
     if(screen==ScreenId::Logs && !loading && !dialog) {
         ascii(20,27,"20261026_120000_0",TFT_CYAN);
         ascii(4,106,"1/11",TFT_LIGHTGREY);ascii(172,106,"3527 PTS",TFT_LIGHTGREY);
@@ -280,7 +356,105 @@ void headerOverlayContinuity(ScreenId screen,bool japanese,int depth) {
         check(during[y*240+x]==display.pixels[y*240+x],"bell, SD and battery remain visible through the overlay");
 }
 
-void datasetRetryCaption(int depth) {
+void resultDialog(bool japanese, int depth) {
+    const auto language=japanese?UiLanguage::Japanese:UiLanguage::English;
+    M5GFX display;
+    GpsUiRenderer gps_renderer(display);
+    PanelRenderer panel(display);
+    alignas(4) uint8_t gps_buffer[240*135*2+4]{},panel_buffer[240*135*2+4]{};
+    check(gps_renderer.begin(depth,gps_buffer,sizeof(gps_buffer)) &&
+          panel.begin(panel_buffer,sizeof(panel_buffer),depth),"result dialog renderers start");
+    auto checkDialog=[&](ResultTone tone=ResultTone::Error){
+        const auto& pixels=display.pixels;
+        check(pixels[22*240+8]==TFT_WHITE && pixels[112*240+8]==TFT_WHITE,
+              "result dialog has horizontal white rules");
+        if (tone==ResultTone::Error) {
+            check(pixels[29*240+119]==TFT_YELLOW && pixels[39*240+119]==TFT_BLACK &&
+                  pixels[45*240+110]==TFT_YELLOW,"error result has a yellow triangle with black exclamation");
+        } else {
+            check(pixels[29*240+111]==TFT_CYAN && pixels[32*240+119]==TFT_CYAN &&
+                  pixels[34*240+119]==TFT_BLACK && pixels[36*240+119]==TFT_CYAN,
+                  "information result has a cyan i");
+        }
+        constexpr char prompt[]="HIT ANY KEY TO CONTINUE";
+        for (unsigned y=0;y<8;++y) for (unsigned x=0;x<(sizeof(prompt)-1)*8;++x) {
+            const auto glyph=(prompt[x/8]-32)*8+x%8;
+            check(pixels[(95+y)*240+28+x]==((font8x8_c64[glyph]&(1u<<y))?TFT_LIGHTGREY:TFT_BLACK),
+                  "result dialog uses the centered 8x8 ASCII dismissal prompt");
+        }
+        for (int y=121;y<135;++y) for (int x=0;x<240;++x)
+            check(pixels[y*240+x]==TFT_BLACK,"result dialog hides the footer keys");
+    };
+    auto checkBodyErrorCleared=[&]{
+        for(int y=22;y<118;++y)for(int x=0;x<240;++x)
+            check(display.pixels[y*240+x]!=TFT_RED,"dismissed log error is not repeated in the body");
+    };
+
+    UiData data{};data.settings=defaultSettings();data.settings.language=language;
+    data.result_notice="OPERATION FAILED";data.result_notice_revision=1;
+    GpsUiModel gps;
+    check(gps.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,
+          "GPS publishes an error");
+    gps_renderer.draw(gps);checkDialog();
+
+    gps.keyPressed(UiKey::Other,1);
+    data.result_notice="SETTINGS SAVED";data.result_tone=ResultTone::Information;++data.result_notice_revision;
+    check(gps.updateContent({DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok &&
+          gps.resultTone()==ResultTone::Information,"GPS publishes an information result");
+    gps_renderer.draw(gps);checkDialog(ResultTone::Information);
+    gps.keyPressed(UiKey::Escape,2);
+    check(!gps.resultNotice() && gps.snapshot().action.kind==ActionKind::None,
+          "dismissing information leaves the source page open");
+
+    uint32_t generation=1;
+    for(auto screen:{ScreenId::Logs,ScreenId::LogProperties,ScreenId::LogPoint,
+                     ScreenId::LogStatistics,ScreenId::LogExport}) {
+        auto& log=data.editBrowse();
+        log.error=LogReadError::Io;
+        log.export_job.phase=ExportPhase::Failed;
+        log.export_job.error=ExportError::Read;
+        data.result_notice=logReadErrorName(log.error);
+        data.result_tone=ResultTone::Error;
+        ++data.result_notice_revision;
+        check(gps.setScreen({screen,DisplayMode::View,++generation,data,0,ActionResult::None})==
+              OperationStatus::Ok,"GPS shows the log error on its source screen");
+        gps_renderer.draw(gps);checkDialog();
+        gps.keyPressed(UiKey::Enter,3);
+        check(!gps.resultNotice() && gps.snapshot().action.kind==ActionKind::None,
+              "closing a log error does not issue a new operation");
+        gps_renderer.draw(gps);checkBodyErrorCleared();
+    }
+
+    UsbUiModel usb;UsbUiData usb_data{};usb_data.settings.language=language;
+    usb_data.storage.export_job.phase=ExportPhase::Failed;usb_data.storage.export_job.error=ExportError::Close;
+    usb.update(usb_data,0);
+    panel.draw(usb);checkDialog();
+    usb.key(UiKey::Enter);
+    check(!usb.resultError() && !usb.pending(),"USB dismissal does not issue a publish command");
+    panel.draw(usb);checkBodyErrorCleared();
+    usb.key(UiKey::Enter);
+    check(usb.action().kind==UsbActionKind::Publish,"USB can still republish after the dialog closes");
+
+    UsbUiModel usb_list;
+    usb_data.storage.export_job.phase=ExportPhase::Selecting;
+    usb_data.storage.files.error=LogReadError::Io;
+    usb_data.storage.files.revision=1;
+    usb_list.update(usb_data,0);
+    panel.draw(usb_list);checkDialog();
+    usb_list.key(UiKey::Enter);
+    check(!usb_list.resultError() && !usb_list.pending(),"USB list error dismisses without opening a log");
+    panel.draw(usb_list);checkBodyErrorCleared();
+
+    WifiUiModel wifi;WifiUiData wifi_data{};wifi_data.settings.language=language;
+    wifi_data.storage.wifi.restart_error_revision=1;wifi.update(wifi_data,0);
+    panel.draw(wifi,wifi::QrCode{});checkDialog();
+    wifi.key(UiKey::Escape);
+    check(!wifi.resultError() && !wifi.confirming(),"Wi-Fi dismissal does not open the exit dialog");
+    ++wifi_data.storage.wifi.restart_error_revision;wifi.update(wifi_data,0);
+    check(wifi.resultError(),"a second Wi-Fi restart failure opens a fresh result dialog");
+}
+
+void datasetApplyAfterError(int depth) {
     UiData data{};
     data.settings = defaultSettings();
     data.settings.language = UiLanguage::English;
@@ -290,34 +464,196 @@ void datasetRetryCaption(int depth) {
     dataset.detail = true;
     dataset.id.assign("jp-tokyo");
     std::strcpy(dataset.info.language, "en");
-    dataset.error = DatasetError::IndexFailed;
+    dataset.info.language_count=1;
+    std::strcpy(dataset.info.wordbook_types[0],"en");
     GpsUiModel model;
     check(model.setScreen({ScreenId::Settings, DisplayMode::View, 1, data, 0, ActionResult::None}) == OperationStatus::Ok,
           "dataset retry fixture screen");
     model.screen_resources_.settings.page = SettingsPage::DatasetChoice;
+    model.selection_=DatasetApply;
     M5GFX display;
     GpsUiRenderer renderer(display);
     alignas(4) uint8_t backing[240*135*2+4]{};
     check(renderer.begin(depth, backing, sizeof(backing)), "dataset retry fixture renderer");
-    const auto checkCaption = [&](const char* caption) {
+    DatasetRequest failure{};failure.action=DatasetAction::Apply;failure.id=dataset.id;failure.screen_generation=1;
+    check(model.datasetReadError({failure,DatasetError::IndexFailed})==OperationStatus::Ok && model.resultNotice(),
+          "cache generation failure is reported through the result dialog");
+    model.keyPressed(UiKey::Enter,1);
+    check(!model.resultNotice() && model.snapshot().action.kind==ActionKind::None,
+          "closing the error does not retry the application");
+    const auto hasPixel=[&](unsigned first,unsigned end,uint16_t ink) {
+        const auto& pixels=display.pixels;
+        return std::find(pixels.begin()+first*240,pixels.begin()+end*240,ink)!=pixels.begin()+end*240;
+    };
+    renderer.draw(model);
+    constexpr auto apply_y=SettingsLayout::FirstRowY+DatasetApply*SettingsLayout::RowStep;
+    check(!hasPixel(27,107,TFT_RED) && !hasPixel(27,107,TFT_YELLOW) && hasPixel(apply_y,apply_y+16,TFT_CYAN),
+          "the Apply row remains visible without a repeat of the error or a retry caption");
+    model.keyPressed(UiKey::Enter,2);
+    const auto action=model.snapshot().action;
+    check(action.kind==ActionKind::Dataset && action.dataset_action==DatasetAction::Apply,"Enter still applies");
+    data.recording.state=RecordingState::Recording;
+    ++data.revision;
+    check(model.updateContent({DisplayMode::View,1,data,action.action_id,ActionResult::Rejected})==OperationStatus::Ok,
+          "the logger can block a later attempt");
+    renderer.draw(model);
+    check(hasPixel(apply_y,apply_y+16,TFT_DARKGREY) && !hasPixel(108,116,TFT_LIGHTGREY),
+          "a blocked Apply row is grey without a separate reason caption");
+}
+
+void mapFailureLayout(bool log, bool japanese, int depth) {
+    UiData data{};data.settings=defaultSettings();data.settings.dataset=1;
+    data.settings.language=japanese?UiLanguage::Japanese:UiLanguage::English;
+    data.storage.card_state=CardState::Mounted;data.dataset.state=PlaceState::Ready;
+    data.place_state=PlaceState::NotFound;
+    data.gps.fix={35.68,140.02,0,true};
+    data.gps.reception=GpsReception::Fix;
+    if (log) {
+        auto& browse=data.editBrowse();
+        browse.map_mode=true;browse.point=data.gps.fix;browse.point_loaded=true;browse.summary.records=1;
+    }
+    GpsUiModel model;
+    check(model.setScreen({log?ScreenId::LogPoint:ScreenId::Map,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,
+          "map error fixture opens the selected screen");
+
+    map::FrameInfo frame{};
+    frame.request.token=1;frame.request.screen_generation=1;frame.request.dataset_generation=data.dataset.generation;
+    frame.request.session=log?map::SessionId::Log:map::SessionId::Live;
+    frame.request.latitude=data.gps.fix.latitude;frame.request.longitude=data.gps.fix.longitude;
+    frame.width=map::MaxWidth;frame.height=map::MaxHeight;frame.meters_per_pixel=10;
+    check(model.beginMapFrame(frame.request,frame.request.buffer)==OperationStatus::Ok,"map frame borrows a buffer");
+    std::memset(frame.request.buffer.data,0xaa,map::BoundaryBytes);
+    check(model.commitMapFrame(frame)==OperationStatus::Ok,"map frame stays available when rendering an error");
+
+    M5GFX display,reference;
+    GpsUiRenderer renderer(display);UiCanvas expected(&reference);PixelFont font(reference);
+    alignas(4) uint8_t frame_buffer[240*135*2+4]{},expected_buffer[240*135*2+4]{};
+    check(renderer.begin(depth,frame_buffer,sizeof(frame_buffer)) &&
+          expected.begin(depth,expected_buffer,sizeof(expected_buffer)) && font.begin(),"map failure renderers start");
+
+    renderer.draw(model);
+    check(display.pixels[40*240+80]==TFT_WHITE,"a valid map remains visible for region code zero");
+    auto checkMessage=[&](const char* first, const char* second=nullptr) {
+        ++data.revision;
+        check(model.updateContent({DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,
+              "map failure is delivered to the UI");
         renderer.draw(model);
-        const unsigned cells = std::strlen(caption);
-        for (unsigned y = 0; y < 8; ++y) for (unsigned x = 0; x < 236; ++x) {
-            const bool ink = x / 8 < cells && (font8x8_c64[(caption[x / 8] - 32) * 8 + x % 8] & (1u << y));
-            check(display.pixels[(91 + y) * 240 + 4 + x] == (ink ? TFT_YELLOW : TFT_BLACK),
-                  "dataset failure caption reflects retry availability");
+        const auto role=japanese?TextRole::UiLarge:TextRole::Ascii8x16;
+        expected.fillSprite(TFT_BLACK);
+        font.draw(expected,(240-PixelFont::width(first,role))/2,second?50:60,first,role,TFT_WHITE);
+        if(second)font.draw(expected,(240-PixelFont::width(second,role))/2,70,second,role,TFT_WHITE);
+        expected.pushSprite(0,0);
+        check(std::equal(display.pixels.begin()+18*240,display.pixels.begin()+119*240,reference.pixels.begin()+18*240),
+              "map body contains only the centered localized message in the correct font");
+    };
+    data.map.error=map::Error::ReadError;
+    checkMessage(japanese?"地図を読み込めません":"MAP READ ERROR");
+    check(model.mapFrame().image().bytes(),"a read error hides the retained frame in the renderer");
+    data.map.error=map::Error::None;
+    if(log) {
+        data.editBrowse().error=LogReadError::Corrupt;
+        checkMessage(japanese?"ログの記録データが破損してい":"RECORD CRC / DATA ERROR",japanese?"ます":nullptr);
+        data.editBrowse().error=LogReadError::None;
+    }
+    data.dataset.state=PlaceState::Unselected;
+    checkMessage(japanese?"データセット":"DATASET",japanese?"未選択":"UNSELECTED");
+}
+
+void datasetHeaderPositions(bool japanese, int depth) {
+    UiData data{};
+    data.settings=defaultSettings();
+    data.settings.language=japanese?UiLanguage::Japanese:UiLanguage::English;
+    data.storage.card_state=CardState::Mounted;
+    data.settings.dataset=1;
+    std::strcpy(data.settings.wordbook_language,"en-latn-na");
+    auto& dataset=data.editDatasets();
+    dataset.count=2;
+    dataset.page=7;
+    dataset.has_newer=true;
+    dataset.rows[0].id.assign("jp-est-y2020-12");
+    dataset.rows[1].id.assign("jp-tokyo");
+    data.storage.selected_dataset=dataset.rows[0].id;
+
+    M5GFX display;
+    GpsUiRenderer renderer(display);
+    alignas(4) uint8_t backing[240*135*2+4]{};
+    check(renderer.begin(depth,backing,sizeof(backing)),"dataset position fixture renderer");
+    const auto checkPosition=[&](const char* caption) {
+        const unsigned x0=gps_header::TitleRight-PixelFont::width(caption,TextRole::UI);
+        for (unsigned cell=0;caption[cell];++cell) for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x) {
+            const bool ink=(font8x8_c64[(caption[cell]-32)*8+x] & (1u<<y))!=0;
+            const auto offset=(SettingsLayout::HeaderTextY+y)*240+x0+cell*8+x;
+            check((display.pixels[offset]!=TFT_BLACK)==ink,"dataset position is right-aligned in the header");
         }
     };
-    checkCaption("ENTER RETRY");
-    model.keyPressed(UiKey::Enter, 1);
-    const auto action = model.snapshot().action;
-    check(action.kind == ActionKind::Dataset && action.dataset_action == DatasetAction::Apply, "retry fixture sends Apply");
-    checkCaption("");
-    data.recording.state = RecordingState::Recording;
-    ++data.revision;
-    check(model.updateContent({DisplayMode::View, 1, data, action.action_id, ActionResult::Rejected}) == OperationStatus::Ok,
-          "dataset retry fixture publishes a blocked state");
-    checkCaption("Stop logger first");
+    GpsUiModel list;
+    check(list.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,
+          "dataset list fixture");
+    list.screen_resources_.settings.page=SettingsPage::DatasetList;
+    renderer.draw(list);
+    for (int y=27;y<43;++y)for (int x=4;x<236;++x)
+        check(display.pixels[y*240+x]==TFT_BLACK,"unloaded list does not report an empty result");
+    list.screen_resources_.settings.dataset.list_loaded=true;
+    renderer.draw(list);
+    checkPosition("PAGE 8+");
+    M5GFX reference;
+    UiCanvas canvas(&reference);PixelFont font(reference);
+    alignas(4) uint8_t expected[240*135*2+4]{};
+    check(canvas.begin(depth,expected,sizeof(expected)) && font.begin(),"dataset dictionary reference");
+    canvas.fillSprite(TFT_BLACK);
+    font.draw(canvas,148,27,"en-latn-…",TextRole::UI,TFT_CYAN);
+    canvas.pushSprite(0,0);
+    for(unsigned y=27;y<35;++y)for(unsigned x=148;x<228;++x)
+        check(display.pixels[y*240+x]==reference.pixels[y*240+x],"applied dictionary fits its nine ASCII cells with ellipsis");
+    for(unsigned y=41;y<49;++y)for(unsigned x=148;x<228;++x)
+        check(display.pixels[y*240+x]==TFT_BLACK,"inactive dataset does not display a dictionary");
+    check(display.pixels[30*240+228]==TFT_GREEN,"the applied dictionary leaves room for its green check");
+
+    DatasetRequest empty{};
+    empty.action=DatasetAction::Open;
+    empty.token=1;
+    empty.screen_generation=1;
+    check(list.beginDatasetRead(empty,empty.buffer)==OperationStatus::Ok,"empty dataset file read");
+    datasetResultMemory(empty)->revision=empty.token;
+    check(list.commitDatasetRead({empty,DatasetError::None})==OperationStatus::Ok,"empty dataset result published");
+    renderer.draw(list);
+    bool empty_message=false;
+    for (int y=27;y<43;++y)for (int x=4;x<236;++x)
+        empty_message|=display.pixels[y*240+x]==TFT_YELLOW;
+    check(empty_message,"a completed empty result displays the empty message");
+
+    dataset={};
+    dataset.detail=true;
+    dataset.id.assign("jp-tokyo");
+    std::strcpy(dataset.info.title,"Tokyo");
+    GpsUiModel detail;
+    check(detail.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,
+          "data info fixture");
+    detail.screen_resources_.settings.page=SettingsPage::DatasetDetail;
+    const DatasetDetailLayout layout(dataset,japanese);
+    const auto renderPosition=[&](unsigned first) {
+        char caption[24];
+        std::snprintf(caption,sizeof(caption),"%u/%u",first+1,layout.count());
+        renderer.draw(detail);
+        checkPosition(caption);
+        for(unsigned y=SettingsLayout::FirstRowY;y<118;++y)
+            for(unsigned x=4;x<20;++x)
+                check(display.pixels[y*240+x]!=TFT_CYAN,"the text view has no selection marker at the left edge");
+    };
+    renderPosition(0);
+    detail.keyPressed(UiKey::Right,200);
+    renderPosition(SettingsLayout::VisibleRows);
+    for (unsigned i=0;i<layout.count();++i)detail.keyPressed(UiKey::Right,201);
+    renderPosition(layout.lastFirstRow());
+
+    const auto guide=detail.shortcutGuide();
+    unsigned end=4;
+    for (unsigned i=0;i<guide.size();++i) {
+        check(guide[i].key!=UiKey::Enter,"the data info footer does not advertise a selection action");
+        end+=shortcutWidth(guide[i].key);
+    }
+    for (unsigned y=121;y<135;++y)for (unsigned x=end;x<240;++x)
+        check(display.pixels[y*240+x]==TFT_BLACK,"dataset footer contains only the advertised key symbols");
 }
 
 int main(int argc,char** argv) {
@@ -334,13 +670,15 @@ int main(int argc,char** argv) {
         const auto reference=render(ScreenId::LivePlace,0,false,false,4);
         for(bool ja:{false,true})for(int depth:{4,16})clockEntryLayout(ja,depth);
         std::puts("PASS: shared GPS/USB/Wi-Fi manual clock fields in both languages and color depths");
+        for(int depth:{4,16})sdAvailability(depth);
+        std::puts("PASS: common header divider and SD availability in all modes and color depths");
         unsigned cases=0;
         for(bool ja:{false,true})for(int depth:{4,16})for(bool active:{false,true}) {
             for(auto screen:{ScreenId::LivePlace,ScreenId::Map,ScreenId::GpsLogger,ScreenId::Logs,ScreenId::LogPoint,ScreenId::LogProperties,ScreenId::LogStatistics,ScreenId::Menu,ScreenId::Boot}) {
                 check(render(screen,0,active,ja,depth)==reference,"screen changes the card shape");++cases;
             }
             check(render(ScreenId::LogPoint,-1,active,ja,depth)==reference,"log map changes the card shape");++cases;
-            for(unsigned page=0;page<=static_cast<unsigned>(SettingsPage::ClockWait);++page) {
+            for(unsigned page=0;page<=static_cast<unsigned>(SettingsPage::Clock);++page) {
                 check(render(ScreenId::Settings,page,active,ja,depth)==reference,"settings page changes the card shape");++cases;
             }
             for(unsigned page=0;page<=static_cast<unsigned>(UsbPage::Busy);++page) {
@@ -372,8 +710,14 @@ int main(int argc,char** argv) {
         std::puts("PASS: 16 header-only overlay cases; body/footer and status icons remain pixel-identical across expiry");
         for(bool map_mode:{false,true})for(bool ja:{false,true})for(int depth:{4,16})replayLabelContinuity(map_mode,ja,depth);
         std::puts("PASS: 8 log label continuity cases; Ready/Waiting/Searching pixel identity and completed replacement, text/map, both languages and color depths");
-        for (int depth : {4,16}) datasetRetryCaption(depth);
-        std::puts("PASS: dataset retry captions when available, already requested or blocked, in both color depths");
+        for (bool ja : {false,true})for (int depth : {4,16})datasetHeaderPositions(ja,depth);
+        std::puts("PASS: dataset row and page positions are in the header and footer contains only keys");
+        for (bool ja : {false,true})for (int depth : {4,16})resultDialog(ja,depth);
+        std::puts("PASS: error and information dialog pixels and isolated dismissal");
+        for (bool log : {false,true})for (bool ja : {false,true})for (int depth : {4,16})mapFailureLayout(log,ja,depth);
+        std::puts("PASS: live/log maps center localized errors and retain normal drawing for region zero");
+        for (int depth : {4,16}) datasetApplyAfterError(depth);
+        std::puts("PASS: dataset error appears once and Apply remains available when allowed");
         std::printf("PASS: %u renderer cases; common shortcut footer and SD/battery header on all screens/pages, battery thresholds/charging/unknown, loading, dialogs, languages and 4/16-bit pixels\n",cases);
     } catch(const std::exception& e) {std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }

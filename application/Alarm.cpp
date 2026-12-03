@@ -23,7 +23,10 @@ bool GpsApplication::playAlarm(const alarm::Settings& settings,bool preview) {
     gpsState().alarm_sound_.start(settings.tone,now,
         policy.manage_audio?power::AudioPreparationBudgetMs:0);
     if(!audioCommand({true,settings.tone,settings.volume,preview})) {
-        gpsState().alarm_sound_.stop();message("AUDIO UNAVAILABLE");return false;
+        gpsState().alarm_sound_.stop();
+        if(preview)notifyError("AUDIO UNAVAILABLE");
+        else message("AUDIO UNAVAILABLE");
+        return false;
     }
     gpsState().alarm_audio_owned_=true;gpsState().alarm_preview_=preview;return true;
 }

@@ -43,8 +43,7 @@ void LogExportScreen::draw(ScreenPainter& painter, const LogBrowserView& view, u
         std::snprintf(line,sizeof(line),"%.29s",name);painter.text(4,69,line);
         if(std::strlen(name)>29)painter.text(4,79,name+29);
     } else {
-        painter.drawText(12,31,japanese?"書き出し失敗":"Export failed",role,TFT_RED);
-        painter.text(4,57,exportErrorName(job.error),TFT_RED);
+        painter.text(116,SettingsLayout::HeaderTextY,exportFormatName(job.format),TFT_CYAN);
         std::snprintf(line,sizeof(line),"%.29s",job.name);painter.text(4,75,line,TFT_LIGHTGREY);
         if(std::strlen(job.name)>29)painter.text(4,85,job.name+29,TFT_LIGHTGREY);
         if(job.error==ExportError::Corrupt) {
@@ -57,7 +56,7 @@ void LogPropertiesScreen::draw(ScreenPainter& painter, const LogBrowserView& vie
     char line[64];
     painter.text(4,SettingsLayout::HeaderTextY,"PROPERTIES",TFT_LIGHTGREY);
     char name[29];logListDisplayName(view.name,name);painter.text(4,25,name,TFT_WHITE);
-    if(!view.loading) {
+    if(!view.loading && view.error==LogReadError::None) {
         painter.text(4,43,"POINTS");std::snprintf(line,sizeof(line),"%lu",static_cast<unsigned long>(view.summary.records));painter.valueText(68,236,43,line);
         painter.text(4,55,"SIZE");std::snprintf(line,sizeof(line),"%llu B",static_cast<unsigned long long>(view.summary.bytes));painter.valueText(68,236,55,line);
         char date[24];formatLogDateTime(view.summary.first_utc,date,sizeof(date),settings.utc_offset_hours);painter.text(4,67,"FROM");painter.valueText(44,236,67,date);
@@ -72,9 +71,6 @@ void LogPropertiesScreen::draw(ScreenPainter& painter, const LogBrowserView& vie
                       settings.utc_offset_hours<0?-settings.utc_offset_hours:settings.utc_offset_hours,
                       view.summary.tail?"INCOMPLETE TAIL":"SAVED POINTS");
         painter.text(4,103,line,view.summary.tail?TFT_YELLOW:TFT_LIGHTGREY);
-    }
-    if(!view.loading && view.error!=LogReadError::None) {
-        painter.text(4,110,logReadErrorName(view.error),TFT_RED);
     }
 }
 
@@ -100,9 +96,6 @@ void LogListScreen::draw(ScreenPainter& painter, const GpsUiModel& model, uint8_
         }
     }
     if(view.loading && view.deleting)painter.text(4,106,"DELETING...",TFT_YELLOW);
-    if(!view.loading && view.error!=LogReadError::None && !model.confirming()) {
-        painter.text(4,106,logReadErrorName(view.error),TFT_RED);
-    }
 }
 
 void LogPointScreen::draw(ScreenPainter& painter) const {
@@ -110,9 +103,7 @@ void LogPointScreen::draw(ScreenPainter& painter) const {
         drawText(painter);
         return;
     }
-    drawMapFrame(painter, map_);
-    if (!log_.loading && log_.error != LogReadError::None)
-        painter.paintText(4, 48, logReadErrorName(log_.error), TextRole::UI, ScreenInk::Error);
+    drawMapFrame(painter, map_, log_.loading ? LogReadError::None : log_.error);
 }
 
 void LogPointScreen::drawText(ScreenPainter& painter) const {
@@ -166,8 +157,6 @@ void LogPointScreen::drawText(ScreenPainter& painter) const {
     if (!view.loading && view.error == LogReadError::None && !view.summary.records)
         text(4, 47, "NO POINTS", ScreenInk::Muted);
     if (view.loading && view.deleting) text(4, 106, "DELETING...", ScreenInk::Warning);
-    if (!view.loading && view.error != LogReadError::None && !confirming_)
-        text(4, 109, logReadErrorName(view.error), ScreenInk::Error);
 }
 
 void LogStatisticsScreen::draw(ScreenPainter& painter) const {
@@ -205,12 +194,10 @@ void LogStatisticsScreen::draw(ScreenPainter& painter) const {
         painter.valueText(68, 236, 91, line);
         measure(103, "SCAN", "%.3f s", value.elapsed_ms / 1000.0);
     }
-    if (log_.error == LogReadError::None) return;
     if (log_.error == LogReadError::Corrupt) {
         std::snprintf(line, sizeof(line), "POINT %lu", static_cast<unsigned long>(log_.failed_record + 1));
-        painter.paintText(4, 84, line, TextRole::UI, ScreenInk::Error);
+        painter.paintText(4, 84, line, TextRole::UI, ScreenInk::Muted);
     }
-    painter.paintText(4, 110, logReadErrorName(log_.error), TextRole::UI, ScreenInk::Error);
 }
 
 } // namespace geoputer

@@ -1,6 +1,6 @@
 #include "GpsUiModel.h"
 #include "PlacePresentation.h"
-#include "DatasetPresentation.h"
+#include "DatasetDetailLayout.h"
 #include "ScreenNavigation.h"
 #include "../storage/dataset/DatasetReadMemory.h"
 #include <cmath>
@@ -27,7 +27,7 @@ OperationStatus GpsUiModel::beginDatasetRead(const DatasetRequest& request,map::
     *beginDatasetMemory(dataset_borrow_)={};dataset_owned_=dataset_publishable_=true;
     auto& view=data_.editDatasets();
     const bool maintenance=request.action==DatasetAction::RebuildIndex || request.action==DatasetAction::VerifyIndex;
-    const bool listing=request.action==DatasetAction::Open || request.action==DatasetAction::Older || request.action==DatasetAction::Newer;
+    const bool listing=datasetListing(request.action);
     const bool detail=!maintenance && request.action!=DatasetAction::Clear && !listing;
     if(detail && !view.detail)view.info={};
     view.detail=detail;view.purpose=request.purpose;
@@ -70,8 +70,39 @@ OperationStatus GpsUiModel::commitDatasetRead(const DatasetCompletion& completio
         view.loading=view.applying=false;
     } else if(datasetMutation(request.action)) {
         view.error=incoming.error;view.progress=incoming.progress;view.loading=view.applying=false;
+        if(request.action==DatasetAction::Apply && completion.error==DatasetError::None) {
+            std::memcpy(view.info.language,request.language,sizeof(view.info.language));
+            view.info.language_index=screen_resources_.settings.dataset.wordbook_index;
+            view.info.has_index=incoming.info.has_index;
+            view.info.index_bytes=incoming.info.index_bytes;
+        }
     } else view=incoming;
+    if (request.action==DatasetAction::Detail && screen_resources_.settings.page==SettingsPage::DatasetCache) {
+        auto& index=screen_resources_.settings.dataset.wordbook_index;
+        if(index>=view.info.language_count)index=static_cast<uint8_t>(view.info.language_index);
+    }
+    if(datasetListing(request.action))screen_resources_.settings.dataset.list_loaded=completion.error==DatasetError::None;
     view.revision=revision;datasetChanged();updateDialogState();redraw_=true;
+    if (completion.error!=DatasetError::None)
+        showResult(datasetErrorText(completion.error,data_.settings.language==UiLanguage::Japanese));
+    else {
+        const bool ja=data_.settings.language==UiLanguage::Japanese;
+        switch (request.action) {
+            case DatasetAction::Apply:
+                showResult(ja?"データセットを適用しました":"Dataset applied",ResultTone::Information);break;
+            case DatasetAction::Clear:
+                if (request.reset_settings)
+                    showResult(ja?"設定を初期化しました":"Settings reset",ResultTone::Information);
+                else
+                    showResult(ja?"データセットの選択を解除しました":"Dataset selection cleared",ResultTone::Information);
+                break;
+            case DatasetAction::RebuildIndex:
+                showResult(ja?"キャッシュを再生成しました":"Cache rebuilt",ResultTone::Information);break;
+            case DatasetAction::VerifyIndex:
+                showResult(ja?"キャッシュを検証しました":"Cache verified",ResultTone::Information);break;
+            default:break;
+        }
+    }
     return discardDatasetRead(completion);
 }
 OperationStatus GpsUiModel::datasetReadError(const DatasetCompletion& completion) {
@@ -83,6 +114,8 @@ OperationStatus GpsUiModel::datasetReadError(const DatasetCompletion& completion
     if(measuring)view.info.regions={0,completion.error,false};
     else view.error=completion.error;
     view.loading=view.applying=false;
+    if (completion.error!=DatasetError::None)
+        showResult(datasetErrorText(completion.error,data_.settings.language==UiLanguage::Japanese));
     ++view.revision;redraw_=true;updateDialogState();return OperationStatus::Ok;
 }
 OperationStatus GpsUiModel::updateDatasetProgress(const IndexProgress& progress) {
@@ -168,18 +201,18 @@ void GpsUiModel::datasetChanged() {
         if (data_.datasets().detail) {
             if (screen_resources_.settings.page == SettingsPage::DatasetList) {
                 selection_ = 0; screen_resources_.settings.editing = false;
-                screen_resources_.settings.dataset.title_offset=0;
                 screen_resources_.settings.dataset.wordbook_index=
                     static_cast<uint8_t>(data_.datasets().info.language_index);
                 screen_resources_.settings.page = SettingsPage::DatasetChoice;
             }
             if (screen_resources_.settings.page == SettingsPage::DatasetDetail) {
-                const auto last = datasetDetailScrollLimit(data_);
-                if (selection_ > last) selection_ = last;
+                auto& dataset=screen_resources_.settings.dataset;
+                const DatasetDetailLayout layout(data_.datasets(),data_.settings.language==UiLanguage::Japanese);
+                dataset.detail_first_row=std::min<unsigned>(dataset.detail_first_row,layout.lastFirstRow());
             }
         } else {
             screen_resources_.settings.page = SettingsPage::DatasetList; selection_ = data_.datasets().selected;
-            screen_resources_.settings.editing = false;screen_resources_.settings.dataset.title_offset=0;
+            screen_resources_.settings.editing = false;
             for(unsigned i=0;i<data_.datasets().count;++i)
                 if(data_.datasets().rows[i].id==screen_resources_.settings.dataset.dialog_id){selection_=i;break;}
             if (data_.datasets().count) {

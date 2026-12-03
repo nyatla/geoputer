@@ -78,6 +78,7 @@ void WifiService::step() {
         if(!saved) {
             exit_requested_=regenerate_requested_=false;
             view_.error=WifiError::Restart;
+            ++view_.restart_error_revision;
             std::strcpy(upload_error_,"Cannot save restart/password settings");
             phase(WifiPhase::Failed,true);return;
         }

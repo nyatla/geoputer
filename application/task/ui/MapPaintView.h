@@ -25,6 +25,6 @@ struct MapPaintView {
 };
 
 class ScreenPainter;
-void drawMapFrame(ScreenPainter& painter, const MapPaintView& view);
+void drawMapFrame(ScreenPainter& painter, const MapPaintView& view, LogReadError log_error = LogReadError::None);
 
 } // namespace geoputer

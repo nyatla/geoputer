@@ -11,12 +11,13 @@ void BootScreen::keyPressed(GpsUiModel& model, UiKey key, bool physical_escape) 
         return;
     }
     if (physical_escape) model.action(ActionKind::Maintenance, ScreenId::Settings);
+    else if (key==UiKey::Enter && model.data_.boot.clock_waiting) model.action(ActionKind::BootClock,ScreenId::Settings);
     else if (!model.data_.boot.maintenance && model.data_.boot.complete && key == UiKey::Enter) model.action(ActionKind::ChangeScreen, ScreenId::LivePlace);
 }
 
 void BootScreen::appendShortcuts(const GpsUiModel& model, UiShortcutGuide& row, bool accepting) {
     row.key(UiKey::Escape, accepting);
-    if (!model.data_.boot.maintenance && model.data_.boot.complete) {
+    if (model.data_.boot.clock_waiting || (!model.data_.boot.maintenance && model.data_.boot.complete)) {
         row.group();
         row.key(UiKey::Enter, accepting);
     }

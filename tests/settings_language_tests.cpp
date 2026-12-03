@@ -72,17 +72,40 @@ void testSettingsLanguage() {
     const auto action = ui.snapshot().action;
     check(action.kind == ActionKind::SaveSettings && action.settings.language == UiLanguage::English,
           "confirmed Language change is a normal App-owned settings save");
-    data.settings = action.settings; ++data.revision;
+    data.storage.busy=true;data.storage.operation=StorageOperation::SaveSettings;++data.revision;
     ui.updateContent({DisplayMode::View, 1, data, action.action_id, ActionResult::Applied});
-    check(ui.data().settings.language == UiLanguage::English && ui.snapshot().selected_setting == 0 &&
-          ui.snapshot().page == SettingsPage::Operation && ui.snapshot().action.kind == ActionKind::None,
-          "App acknowledgement applies language immediately without losing selection or navigating away");
-    for (unsigned n=0;n<20;++n) ui.keyPressed(UiKey::Down, 10+n);
-    check(ui.snapshot().selected_setting == OperationRowCount-1, "Operation reaches the manual clock action");
+    check(ui.data().settings.language == UiLanguage::Japanese && !ui.resultNotice(),
+          "admitting a row save does not apply it or show a result dialog");
     ui.keyPressed(UiKey::Escape, 29);
+    check(ui.snapshot().page==SettingsPage::Operation && !ui.resultNotice(),
+          "leaving waits for NVS rather than treating admission as a saved change");
+    data.storage.busy=false;data.settings=action.settings;++data.revision;
+    ui.updateContent({DisplayMode::View,1,data,0,ActionResult::None});
+    check(ui.snapshot().page==SettingsPage::Root && !ui.resultNotice() &&
+          ui.data().settings.language==UiLanguage::English,"leaving applies the saved setting without prompting");
+    ui.keyPressed(UiKey::Enter,29);
+    for (unsigned n=0;n<20;++n) ui.keyPressed(UiKey::Down, 30+n);
+    check(ui.snapshot().selected_setting == OperationRowCount-1, "Operation reaches the manual clock action");
+    ui.keyPressed(UiKey::Escape, 50);
+    check(ui.snapshot().page==SettingsPage::Root && !ui.resultNotice(),"an unchanged visit has no exit notice");
     for(unsigned n=0;n<settingsRootIndex(SettingsRootItem::Dataset);++n)ui.keyPressed(UiKey::Down,30+n);
     ui.keyPressed(UiKey::Enter, 40);
-    check(ui.snapshot().page == SettingsPage::DatasetMenu && !ui.editing(), "Dataset opens its submenu");
+    check(ui.snapshot().page == SettingsPage::DatasetList && !ui.editing(), "Dataset opens its list");
+    GpsUiModel alarm;UiData alarm_data{};alarm_data.settings=defaultSettings();
+    alarm.setScreen({ScreenId::Settings,DisplayMode::View,1,alarm_data,0,ActionResult::None});
+    for(unsigned n=0;n<settingsRootIndex(SettingsRootItem::Alarm);++n)alarm.keyPressed(UiKey::Down,1);
+    alarm.keyPressed(UiKey::Enter,2);
+    alarm.keyPressed(UiKey::Right,3);
+    alarm.keyPressed(UiKey::Down,4);
+    const auto alarm_save=alarm.snapshot().action;
+    check(alarm_save.kind==ActionKind::SaveSettings,"moving to a different alarm row commits the changed value");
+    alarm_data.settings=alarm_save.settings;++alarm_data.revision;
+    alarm.updateContent({DisplayMode::View,1,alarm_data,alarm_save.action_id,ActionResult::Applied});
+    check(!alarm.resultNotice() && alarm.snapshot().page==SettingsPage::Alarm &&
+          alarm.snapshot().selected_setting==1,"alarm settings remain usable after a row save");
+    alarm.keyPressed(UiKey::Escape,5);
+    check(alarm.snapshot().page==SettingsPage::Root && !alarm.resultNotice() &&
+          sameSettings(alarm.data().settings,alarm_save.settings),"leaving preserves saved alarm changes without prompting");
     check(std::strcmp(settingsRootLabel(UiLanguage::Japanese,SettingsSystemRow),"システム設定")==0 &&
           std::strcmp(settingsRootLabel(UiLanguage::English,SettingsSystemRow),"System settings")==0,
           "System is localized on the root menu");

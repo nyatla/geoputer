@@ -1,4 +1,5 @@
 """Run Wi-Fi credential/QR/portal contracts with the actual M5GFX encoder."""
+from host_sanitizers import sanitizer_env
 from pathlib import Path
 import subprocess,tempfile,os
 r=Path(__file__).resolve().parents[1]
@@ -12,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='rgp-wifi-setup-') as folder:
  subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-pedantic',*flags,'-no-pie',
     '-I'+str(r/'application'),'-I'+str(r/'tests/support'),'-I'+str(lib),str(r/'tests/wifi_setup_tests.cpp'),
     str(r/'application/wifi/WifiCredentials.cpp'),str(r/'application/wifi/WifiQrCode.cpp'),str(obj),'-o',str(binary)],check=True,timeout=90)
- subprocess.run([str(binary),str(d/'network.pgm'),str(d/'url.pgm')],check=True,timeout=20,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+ subprocess.run([str(binary),str(d/'network.pgm'),str(d/'url.pgm')],check=True,timeout=20,env=sanitizer_env())
  try:
   import zxingcpp
   from PIL import Image

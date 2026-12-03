@@ -176,27 +176,32 @@ void GpsUiTask::run() {
                                   charging != m5::Power_Class::charge_unknown);
                 battery_sampled = true; battery_at = now;
             }
-            for(unsigned i=0;i<viewer_key_count;++i)if((viewer&(1u<<i)) && !(was_viewer&(1u<<i)))model_.keyPressed(viewer_keys[i],now);
-            if(tab && !was_tab)model_.keyPressed(UiKey::Tab,now);
-            if (one && !was_one) model_.keyPressed(UiKey::OpenLivePlace, now);
-            if (settings && !was_settings) model_.keyPressed(UiKey::OpenSettings, now);
-            if (off && !was_off) model_.keyPressed(UiKey::ScreenOff, now);
-            if (control && !was_control) model_.keyPressed(UiKey::GpsControl, now);
-            if (gps && !was_gps) model_.keyPressed(UiKey::OpenGpsLogger, now);
-            if(open_map && !was_map)model_.keyPressed(UiKey::OpenMap,now);
-            if (logs && !was_logs) model_.keyPressed(UiKey::OpenLogs, now);
-            if (delete_log && !was_delete) model_.keyPressed(UiKey::DeleteLog, now);
-            if ((escape || back) && !was_escape) model_.keyPressed(escape ? UiKey::Escape : UiKey::Back, now);
-            if (up && !was_up) model_.keyPressed(UiKey::Up, now);
-            if (down && !was_down) model_.keyPressed(UiKey::Down, now);
-            if (left && !was_left) model_.keyPressed(UiKey::Left, now);
-            if (right && !was_right) model_.keyPressed(UiKey::Right, now);
-            if (enter && !was_enter) model_.keyPressed(UiKey::Enter, now);
-            if (any && !was_any && !viewer && !one && !settings && !off && !control && !gps && !logs && !open_map && !delete_log && !escape && !back && !up && !down && !left && !right && !enter && !tab) model_.keyPressed(UiKey::Other, now);
-            if ((up && !was_up) || (down && !was_down)) repeat_at = now + 400;
-            else if ((up || down) && repeat_at && static_cast<int32_t>(now - repeat_at) >= 0) {
-                model_.keyPressed(up ? UiKey::Up : UiKey::Down, now);
-                repeat_at = now + 100;
+            if (model_.resultNotice()) {
+                if (any && !was_any) model_.keyPressed(UiKey::Other, now);
+                repeat_at = 0;
+            } else {
+                for(unsigned i=0;i<viewer_key_count;++i)if((viewer&(1u<<i)) && !(was_viewer&(1u<<i)))model_.keyPressed(viewer_keys[i],now);
+                if(tab && !was_tab)model_.keyPressed(UiKey::Tab,now);
+                if (one && !was_one) model_.keyPressed(UiKey::OpenLivePlace, now);
+                if (settings && !was_settings) model_.keyPressed(UiKey::OpenSettings, now);
+                if (off && !was_off) model_.keyPressed(UiKey::ScreenOff, now);
+                if (control && !was_control) model_.keyPressed(UiKey::GpsControl, now);
+                if (gps && !was_gps) model_.keyPressed(UiKey::OpenGpsLogger, now);
+                if(open_map && !was_map)model_.keyPressed(UiKey::OpenMap,now);
+                if (logs && !was_logs) model_.keyPressed(UiKey::OpenLogs, now);
+                if (delete_log && !was_delete) model_.keyPressed(UiKey::DeleteLog, now);
+                if ((escape || back) && !was_escape) model_.keyPressed(escape ? UiKey::Escape : UiKey::Back, now);
+                if (up && !was_up) model_.keyPressed(UiKey::Up, now);
+                if (down && !was_down) model_.keyPressed(UiKey::Down, now);
+                if (left && !was_left) model_.keyPressed(UiKey::Left, now);
+                if (right && !was_right) model_.keyPressed(UiKey::Right, now);
+                if (enter && !was_enter) model_.keyPressed(UiKey::Enter, now);
+                if (any && !was_any && !viewer && !one && !settings && !off && !control && !gps && !logs && !open_map && !delete_log && !escape && !back && !up && !down && !left && !right && !enter && !tab) model_.keyPressed(UiKey::Other, now);
+                if ((up && !was_up) || (down && !was_down)) repeat_at = now + 400;
+                else if ((up || down) && repeat_at && static_cast<int32_t>(now - repeat_at) >= 0) {
+                    model_.keyPressed(up ? UiKey::Up : UiKey::Down, now);
+                    repeat_at = now + 100;
+                }
             }
             uint64_t utc_epoch_ms = 0;
             const bool clock_known = systemClockUtcNow(utc_epoch_ms);

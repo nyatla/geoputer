@@ -85,6 +85,8 @@ int main(int argc,char** argv){
     if(!std::strcmp(mode,"mode-blocked"))data.recording.state=RecordingState::Recording;
     if(!std::strncmp(mode,"dataset-",8)) {
         data.settings.dataset=1;data.storage.selected_dataset.assign("jp-n03-y2026-1");
+        if(!std::strcmp(mode,"dataset-choice"))data.storage.selected_dataset.assign("jp-est-y2020-1");
+        std::strcpy(data.settings.wordbook_language,"ja");
         auto& view=data.editDatasets();view.purpose=DatasetPurpose::Select;view.count=6;view.has_newer=true;
         view.rows[0]={};
         view.rows[1].id.assign("jp-n03-y2026-1");
@@ -105,30 +107,32 @@ int main(int argc,char** argv){
     if(!std::strncmp(mode,"dataset-",8)) {
         for(unsigned n=0;n<settingsRootIndex(SettingsRootItem::Dataset);++n)key(UiKey::Down);
         key(UiKey::Enter);
-        if(!std::strcmp(mode,"dataset-list") || !std::strcmp(mode,"dataset-choice") || !std::strcmp(mode,"dataset-wordbook") || !std::strcmp(mode,"dataset-detail") || !std::strcmp(mode,"dataset-blocked")){
-            key(UiKey::Enter);
-            ++data.editDatasets().revision;
+        ++data.editDatasets().revision;
+        ui.updateContent({DisplayMode::View,1,data,ui.snapshot().action.action_id,ActionResult::Applied});
+        key(UiKey::Down);
+        if(std::strcmp(mode,"dataset-list")){
+                key(UiKey::Enter);
+            auto& detail=data.editDatasets();detail={};detail.detail=true;detail.id.assign("jp-n03-y2026-1");
+            std::snprintf(detail.info.title,sizeof(detail.info.title),"%s",english?"Japanese administrative boundaries":"日本全国市区町村の行政区域");
+            std::snprintf(detail.info.description,sizeof(detail.info.description),"%s",english?"Boundary map":"行政区域の境界地図");
+            detail.info.language_count=3;detail.info.language_index=0;
+            std::strcpy(detail.info.wordbook_types[0],"ja");std::strcpy(detail.info.wordbook_types[1],"en");
+            std::strcpy(detail.info.wordbook_types[2],"ja-ham");std::strcpy(detail.info.language,"ja");
+            detail.info.unit_inv_x=10000;detail.info.unit_inv_y=10000;detail.info.chunks=422;
+            detail.info.west=122.0;detail.info.south=24.0;detail.info.east=154.0;detail.info.north=46.0;
+            detail.revision=2;
             ui.updateContent({DisplayMode::View,1,data,ui.snapshot().action.action_id,ActionResult::Applied});
-            if(!std::strcmp(mode,"dataset-list"))key(UiKey::Down);
-            if(std::strcmp(mode,"dataset-list")){
-                key(UiKey::Down);key(UiKey::Enter);
-                auto& detail=data.editDatasets();detail={};detail.detail=true;detail.id.assign("jp-n03-y2026-1");
-                std::snprintf(detail.info.title,sizeof(detail.info.title),"%s",english?"Japanese administrative boundaries":"日本全国市区町村の行政区域");
-                std::snprintf(detail.info.description,sizeof(detail.info.description),"%s",english?"Boundary map":"行政区域の境界地図");
-                detail.info.language_count=3;detail.info.language_index=0;
-                std::strcpy(detail.info.wordbook_types[0],"ja");std::strcpy(detail.info.wordbook_types[1],"en");
-                std::strcpy(detail.info.wordbook_types[2],"ja-ham");std::strcpy(detail.info.language,"ja");
-                detail.info.unit_inv_x=10000;detail.info.unit_inv_y=10000;detail.info.chunks=422;
-                detail.info.west=122.0;detail.info.south=24.0;detail.info.east=154.0;detail.info.north=46.0;
-                detail.revision=2;
-                ui.updateContent({DisplayMode::View,1,data,ui.snapshot().action.action_id,ActionResult::Applied});
-                if(!std::strcmp(mode,"dataset-wordbook")){key(UiKey::Down);key(UiKey::Right);}
-                if(!std::strcmp(mode,"dataset-detail")){key(UiKey::Down);key(UiKey::Down);key(UiKey::Enter);}
-                if(!std::strcmp(mode,"dataset-blocked")){
-                    data.recording.state=RecordingState::Recording;data.revision++;
-                    ui.updateContent({DisplayMode::View,1,data,0,ActionResult::Applied});
-                    key(UiKey::Down);key(UiKey::Down);key(UiKey::Down);
-                }
+            if(!std::strcmp(mode,"dataset-wordbook")){key(UiKey::Down);key(UiKey::Right);}
+            if(!std::strcmp(mode,"dataset-detail"))key(UiKey::Enter);
+            if(!std::strcmp(mode,"dataset-cache")){
+                for(unsigned n=0;n<DatasetCacheMenu;++n)key(UiKey::Down);
+                key(UiKey::Enter);
+            }
+            if(!std::strcmp(mode,"dataset-blocked")){
+                key(UiKey::Down);key(UiKey::Right);
+                data.recording.state=RecordingState::Recording;data.revision++;
+                ui.updateContent({DisplayMode::View,1,data,0,ActionResult::Applied});
+                key(UiKey::Down);key(UiKey::Down);
             }
         }
     }else if(!std::strncmp(mode,"alarms",6)){
@@ -308,7 +312,7 @@ def main():
     for name in sorted(set(re.findall(r"\bTFT_[A-Z]+\b", SCENE + renderer))):
         value = re.search(rf"\b{name}\s*=\s*(0x[0-9A-Fa-f]+)", enum_source)[1]
         colors.append(f"inline constexpr uint16_t {name}={value};")
-    modes = ("dataset-menu", "dataset-list", "dataset-choice", "dataset-wordbook", "dataset-detail", "dataset-blocked", "alarms", "alarms-bottom", "alarms-edit", "alarms-unavailable", "mode", "mode-confirm", "mode-blocked", "root", "root-bottom", "operation", "operation-bottom", "language-edit", "timeout-never", "storage", "card", "reset", "reset-confirm", "format-confirm", "licenses", "license-first", "license-last", "about", "about-busy")
+    modes = ("dataset-cache", "dataset-list", "dataset-choice", "dataset-wordbook", "dataset-detail", "dataset-blocked", "alarms", "alarms-bottom", "alarms-edit", "alarms-unavailable", "mode", "mode-confirm", "mode-blocked", "root", "root-bottom", "operation", "operation-bottom", "language-edit", "timeout-never", "storage", "card", "reset", "reset-confirm", "format-confirm", "licenses", "license-first", "license-last", "about", "about-busy")
     with tempfile.TemporaryDirectory(prefix="geoputer-settings-") as directory:
         work = Path(directory)
         write_metadata(work / "BuildMetadata.h", ROOT)

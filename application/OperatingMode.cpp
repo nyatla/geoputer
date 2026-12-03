@@ -7,7 +7,7 @@ namespace geoputer {
 bool GpsApplication::operateBootMode(const UiAction& action) {
     if (!action.confirmed || storage_operation_id_ || gpsState().dataset_applying_) return false;
     if (!usbEntryAllowed(data_) || gpsState().log_control_.kind != ActionKind::None) {
-        message("STOP LOGGER FIRST"); return false;
+        notifyError("STOP LOGGER FIRST"); return false;
     }
     StorageRequest request{}; request.kind = MessageKind::OperateStorage;
     auto& command = request.payload.storage_command;
@@ -20,7 +20,7 @@ bool GpsApplication::operateBootMode(const UiAction& action) {
     storage_operation_id_ = action.action_id;
     if (!callTask(TaskId::Storage,storage_.inbox(),request,result) || result.status != OperationStatus::Ok) {
         storage_operation_id_ = 0;
-        message("MODE SWITCH REJECTED"); return false;
+        notifyError("MODE SWITCH REJECTED"); return false;
     }
     applyStorage(result.storage);
     if (storage_operation_id_) message("SWITCHING MODE...");

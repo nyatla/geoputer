@@ -88,7 +88,7 @@ bool GpsApplication::operateBrowser(const UiAction& action) {
             SyncReturn result{};
             if(!callTask(TaskId::Storage,storage_.inbox(),request,result) || result.status!=OperationStatus::Ok) {
                 view.export_job.phase=ExportPhase::Selecting;
-                message("EXPORT UNAVAILABLE");return true;
+                notifyError("EXPORT UNAVAILABLE");return true;
             }
             applyStorage(result.storage);
             ++view.revision;++data_.revision;ui_data_dirty_=true;
@@ -98,7 +98,8 @@ bool GpsApplication::operateBrowser(const UiAction& action) {
             if(screen_!=ScreenId::Logs || view.loading || !action.confirmed || action.browse_revision!=view.revision || action.browse_index>=view.count) return false;
             view.selected=action.browse_index;
             if(view.active_mask&(1u<<view.selected)) {
-                view.error=LogReadError::Active; ++view.revision; ++data_.revision; ui_data_dirty_=true;
+                view.error=LogReadError::Active; ++view.revision;
+                notifyError(logReadErrorName(view.error));
                 return true;
             }
             std::snprintf(view.name,sizeof(view.name),"%s",view.names[view.selected]);
@@ -275,6 +276,8 @@ void GpsApplication::completeBrowser(const LogReadReply& reply) {
         clearPlacePresentation(data_,PlaceState::NoFix);
     } else return;
     ++view.revision; ++data_.revision; ui_data_dirty_=true;
+    if(reply.error!=LogReadError::None && reply.error!=LogReadError::Cancelled && !showingMap(screen_,data_))
+        notifyError(logReadErrorName(reply.error));
 }
 
 void GpsApplication::processReplay() {

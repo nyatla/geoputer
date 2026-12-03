@@ -39,6 +39,6 @@ struct GpsAppState {
     using BootStage=AppBootStage;
     BootStage boot_stage_ = BootStage::NeedSettings;
     uint32_t boot_completed_at_ = 0;
-    uint32_t boot_selection_at_ = 0;
+    uint32_t boot_wait_started_at_ = 0;
 };
 }

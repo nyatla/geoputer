@@ -1,5 +1,6 @@
 """Verify UI-workspace and test-owned fixed place outputs against real UTF-8 datasets."""
-import argparse,subprocess,tempfile,os
+from host_sanitizers import sanitizer_env
+import argparse,subprocess,tempfile
 from pathlib import Path
 r=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__)
@@ -21,4 +22,4 @@ with tempfile.TemporaryDirectory(prefix='rgp-borrowed-place-') as folder:
  *[str(r/s) for s in sources],'-o',str(binary)],check=True,timeout=300)
  for i in range(0,len(a.files),2):
   print(a.files[i].name,flush=True)
-  subprocess.run([str(binary),str(Path(folder)/str(i//2)),str(a.files[i].resolve()),str(a.files[i+1].resolve())],check=True,timeout=180,env=dict(os.environ,ASAN_OPTIONS="detect_leaks=0"))
+  subprocess.run([str(binary),str(Path(folder)/str(i//2)),str(a.files[i].resolve()),str(a.files[i+1].resolve())],check=True,timeout=180,env=sanitizer_env())

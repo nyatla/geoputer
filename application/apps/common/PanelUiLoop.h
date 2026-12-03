@@ -11,7 +11,7 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode) {
  {power::AudioPower unused_audio;unused_audio.begin({false,false,true},taskTimeMs());}
  if(M5.getBoard()==m5::board_t::board_M5CardputerADV)M5Cardputer.Keyboard.begin(std::make_unique<AdvKeyboardReader>(M5Cardputer.Keyboard.maxKeys()));else M5Cardputer.Keyboard.begin();
  PanelRenderer renderer(M5Cardputer.Display);const bool ready=renderer.begin(task.frame_buffer_.data,sizeof(task.frame_buffer_.data));
- uint32_t held=0,repeat=0,battery_at=0;bool sampled=false;
+ uint32_t held=0,repeat=0,battery_at=0;bool sampled=false,was_any=false;
  for(;;){
   if(task.reply_pending_ && task.results_.send(task.reply_))task.reply_pending_=false;
   typename TaskType::Channels::UiRequest request{};if(!task.reply_pending_&&task.inbox().receive(request))task.handle(request,ready);
@@ -20,9 +20,18 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode) {
   if(state.del)pressed|=1;
   if(state.enter)pressed|=32;
   const auto now=taskTimeMs();constexpr UiKey keys[]={UiKey::Escape,UiKey::Left,UiKey::Right,UiKey::Up,UiKey::Down,UiKey::Enter,UiKey::Recalculate};
-  for(unsigned i=0;i<7;++i)if((pressed&(1u<<i))&&!(held&(1u<<i)))task.model_.key(keys[i]);
-  if((pressed&24)!=(held&24))repeat=now+400;else if((pressed&24)&&static_cast<int32_t>(now-repeat)>=0){task.model_.key(pressed&8?UiKey::Up:UiKey::Down);repeat=now+100;}
-  held=pressed;task.model_.tick(now);
+  const bool any=M5Cardputer.Keyboard.isPressed() || state.fn || state.shift || state.ctrl || state.alt;
+  if(task.model_.resultError()) {
+   if(any && !was_any)task.model_.key(UiKey::Other);
+   repeat=0;
+  } else {
+   for(unsigned i=0;i<7 && !task.model_.resultError();++i)
+    if((pressed&(1u<<i))&&!(held&(1u<<i)))task.model_.key(keys[i]);
+   if(task.model_.resultError())repeat=0;
+   else if((pressed&24)!=(held&24))repeat=now+400;
+   else if((pressed&24)&&repeat&&static_cast<int32_t>(now-repeat)>=0){task.model_.key(pressed&8?UiKey::Up:UiKey::Down);repeat=now+100;}
+  }
+  was_any=any;held=pressed;task.model_.tick(now);
   if(!sampled||now-battery_at>=5000){const auto charging=M5Cardputer.Power.isCharging();task.model_.setBattery(M5Cardputer.Power.getBatteryLevel(),charging==m5::Power_Class::is_charging,charging!=m5::Power_Class::charge_unknown);battery_at=now;sampled=true;}
   task.notify();if(ready&&task.model_.takeRedraw())task.render(renderer);
   vTaskDelay(pdMS_TO_TICKS(10));

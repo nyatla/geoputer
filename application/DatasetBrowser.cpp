@@ -22,7 +22,7 @@ bool GpsApplication::requestDataset(DatasetRequest request) {
         datasetUiCommand(MessageKind::DatasetReadError,{request,DatasetError::CardUnavailable});return false;
     }
     if(datasetExclusive(request.action) && !datasetChangeReady()) {
-        datasetUiCommand(MessageKind::DatasetReadError,{request,DatasetError::NotStopped});message("STOP LOGGER FIRST");return false;
+        datasetUiCommand(MessageKind::DatasetReadError,{request,DatasetError::NotStopped});return false;
     }
     // Only control information is queued. A newer read supersedes the old
     // publication, but cannot revoke Storage's outstanding write loan.
@@ -70,15 +70,20 @@ void GpsApplication::processDataset() {
     if(gpsState().dataset_borrow_.token && gpsState().dataset_ready_) {
         const DatasetCompletion completion{gpsState().dataset_borrow_,gpsState().dataset_error_};
         bool published=false;
-        if(!gpsState().dataset_discard_ && gpsState().dataset_queued_ && gpsState().dataset_borrow_.screen_generation==generation_ && screen_==ScreenId::Settings)
+        if(!gpsState().dataset_discard_ && gpsState().dataset_queued_ && gpsState().dataset_borrow_.screen_generation==generation_ && screen_==ScreenId::Settings) {
+            // The UI needs the persisted pair before it unlocks the candidate screen.
+            if(completion.request.action==DatasetAction::Apply && completion.error==DatasetError::None &&
+               ui_data_dirty_ && !publishUiContent())return;
             published=datasetUiCommand(MessageKind::CommitDatasetRead,completion);
+        }
         if(!published && !datasetUiCommand(MessageKind::DiscardDatasetRead,completion)) {gpsState().dataset_discard_=true;return;}
-        if(gpsState().dataset_queued_ && datasetMutation(gpsState().dataset_borrow_.action)) {
-            if(gpsState().dataset_error_==DatasetError::None) {
-                if(gpsState().dataset_borrow_.action==DatasetAction::Apply || gpsState().dataset_borrow_.action==DatasetAction::Clear) {
-                    gpsState().dataset_check_needed_=true;refreshPlace();message("SETTINGS SAVED");
-                } else if(data_.settings.dataset)gpsState().dataset_check_needed_=true;
-            } else message(gpsState().dataset_error_==DatasetError::NotStopped?"STOP LOGGER FIRST":"DATASET CHANGE FAILED");
+        if(gpsState().dataset_queued_ && gpsState().dataset_error_==DatasetError::None &&
+           datasetMutation(gpsState().dataset_borrow_.action)) {
+            const auto action=gpsState().dataset_borrow_.action;
+            if(action==DatasetAction::Apply || action==DatasetAction::Clear) {
+                gpsState().dataset_check_needed_=true;
+                refreshPlace();
+            } else if(data_.settings.dataset)gpsState().dataset_check_needed_=true;
         }
         gpsState().dataset_borrow_={};gpsState().dataset_waiting_=0;gpsState().dataset_ready_=gpsState().dataset_queued_=gpsState().dataset_discard_=false;
         gpsState().dataset_applying_=gpsState().dataset_pending_ && datasetExclusive(gpsState().dataset_next_.action);

@@ -1,5 +1,6 @@
 """Verify fixed caller-owned map buffers against an independent reference layout."""
-import argparse,os,subprocess,tempfile
+from host_sanitizers import sanitizer_env
+import argparse,subprocess,tempfile
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__)
@@ -21,4 +22,4 @@ with tempfile.TemporaryDirectory(prefix='rgp-borrowed-map-') as folder:
     for n in range(0,len(a.files),2):
         print(a.files[n].name,flush=True)
         subprocess.run([str(binary),str(Path(folder)/str(n//2)),str(a.files[n].resolve()),str(a.files[n+1].resolve())],
-            check=True,timeout=180,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+            check=True,timeout=180,env=sanitizer_env())

@@ -185,7 +185,29 @@ void testClock() {
     gps_entry.keyPressed(UiKey::Enter,125);
     check(gps_entry.snapshot().page==SettingsPage::Clock,
           "normal settings opens the clock page outside the startup gate");
-    for(unsigned i=0;i<3;++i)gps_entry.keyPressed(UiKey::Down,120+i);
+    gps_entry.keyPressed(UiKey::Escape,126);
+    check(gps_entry.snapshot().page==SettingsPage::Operation &&
+          gps_entry.snapshot().action.kind==ActionKind::None,"leaving unchanged does not reset the running clock");
+    gps_entry.keyPressed(UiKey::Enter,127);
+    gps_entry.keyPressed(UiKey::Right,128);
+    gps_entry.keyPressed(UiKey::Down,129);
+    gps_entry.keyPressed(UiKey::Right,130);
+    gps_entry.keyPressed(UiKey::Back,131);
+    const auto manual_change=gps_entry.snapshot().action;
+    check(manual_change.kind==ActionKind::SetClock && manual_change.clock_input.year==2025 &&
+          manual_change.clock_offset_hours==10 && gps_entry.snapshot().page==SettingsPage::Clock,
+          "leaving with changes submits the date and zone and waits for App");
+    prompt_data.settings.utc_offset_hours=10;++prompt_data.revision;
+    gps_entry.updateContent({DisplayMode::View,1,prompt_data,manual_change.action_id,ActionResult::Applied});
+    gps_entry.keyPressed(UiKey::Escape,132);
+    check(gps_entry.snapshot().page==SettingsPage::Root && !gps_entry.resultNotice(),
+          "a zone saved by the clock editor does not produce a second Operation notice");
+    gps_entry.keyPressed(UiKey::Enter,133);
+    for(unsigned i=0;i<OperationRowCount-1;++i)gps_entry.keyPressed(UiKey::Down,134+i);
+    gps_entry.keyPressed(UiKey::Enter,142);
+    for(unsigned i=0;i<5;++i)gps_entry.keyPressed(UiKey::Down,143+i);
+    check(gps_entry.snapshot().selected_setting==ClockEditor::GpsRow,
+          "regular clock editing ends at the GPS action");
     gps_entry.keyPressed(UiKey::Enter,130);
     const auto acquire=gps_entry.snapshot().action;
     check(acquire.kind==ActionKind::AcquireGpsClock,
@@ -201,29 +223,27 @@ void testClock() {
     GpsUiModel boot_wait;
     prompt_data.settings.clock_mode=SystemClockMode::Gps;
     prompt_data.clock_acquire=ClockAcquireState::Idle;
-    check(boot_wait.setScreen(prompt)==OperationStatus::Ok &&
-          boot_wait.snapshot().page==SettingsPage::ClockWait,
-          "unknown GPS clock opens the boot waiting page");
-    const auto wait_revision = boot_wait.snapshot().content_revision;
-    boot_wait.keyPressed(UiKey::Escape,200);
-    check(boot_wait.snapshot().page==SettingsPage::Clock && boot_wait.clockPrompt(),
-          "Escape from GPS waiting opens manual fallback");
-    check(boot_wait.snapshot().content_revision == wait_revision + 1,
-          "opening manual fallback publishes a single UI revision");
+    prompt_data.boot.complete=false;
+    prompt_data.boot.clock_waiting=true;
+    check(boot_wait.setScreen({ScreenId::Boot,DisplayMode::View,1,prompt_data,0,ActionResult::None})==OperationStatus::Ok,
+          "automatic GPS time waits on the Boot screen");
+    boot_wait.keyPressed(UiKey::Enter,200);
+    const auto fallback=boot_wait.snapshot().action;
+    check(fallback.kind==ActionKind::BootClock && fallback.target==ScreenId::Settings &&
+          boot_wait.setScreen({ScreenId::Settings,DisplayMode::View,2,prompt_data,fallback.action_id,ActionResult::Applied,true})==OperationStatus::Ok &&
+          boot_wait.snapshot().page==SettingsPage::Clock && boot_wait.clockPrompt(),
+          "Enter requests time entry without unlocking Settings");
     for(unsigned i=0;i<4;++i)boot_wait.keyPressed(UiKey::Down,210+i);
     boot_wait.keyPressed(UiKey::Enter,220);
     check(boot_wait.snapshot().action.kind==ActionKind::SetClock &&
           boot_wait.snapshot().action.clock_gps_fallback,
           "fallback setting keeps GPS synchronization selected");
     GpsUiModel waiting_back;
-    check(waiting_back.setScreen(prompt)==OperationStatus::Ok,"GPS wait initializes");
-    waiting_back.keyPressed(UiKey::Escape,230);
-    waiting_back.keyPressed(UiKey::Escape,231);
-    check(waiting_back.snapshot().page==SettingsPage::ClockWait,
-          "cancelling fallback returns to GPS waiting");
+    check(waiting_back.setScreen(prompt)==OperationStatus::Ok &&
+          waiting_back.snapshot().page==SettingsPage::Clock,"GPS fallback form initializes");
     waiting_back.keyPressed(UiKey::OpenSettings,232);
-    check(waiting_back.snapshot().page==SettingsPage::ClockWait,
-          "GPS waiting does not open settings before the clock is established");
+    check(waiting_back.snapshot().page==SettingsPage::Clock,
+          "fallback does not open settings before the clock is established");
     for(unsigned i=0;i<waiting_back.shortcutGuide().size();++i)
         check(waiting_back.shortcutGuide()[i].key!=UiKey::OpenSettings,
               "GPS waiting does not advertise the settings shortcut");
@@ -234,11 +254,8 @@ void testClock() {
     check(waiting_back.snapshot().action.kind==ActionKind::None,
           "numeric shortcuts do not leave boot settings before time is known");
     waiting_back.keyPressed(UiKey::Escape,234);
-    check(waiting_back.snapshot().page==SettingsPage::Clock && waiting_back.clockPrompt() &&
-          waiting_back.snapshot().action.kind==ActionKind::None,
-          "GPS waiting Escape opens only the manual fallback");
-    waiting_back.keyPressed(UiKey::Escape,235);
-    check(waiting_back.snapshot().page==SettingsPage::ClockWait,
-          "manual fallback Escape returns to GPS waiting without entering settings");
+    check(waiting_back.snapshot().action.kind==ActionKind::BootClock &&
+          waiting_back.snapshot().action.target==ScreenId::Boot,
+          "fallback Escape requests another GPS wait on Boot");
 
 }

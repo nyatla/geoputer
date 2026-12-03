@@ -7,7 +7,7 @@
 #include "task/storage/SettingsStore.h"
 #include "task/ui/GpsUiModel.h"
 #include "task/storage/dataset/SelectedDataset.h"
-#include "task/ui/DatasetPresentation.h"
+#include "task/ui/DatasetDetailLayout.h"
 #include "task/storage/dataset/DatasetReadMemory.h"
 using namespace geoputer;
 namespace {
@@ -183,60 +183,102 @@ void navigationAndGate() {
     check(model.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,"settings opens");
     for(unsigned i=0;i<settingsRootIndex(SettingsRootItem::Dataset);++i)model.keyPressed(UiKey::Down,2+i);
     model.keyPressed(UiKey::Enter,8);
-    check(model.snapshot().page==SettingsPage::DatasetMenu && model.snapshot().action.kind==ActionKind::None,"Dataset opens its menu without reading or validating files");
-    model.keyPressed(UiKey::Enter,8);
-    check(model.snapshot().action.kind==ActionKind::Dataset && model.snapshot().action.dataset_action==DatasetAction::Open,"Select dataset opens the existing list");
+    check(model.snapshot().page==SettingsPage::DatasetList && model.snapshot().action.kind==ActionKind::Dataset &&
+          model.snapshot().action.dataset_action==DatasetAction::Open,"Dataset opens its list directly");
     auto publish=[&](){const auto action=model.snapshot().action;data.revision++;data.editDatasets().revision=model.data().datasets().revision+1;model.updateContent({DisplayMode::View,1,data,action.action_id,ActionResult::Applied});};
     data.editDatasets().count=1;data.editDatasets().rows[0].id.assign("jp-tokyo");
     publish();
-    model.keyPressed(UiKey::Right,8);
-    check(model.datasetTitleOffset()==0,"SELECT list has no title to scroll");
-    model.keyPressed(UiKey::Enter,9);check(model.snapshot().action.dataset_action==DatasetAction::Detail,"Enter opens details");
+    model.keyPressed(UiKey::Enter,9);
+    check(model.snapshot().action.dataset_action==DatasetAction::Detail,"Enter opens the selected candidate");
     data.editDatasets()={};data.editDatasets().detail=true;data.editDatasets().id.assign("jp-tokyo");data.editDatasets().info.language_count=2;std::strcpy(data.editDatasets().info.language,"ja");
     std::strcpy(data.editDatasets().info.wordbook_types[0],"ja");std::strcpy(data.editDatasets().info.wordbook_types[1],"en");
     std::strcpy(data.editDatasets().info.title,"A long dataset title whose ending must remain reachable on the device");std::strcpy(data.editDatasets().info.description,"説明文");publish();
-    check(model.snapshot().page==SettingsPage::DatasetChoice,"selected dataset opens its operation screen");
-    check(model.datasetWordbookIndex()==0,"DATASET starts with the metadata's selected Wordbook");
-    model.keyPressed(UiKey::Right,10);
-    check(model.datasetTitleOffset()==1,"operation title scrolls independently from the list");
-    model.keyPressed(UiKey::Down,10);model.keyPressed(UiKey::Right,11);
-    check(model.datasetWordbookIndex()==1 && model.snapshot().action.kind==ActionKind::None &&
-          !std::strcmp(model.data().datasets().info.language,"ja"),"Wordbook changes only the UI candidate");
-    model.keyPressed(UiKey::Left,12);
-    check(model.datasetWordbookIndex()==0,"Wordbook can be moved back with Left");
-    model.keyPressed(UiKey::Right,13);
-    model.keyPressed(UiKey::Down,14);model.keyPressed(UiKey::Enter,15);
-    check(model.snapshot().page==SettingsPage::DatasetDetail,"Details opens a separate parameter screen");
-    const auto count=datasetDetailRows(data.editDatasets(),true);
+    check(model.snapshot().page==SettingsPage::DatasetChoice && model.snapshot().selected_setting==DatasetInformation,
+          "the candidate opens directly on Data info");
+    model.keyPressed(UiKey::Down,10);
+    model.keyPressed(UiKey::Right,11);
+    check(model.snapshot().selected_setting==DatasetWordbook && !model.keyGuide().right &&
+          model.datasetWordbookIndex()==0,"an inactive candidate shows its default without allowing edits");
+    model.keyPressed(UiKey::Up,14);model.keyPressed(UiKey::Enter,15);
+    check(model.snapshot().page==SettingsPage::DatasetDetail,"Data info opens the separate text viewer");
+    const DatasetDetailLayout layout(data.datasets(),true);
     char title_line[80]{};
     std::string restored_title;
-    const auto title_lines=datasetTextLines(data.editDatasets().info.title,true,UINT32_MAX,title_line,sizeof(title_line));
-    check(title_lines>1,"long title wraps in read-only details");
-    for(unsigned i=0;i<title_lines;++i){datasetDetailLine(data.editDatasets(),i,true,title_line,sizeof(title_line));restored_title+=title_line;}
-    check(restored_title==data.editDatasets().info.title,"detail title is shown in full without horizontal scrolling");
-    char types[config::MaxDatasetLanguages*config::DatasetLanguageBytes]{};
-    datasetWordbookList(data.editDatasets(),types,sizeof(types));
-    check(!std::strcmp(types,"ja/en"),"Details lists Wordbook types separated by slashes");
+    unsigned row=2; // Title begins after the overview and title labels.
+    for (; layout.row(row,title_line,sizeof(title_line)).kind==DatasetInfoRowKind::Text; ++row)
+        restored_title+=title_line;
+    check(restored_title==data.datasets().info.title && row>3,
+          "detail title is wrapped and shown in full");
+    unsigned books=0;
+    for (unsigned i=0;i<layout.count();++i) {
+        const auto item=layout.row(i,title_line,sizeof(title_line));
+        if(item.kind!=DatasetInfoRowKind::Wordbook)continue;
+        check(!std::strcmp(item.label,books==0?"ja":"en"),"each Wordbook is a separate group");
+        const auto records=layout.row(i+1,title_line,sizeof(title_line));
+        check(records.nested && !std::strcmp(records.label,"登録件数"),"Wordbook record count belongs under its type");
+        ++books;
+    }
+    check(books==2 && !std::strcmp(layout.row(layout.count()-1,title_line,sizeof(title_line)).label,"容量"),
+          "the text view ends with the final Wordbook field");
+    for (bool japanese : {true,false}) {
+        const DatasetDetailLayout localized(data.datasets(),japanese);
+        check(localized.row(2,title_line,sizeof(title_line)).kind==DatasetInfoRowKind::Text &&
+              std::strlen(title_line)==(japanese?13u:26u),
+              "the title uses the width freed by removing the selection marker");
+    }
     model.keyPressed(UiKey::Right,41);
-    const auto last=count>DatasetDetailVisibleRows?count-DatasetDetailVisibleRows:0;
-    check(model.snapshot().selected_setting==std::min<unsigned>(DatasetDetailVisibleRows,last) &&
+    check(model.datasetDetailFirstRow()==SettingsLayout::VisibleRows && model.snapshot().selected_setting==0 &&
           model.snapshot().action.kind==ActionKind::None && !model.editing(),
-          "Right scrolls the read-only detail text by one page");
+          "Right scrolls the displayed text one page without selecting any row");
     model.keyPressed(UiKey::Left,42);
-    check(model.snapshot().selected_setting==0,"Left scrolls the detail text back one page");
+    check(model.datasetDetailFirstRow()==0,"Left scrolls one page back");
     model.keyPressed(UiKey::Down,43);
-    check(model.snapshot().selected_setting==1,"Down scrolls the detail text by one line");
+    check(model.datasetDetailFirstRow()==1,"Down scrolls the text by one row");
     model.keyPressed(UiKey::Up,44);
-    check(model.snapshot().selected_setting==0,"Up scrolls the detail text back one line");
-    for(unsigned i=0;i<count+2;++i)model.keyPressed(UiKey::Down,45+i);
-    check(model.snapshot().selected_setting==last,"detail scroll stops at the last visible page");
+    check(model.datasetDetailFirstRow()==0,"Up scrolls one row back");
+    for(unsigned i=0;i<layout.count();++i)model.keyPressed(UiKey::Down,45);
+    check(model.datasetDetailFirstRow()==layout.count()-SettingsLayout::VisibleRows,
+          "scrolling ends with a full page containing the final Wordbook row");
+    const auto guide=model.shortcutGuide();
+    for(unsigned i=0;i<guide.size();++i)
+        check(guide[i].key!=UiKey::Enter,"the text view does not advertise Enter");
+    model.keyPressed(UiKey::Enter,79);
+    check(model.snapshot().action.kind==ActionKind::None && model.datasetDetailFirstRow()==layout.lastFirstRow(),
+          "Enter has no action even at the end of the text view");
     model.keyPressed(UiKey::Escape,80);
-    check(model.snapshot().page==SettingsPage::DatasetChoice && model.snapshot().selected_setting==2,
+    check(model.snapshot().page==SettingsPage::DatasetChoice && model.snapshot().selected_setting==DatasetInformation,
           "Esc returns from details to the operation screen without a Back row");
-    model.keyPressed(UiKey::Down,81);model.keyPressed(UiKey::Enter,82);
+    const auto toApply = [&] {
+        for (unsigned row=model.snapshot().selected_setting;row<DatasetApply;++row)model.keyPressed(UiKey::Down,81);
+        check(model.snapshot().selected_setting==DatasetApply,"Apply is the final row");
+    };
+    const auto toWordbook = [&] {
+        for (unsigned row=model.snapshot().selected_setting;row>DatasetWordbook;--row)model.keyPressed(UiKey::Up,81);
+        check(model.snapshot().selected_setting==DatasetWordbook,"reach the Wordbook row");
+    };
+    toApply();model.keyPressed(UiKey::Enter,82);
+    check(model.snapshot().action.dataset_action==DatasetAction::Apply &&
+          !std::strcmp(model.snapshot().action.settings.wordbook_language,"ja"),
+          "the first Apply selects the default Wordbook");
+    data.settings.dataset=1;data.storage.selected_dataset=data.datasets().id;
+    std::strcpy(data.settings.wordbook_language,"ja");publish();
+    model.keyPressed(UiKey::Enter,83);
+    check(model.snapshot().page==SettingsPage::DatasetChoice && model.snapshot().action.kind==ActionKind::None,
+          "an active dataset with the same Wordbook is not applied again");
+    toWordbook();model.keyPressed(UiKey::Right,84);
+    check(model.datasetWordbookIndex()==1 && model.snapshot().action.kind==ActionKind::None &&
+          !std::strcmp(model.data().settings.wordbook_language,"ja"),
+          "editing the active Wordbook stages a candidate without saving");
+    model.keyPressed(UiKey::Escape,85);
+    check(model.dialog().kind()==DialogKind::DiscardDatasetEdits && !model.dialog().selected(),
+          "leaving a changed candidate opens the default-cancel discard prompt");
+    model.keyPressed(UiKey::Enter,86);
+    check(!model.confirming() && model.snapshot().page==SettingsPage::DatasetChoice &&
+          model.datasetWordbookIndex()==1,"Cancel retains the draft");
+    toApply();model.keyPressed(UiKey::Enter,87);
     check(model.snapshot().action.dataset_action==DatasetAction::Apply &&
           !std::strcmp(model.snapshot().action.settings.wordbook_language,"en"),
-          "DATASET applies the chosen Wordbook only when Apply is pressed");
+          "Apply sends the staged Wordbook");
     data.editDatasets().loading=data.editDatasets().applying=true;publish();model.keyPressed(UiKey::Escape,45);model.tick(100000);
     check(model.snapshot().page==SettingsPage::DatasetChoice && model.snapshot().action.kind==ActionKind::None,"committed apply cannot be cancelled or put to sleep");
     for (const auto error : {DatasetError::IndexFailed,DatasetError::IndexRestoreFailed,DatasetError::SaveFailed}) {
@@ -252,17 +294,14 @@ void navigationAndGate() {
     };
     data.editDatasets().error = DatasetError::None;
     publish();
-    model.keyPressed(UiKey::Up, 100002);
-    check(model.snapshot().selected_setting == 2, "details row is selected before the error");
+    check(model.snapshot().selected_setting == DatasetApply, "the Apply row stays selected after a failure");
     data.editDatasets().error = DatasetError::NotStopped;
     data.recording.state = RecordingState::Recording;
     publish();
     check(datasetChoiceApplyBlock(model.data()) == DatasetError::NotStopped && enterHintIs(ShortcutTone::Disabled),
           "retry is disabled while the logger is recording");
-    model.keyPressed(UiKey::Up, 100003);
-    model.keyPressed(UiKey::Right, 100004);
     model.keyPressed(UiKey::Enter, 100005);
-    check(model.snapshot().action.kind == ActionKind::None && model.snapshot().selected_setting == 2 &&
+    check(model.snapshot().action.kind == ActionKind::None && model.snapshot().selected_setting == DatasetApply &&
           model.datasetWordbookIndex() == 1, "the error page keeps the selection and original Wordbook");
     data.recording.state = RecordingState::Stopped;
     data.storage.log.closing = true;
@@ -275,56 +314,38 @@ void navigationAndGate() {
     const auto retry = model.snapshot().action;
     check(retry.kind == ActionKind::Dataset && retry.dataset_action == DatasetAction::Apply &&
           retry.dataset_id == data.datasets().id && !std::strcmp(retry.settings.wordbook_language, "en"),
-          "Enter retries the original dataset and Wordbook without a visible Apply row");
+          "Enter retries the original dataset and Wordbook from the Apply row");
     model.keyPressed(UiKey::Enter, 100007);
     check(model.snapshot().action.action_id == retry.action_id, "a pending retry is issued only once");
     data.editDatasets().error = DatasetError::Metadata;
     publish();
-    check(!enterHintIs(ShortcutTone::Normal) && !enterHintIs(ShortcutTone::Disabled),
-          "invalid metadata has no retry shortcut");
+    check(enterHintIs(ShortcutTone::Disabled),"invalid metadata disables Apply");
     model.keyPressed(UiKey::Enter, 100008);
     check(model.snapshot().action.kind == ActionKind::None, "invalid metadata never retries");
-    model.keyPressed(UiKey::Escape, 100009);
-    check(model.snapshot().page == SettingsPage::DatasetList &&
-          model.snapshot().action.dataset_action == DatasetAction::Open, "Escape returns to the dataset list");
-    // Enter a fresh candidate after the previous action and error fixtures.
-    data.editDatasets()={};data.editDatasets().count=1;data.editDatasets().rows[0].id.assign("jp-tokyo");publish();
+    data.editDatasets().error=DatasetError::None;publish();
+    model.keyPressed(UiKey::Enter,100009);
+    check(model.snapshot().action.dataset_action==DatasetAction::Apply,"the preserved draft can be retried");
+    DatasetRequest applied{};
+    applied.action=DatasetAction::Apply;applied.id=data.datasets().id;applied.screen_generation=1;applied.token=73;
+    std::strcpy(applied.language,"en");
+    check(model.beginDatasetRead(applied,applied.buffer)==OperationStatus::Ok,"apply borrows the existing UI workspace");
+    auto& outcome=*datasetResultMemory(applied);
+    outcome.revision=applied.token;outcome.info.has_index=true;outcome.info.index_bytes=4096;
+    std::strcpy(data.settings.wordbook_language,"en");publish();
+    check(model.commitDatasetRead({applied,DatasetError::None})==OperationStatus::Ok &&
+          model.snapshot().page==SettingsPage::DatasetChoice && model.resultNotice() &&
+          model.resultTone()==ResultTone::Information && model.data().datasets().info.index_bytes==4096,
+          "apply reports success in place with refreshed index details");
     model.keyPressed(UiKey::Enter,100010);
-    check(model.snapshot().action.dataset_action==DatasetAction::Detail,"candidate opens for the measurement scenario");
-    data.editDatasets()={};data.editDatasets().detail=true;data.editDatasets().id.assign("jp-tokyo");
-    auto& details=data.editDatasets().info;
-    details.language_count=2;std::strcpy(details.language,"ja");std::strcpy(details.wordbook_types[0],"ja");
-    std::strcpy(details.wordbook_types[1],"en");std::strcpy(details.title,"Measurement fixture");publish();
-    model.keyPressed(UiKey::Down,100011);model.keyPressed(UiKey::Right,100012);
-    model.keyPressed(UiKey::Down,100013);model.keyPressed(UiKey::Enter,100014);
-    check(model.snapshot().page==SettingsPage::DatasetDetail,"open data info for the measurement scenario");
-    model.keyPressed(UiKey::Down,100015);
-    data.recording.state=RecordingState::Paused;publish();
-    model.keyPressed(UiKey::Enter,100016);
-    check(model.snapshot().action.kind==ActionKind::None,"measurement requires a fully stopped logger");
-    data.recording.state=RecordingState::Stopped;publish();
-    model.keyPressed(UiKey::Enter,100017);
-    const auto measure=model.snapshot().action;
-    check(model.snapshot().page==SettingsPage::DatasetDetail && measure.dataset_action==DatasetAction::MeasureRegions &&
-          measure.dataset_id.view()=="jp-tokyo" && model.datasetWordbookIndex()==1,
-          "Enter measures the candidate while preserving the unapplied Wordbook");
-    DatasetRequest query{};query.id=measure.dataset_id;query.action=measure.dataset_action;query.screen_generation=1;query.token=73;
-    const auto scroll=model.snapshot().selected_setting;
-    check(model.beginDatasetRead(query,query.buffer)==OperationStatus::Ok,"measurement borrows the UI workspace");
-    publish();
-    model.keyPressed(UiKey::Escape,100018);model.keyPressed(UiKey::ScreenOff,100019);
-    check(model.snapshot().page==SettingsPage::DatasetDetail && model.snapshot().action.kind==ActionKind::None,
-        "measurement keeps progress visible whether Esc or S is pressed");
-    auto& result=*datasetResultMemory(query);result.revision=query.token;result.info.regions={4321,DatasetError::None,true};
-    check(model.commitDatasetRead({query,DatasetError::None})==OperationStatus::Ok &&
-          model.data().datasets().info.regions.count==4321 && model.data().datasets().info.regions.measured &&
-          model.snapshot().selected_setting==scroll && model.datasetWordbookIndex()==1 &&
-          !std::strcmp(model.data().datasets().info.title,data.datasets().info.title),
-          "only the measured count is merged on return to the same scroll position");
-    const auto& measured=model.data().datasets();
-    const auto measured_title_lines=datasetTextLines(measured.info.title,true,UINT32_MAX,title_line,sizeof(title_line));
-    datasetDetailLine(measured,measured_title_lines+1,true,title_line,sizeof(title_line));
-    check(!std::strcmp(title_line,"4321"),"data information renders the measured count");
+    check(enterHintIs(ShortcutTone::Disabled),"Apply is disabled when the newly saved pair matches the draft");
+    toWordbook();model.keyPressed(UiKey::Left,100011);
+    model.keyPressed(UiKey::Back,100012);
+    check(model.dialog().kind()==DialogKind::DiscardDatasetEdits,"Del opens the same discard prompt");
+    model.keyPressed(UiKey::Right,100013);model.keyPressed(UiKey::Enter,100014);
+    check(model.snapshot().page==SettingsPage::DatasetList &&
+          model.snapshot().action.dataset_action==DatasetAction::Open &&
+          !std::strcmp(model.data().settings.wordbook_language,"en"),
+          "OK discards the draft and returns to the list with the saved Wordbook");
     GpsUiModel boot;UiData missing{};missing.settings=defaultSettings();missing.boot.complete=true;
     missing.boot.dataset(PlaceState::DatasetMissing);
     boot.setScreen({ScreenId::Boot,DisplayMode::View,1,missing,0,ActionResult::None});
@@ -347,11 +368,6 @@ void unselectedUi() {
         model.updateContent({DisplayMode::View,1,data,action.action_id,ActionResult::Applied});};
     for(unsigned i=0;i<settingsRootIndex(SettingsRootItem::Dataset);++i)key(UiKey::Down);
     key(UiKey::Enter);
-    key(UiKey::Down);
-    check(datasetMenuBlock(model.data(),1)==DatasetError::CardUnavailable,"cache menu knows SD is unavailable");
-    key(UiKey::Enter);check(model.snapshot().page==SettingsPage::DatasetMenu && !model.confirming() && model.snapshot().action.kind==ActionKind::None,
-        "disabled menu does not require trying a confirmation");
-    key(UiKey::Up);key(UiKey::Enter);
     check(model.snapshot().action.dataset_action==DatasetAction::Open && model.snapshot().action.dataset_purpose==DatasetPurpose::Select,"offline ordinary selection still opens");
     data.editDatasets().count=1;publish();
     check(datasetRowBlock(model.data(),0)==DatasetError::AlreadyUnselected,"already unselected row is visibly disabled");
@@ -370,9 +386,8 @@ void unselectedUi() {
     data.storage.busy=false;publish();key(UiKey::Enter);key(UiKey::Right);key(UiKey::Enter);
     check(model.snapshot().action.dataset_action==DatasetAction::Clear && model.snapshot().action.confirmed,"None emits only confirmed Clear");
     data.settings=defaultSettings();publish();key(UiKey::Escape);
-    check(model.snapshot().page==SettingsPage::DatasetMenu,"None returns through selection list, with no independent clear menu");
-    key(UiKey::Down);key(UiKey::Down);key(UiKey::Down);
-    check(model.snapshot().selected_setting==2,"dataset menu has exactly three entries");
+    check(model.snapshot().page==SettingsPage::Root && model.snapshot().selected_setting==settingsRootIndex(SettingsRootItem::Dataset),
+          "direct list returns to the dataset item in settings");
 }
 void cacheFlow(DatasetPurpose purpose) {
     UiData data{};data.settings=defaultSettings();data.dataset.state=PlaceState::Unselected;data.storage.card_state=CardState::Mounted;
@@ -383,23 +398,31 @@ void cacheFlow(DatasetPurpose purpose) {
         model.updateContent({DisplayMode::View,1,data,action.action_id,ActionResult::Applied});};
     for(unsigned i=0;i<settingsRootIndex(SettingsRootItem::Dataset);++i)key(UiKey::Down);
     key(UiKey::Enter);
-    const auto entry=static_cast<unsigned>(purpose);for(unsigned i=0;i<entry;++i)key(UiKey::Down);
-    check(datasetMenuBlock(data,entry)==DatasetError::None,"unselected active dataset does not disable cache maintenance");
-    data.recording.state=RecordingState::Recording;publish();key(UiKey::Enter);
-    check(model.snapshot().page==SettingsPage::DatasetMenu && model.snapshot().action.kind==ActionKind::None && datasetMenuBlock(model.data(),entry)==DatasetError::NotStopped,
-        "recording grays cache entry and emits no request");
-    data.recording.state=RecordingState::Stopped;publish();key(UiKey::Enter);
-    check(model.snapshot().page==SettingsPage::DatasetList && model.snapshot().action.dataset_action==DatasetAction::Open &&
-        model.snapshot().action.dataset_purpose==purpose,"maintenance opens a target list without opening a detail reader");
-    data.editDatasets()={};data.editDatasets().purpose=purpose;data.editDatasets().count=2;
+    check(model.snapshot().page==SettingsPage::DatasetList && model.snapshot().action.dataset_action==DatasetAction::Open,
+          "cache maintenance starts from the common dataset list");
+    data.editDatasets()={};data.editDatasets().count=2;
     data.editDatasets().rows[0].id.assign("jp-bad");data.editDatasets().rows[0].error=DatasetError::Metadata;
     data.editDatasets().rows[1].id.assign("jp-good");publish();
-    key(UiKey::Enter);check(!model.confirming() && model.snapshot().action.kind==ActionKind::None && datasetRowBlock(model.data(),0)==DatasetError::Metadata,
-        "metadata failure known from listing is disabled with its reason");
+    key(UiKey::Enter);check(!model.confirming() && model.snapshot().action.kind==ActionKind::None,
+          "invalid metadata detected during listing disables the row");
     key(UiKey::Down);key(UiKey::Enter);
-    check(model.confirming() && !model.confirmChoice() && model.datasetDialogId().view()=="jp-good" && model.snapshot().action.kind==ActionKind::None,
-        "target selection opens Cancel-default confirmation without a Detail request");
-    key(UiKey::Escape);check(model.snapshot().page==SettingsPage::DatasetList && model.snapshot().selected_setting==1,"cancel preserves the chosen target row");
+    check(model.snapshot().action.dataset_action==DatasetAction::Detail,"opening a candidate reads its information");
+    data.editDatasets()={};data.editDatasets().detail=true;data.editDatasets().id.assign("jp-good");
+    data.editDatasets().error=DatasetError::IndexMismatch;publish();
+    for(unsigned i=0;i<DatasetCacheMenu;++i)key(UiKey::Down);
+    data.recording.state=RecordingState::Recording;publish();key(UiKey::Enter);
+    check(model.snapshot().page==SettingsPage::DatasetChoice && !model.confirming() &&
+          model.snapshot().action.kind==ActionKind::None,"recording disables the cache submenu");
+    data.recording.state=RecordingState::Stopped;publish();key(UiKey::Enter);
+    check(model.snapshot().page==SettingsPage::DatasetCache,"a cache error does not block access to maintenance");
+    const auto entry=purpose==DatasetPurpose::Verify?1:0;
+    if(entry)key(UiKey::Down);
+    key(UiKey::Enter);
+    check(model.confirming() && !model.confirmChoice() && model.datasetDialogId().view()=="jp-good" &&
+          model.snapshot().action.kind==ActionKind::None,"cache command opens a Cancel-default confirmation");
+    key(UiKey::Escape);
+    check(model.snapshot().page==SettingsPage::DatasetCache && model.snapshot().selected_setting==entry,
+          "cancel preserves the cache action");
     key(UiKey::Enter);key(UiKey::Right);key(UiKey::Enter);
     const auto action=model.snapshot().action;
     check(action.kind==ActionKind::Dataset && action.confirmed && action.dataset_action==(purpose==DatasetPurpose::Rebuild?DatasetAction::RebuildIndex:DatasetAction::VerifyIndex) &&
@@ -410,11 +433,15 @@ void cacheFlow(DatasetPurpose purpose) {
     check(model.snapshot().page==SettingsPage::DatasetIndex && model.snapshot().action.kind==ActionKind::None,"maintenance progress owns input and prevents sleep");
     data.editDatasets().applying=data.editDatasets().loading=false;data.editDatasets().error=DatasetError::IndexMismatch;data.editDatasets().progress.phase=IndexPhase::Failed;publish();
     check(model.snapshot().page==SettingsPage::DatasetIndex && !model.data().settings.dataset,"result does not select the maintenance target");
-    key(UiKey::Enter);check(model.snapshot().page==SettingsPage::DatasetList && model.snapshot().action.dataset_action==DatasetAction::Open && model.snapshot().action.dataset_purpose==purpose,
-        "result returns to the same kind of target list");
-    data.editDatasets().error=DatasetError::None;publish();key(UiKey::Escape);
-    check(model.snapshot().page==SettingsPage::DatasetMenu && model.snapshot().selected_setting==entry,"target list backs to its own menu entry");
-    key(UiKey::Escape);check(model.snapshot().page==SettingsPage::Root && model.snapshot().selected_setting==settingsRootIndex(SettingsRootItem::Dataset),"dataset menu backs to its root entry");
+    key(UiKey::Enter);
+    check(model.snapshot().page==SettingsPage::DatasetCache && model.snapshot().action.dataset_action==DatasetAction::Detail &&
+          model.snapshot().action.dataset_id.view()=="jp-good","the result refreshes the same candidate and returns to cache operations");
+    data.editDatasets().error=DatasetError::None;data.editDatasets().detail=true;publish();key(UiKey::Escape);
+    check(model.snapshot().page==SettingsPage::DatasetChoice && model.snapshot().selected_setting==DatasetCacheMenu,
+          "cache operations back out to the candidate");
+    key(UiKey::Escape);
+    check(model.snapshot().page==SettingsPage::DatasetList && model.snapshot().action.dataset_action==DatasetAction::Open,
+          "the candidate returns to the common list");
 }
 }
 void testDatasets() {

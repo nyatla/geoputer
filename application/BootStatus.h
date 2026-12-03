@@ -24,6 +24,7 @@ struct BootStatus {
     bool complete = false;
     bool maintenance = false; // Selected before GIS startup, or from a stopped error screen.
     BootSetupPrompt setup_prompt = BootSetupPrompt::None;
+    bool clock_waiting = false;
 
     void set(BootItem item, BootCheckState state, const char* detail) {
         auto& check = checks[static_cast<unsigned>(item)];
