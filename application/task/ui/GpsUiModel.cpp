@@ -220,15 +220,7 @@ UiShortcutGuide GpsUiModel::shortcutGuide() const {
     if(mode_==DisplayMode::Background || resultNotice())return row;
     const auto guide=keyGuide();
     const auto active=guide.accepting;
-    if(dialog_.active()) {
-        row.key(UiKey::Escape,active);row.group();
-        row.key(UiKey::Enter, active && dialog_.choiceEnabled(dialog_.choice()));
-        bool left=false,right=false;
-        for(unsigned i=0;i<dialog_.choices();++i)if(dialog_.choiceEnabled(i)) {
-            left|=i<dialog_.choice();right|=i>dialog_.choice();
-        }
-        row.key(UiKey::Left,active && left);row.key(UiKey::Right,active && right);return row;
-    }
+    if(dialog_.active())return dialog_.shortcutGuide(active);
     if (screen_ == ScreenId::Boot) {
         BootScreen::appendShortcuts(*this, row, active);
         return row;

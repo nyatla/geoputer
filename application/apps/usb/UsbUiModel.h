@@ -43,7 +43,7 @@ public:
  UiShortcutGuide shortcutGuide()const {
   if(resultError())return {};
   if(data_.clock.required)return clock_.guide(accepting());
-  const auto active=accepting();if(confirming())return dialogGuide(active);UiShortcutGuide row;
+  const auto active=accepting();if(confirming())return dialog_.shortcutGuide(active);UiShortcutGuide row;
   if(page_==UsbPage::Busy||page_==UsbPage::Progress)return row;
   row.key(UiKey::Escape,active);row.group();const auto& view=data_.browse();
   const bool enter=page_==UsbPage::Menu?(selected_||data_.storage.usb.ready):page_==UsbPage::Files?(!view.loading&&selected_<view.count&&view.error==LogReadError::None):true;

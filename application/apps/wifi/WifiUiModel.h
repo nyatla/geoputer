@@ -19,7 +19,7 @@ public:
  const ClockEntryModel& clockEntry()const{return clock_;}
  void tick(uint32_t now){PanelModel::tick(now);if(clock_.tick(now))changed();}
  bool accepting()const{return !pending() && data_.storage.wifi.phase!=WifiPhase::Stopping;}
- UiShortcutGuide shortcutGuide()const {if(resultError())return {};if(data_.clock.required)return clock_.guide(accepting());const auto active=accepting();if(confirming())return dialogGuide(active);UiShortcutGuide row;row.key(UiKey::Escape,active);row.group();row.key(UiKey::Recalculate,active&&data_.storage.wifi.url[0]);row.key(UiKey::Left,active);row.key(UiKey::Right,active);return row;}
+ UiShortcutGuide shortcutGuide()const {if(resultError())return {};if(data_.clock.required)return clock_.guide(accepting());const auto active=accepting();if(confirming())return dialog_.shortcutGuide(active);UiShortcutGuide row;row.key(UiKey::Escape,active);row.group();row.key(UiKey::Recalculate,active&&data_.storage.wifi.url[0]);row.key(UiKey::Left,active);row.key(UiKey::Right,active);return row;}
  void key(UiKey k){if(dismissResultError())return;if(k==UiKey::Back)k=UiKey::Escape;if(!accepting())return;
   if(data_.clock.required){
    const auto command=clockKey(clock_,k);

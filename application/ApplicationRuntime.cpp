@@ -8,22 +8,29 @@ extern "C" {extern char _bss_start[],_bss_end[];}
 namespace geoputer {
 bool ApplicationRuntime::begin(BootMode mode){
  if(memory_.selected()) return false;
- if(mode==BootMode::UsbStorage){memory_.selectUsb();return memory_.usb().beginClock();}
+ if(mode==BootMode::UsbStorage){
+  memory_.selectUsb();
+  registerUnusedHeap("USB");
+  return memory_.usb().beginClock();
+ }
  if(mode==BootMode::WifiManagement){
   memory_.selectWifi();
-#if defined(ARDUINO_ARCH_ESP32)
-  // Only the unused tail after the COMPLETE live Wi-Fi application is donated.
-  // The latch/tag lie outside this range. Reuse requires a hardware restart.
-  const auto tail=memory_.wifiHeapTail();
-  if(tail.bytes() && tail.begin>=reinterpret_cast<uintptr_t>(_bss_start) && tail.end<=reinterpret_cast<uintptr_t>(_bss_end)){
-   const auto status=heap_caps_add_region(tail.begin,tail.end);
-   if(status==ESP_OK)memory_.sealWifiHeapTail();
-   Console.printf("[WIFI-HEAP] region_bytes=%u result=%d heap=%u\n",static_cast<unsigned>(tail.bytes()),status,ESP.getFreeHeap());
-  }else Console.println("[WIFI-HEAP] static boot-lifetime tail unavailable");
-#endif
+  registerUnusedHeap("WIFI");
   return memory_.wifi().beginClock();
  }
  memory_.selectGps();return memory_.gps().beginClock();
+}
+void ApplicationRuntime::registerUnusedHeap(const char* mode) {
+#if defined(ARDUINO_ARCH_ESP32)
+ const auto tail=memory_.unusedHeapTail();
+ if(tail.bytes() && tail.begin>=reinterpret_cast<uintptr_t>(_bss_start) && tail.end<=reinterpret_cast<uintptr_t>(_bss_end)){
+  const auto status=heap_caps_add_region(tail.begin,tail.end);
+  if(status==ESP_OK)memory_.sealHeapTail();
+  Console.printf("[%s-HEAP] region_bytes=%u result=%d heap=%u\n",mode,static_cast<unsigned>(tail.bytes()),status,ESP.getFreeHeap());
+ }else Console.printf("[%s-HEAP] static boot-lifetime tail unavailable\n",mode);
+#else
+ (void)mode;
+#endif
 }
 void ApplicationRuntime::runOnce(){
  const auto step = [this](auto& app) {

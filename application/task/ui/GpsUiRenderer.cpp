@@ -2,7 +2,7 @@
 #include "GpsUiRenderer.h"
 #include "GpsUiScreens.h"
 #include "ScreenPainter.h"
-#include "SdCardIcon.h"
+#include "StatusHeader.h"
 #include "ShortcutRenderer.h"
 #include "ResultDialog.h"
 #include "ScreenNavigation.h"
@@ -254,20 +254,8 @@ void GpsUiRenderer::drawHeaderStatus(const GpsUiModel& model) {
     frame_.fillRect(gps_header::IconsLeft,0,240-gps_header::IconsLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
     if(model.alarmSet())for(unsigned y=0;y<alarm_icon::Height;++y)for(unsigned x=0;x<alarm_icon::Width;++x)
         if(alarm_icon::Rows[y]&(1u<<(alarm_icon::Width-1-x)))frame_.drawPixel(gps_header::AlarmX+x,gps_header::AlarmY+y,model.alarmRinging()?TFT_YELLOW:TFT_WHITE);
-    sd_icon::draw(frame_, model.sdAccessLit(), sd_icon::unavailable(model.data().storage.card_state));
-    char line[8];
-    const auto battery = model.battery();
-    const uint16_t battery_frame = battery.charge_known && battery.charging ? TFT_CYAN : TFT_WHITE;
-    const uint16_t battery_fill = battery.percent >= 0 && battery.percent <= 10 ? TFT_RED :
-        battery.percent >= 0 && battery.percent <= 20 ? TFT_YELLOW : TFT_GREEN;
-    frame_.drawRect(180, 3, 18, 10, battery_frame);
-    frame_.fillRect(198, 6, 2, 4, battery_frame);
-    if (battery.percent >= 0) {
-        const unsigned bars = battery.percent == 0 ? 0 : (battery.percent + 24) / 25;
-        for (unsigned i = 0; i < bars; ++i) frame_.fillRect(182 + i * 4, 5, 3, 6, battery_fill);
-        std::snprintf(line, sizeof(line), "%d%%", battery.percent);
-    } else std::snprintf(line, sizeof(line), "--%%");
-    ScreenPainter{frame_, font_}.valueText(204,236,4,line,battery.percent >= 0 && battery.percent <= 20 ? battery_fill : TFT_WHITE);
+    drawSdAndBattery({frame_, font_}, model.battery(), model.sdAccessLit(),
+                     sd_icon::unavailable(model.data().storage.card_state));
 }
 
 }  // namespace geoputer

@@ -12,6 +12,7 @@ public:
  bool begin(BootMode mode);
  void runOnce();
 private:
+ void registerUnusedHeap(const char* mode);
  ApplicationMemory memory_;
  bool mode_started_=false;
 };

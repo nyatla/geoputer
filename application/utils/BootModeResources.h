@@ -25,15 +25,16 @@ public:
     BootModeResources& operator=(const BootModeResources&)=delete;
     struct Tail {uintptr_t begin=0,end=0;size_t bytes()const{return end>begin?end-begin:0;}};
     // Only a boot-lifetime static owner may publish this tail to an allocator.
-    // Never includes the live Wi-Fi object, tag or donation latch.
-    Tail wifiHeapTail()const {
-        if(!isWifi() || tail_donated_)return {};
+    // Never includes the live application, tag or donation latch.
+    Tail unusedHeapTail()const {
+        if(tail_donated_ || (!isUsb() && !isWifi()))return {};
         const auto base=reinterpret_cast<uintptr_t>(&data_);
-        const auto begin=(base+sizeof(Wifi)+15u)&~uintptr_t(15u);
+        const auto live_size=isUsb()?sizeof(Usb):sizeof(Wifi);
+        const auto begin=(base+live_size+15u)&~uintptr_t(15u);
         const auto end=(base+sizeof(data_))&~uintptr_t(15u);
         return begin<end?Tail{begin,end}:Tail{};
     }
-    void sealWifiHeapTail(){assert(isWifi() && !tail_donated_);tail_donated_=true;}
+    void sealHeapTail(){assert(unusedHeapTail().bytes());tail_donated_=true;}
     bool selected()const{return kind_!=Kind::None;}
     bool isUsb()const{return kind_==Kind::UsbActive;}
     template<class... Args> bool selectGps(Args&&... args) {

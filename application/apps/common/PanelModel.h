@@ -44,11 +44,6 @@ protected:
    showResultError("日時を確認してください","Invalid date/time",data_.settings.language);
   return command;
  }
- UiShortcutGuide dialogGuide(bool active)const {
-  UiShortcutGuide row;row.key(UiKey::Escape,active);row.group();row.key(UiKey::Enter,active&&dialog_.choiceEnabled(dialog_.choice()));
-  bool left=false,right=false;for(unsigned i=0;i<dialog_.choices();++i)if(dialog_.choiceEnabled(i)){left|=i<dialog_.choice();right|=i>dialog_.choice();}
-  row.key(UiKey::Left,active&&left);row.key(UiKey::Right,active&&right);return row;
- }
  void updateData(const View& next,uint32_t processed){if(next.storage.sd.access_id!=data_.storage.sd.access_id){sd_seen_=true;sd_at_=now_;}data_=next;if(action_.id && action_.id==processed)action_={};redraw_=true;}
  void changed(){++revision_;redraw_=true;}
  void beginAction(){action_={};if(!++id_)++id_;action_.id=id_;changed();}

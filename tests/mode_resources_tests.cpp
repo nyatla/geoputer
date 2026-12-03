@@ -38,9 +38,20 @@ int main(){
         auto& usb=apps.usb();check(&usb.ui_.events_==&usb.events_ && &usb.storage_.events_==&usb.events_,"USB peers use only USB queues");
         check(std::holds_alternative<LogReader>(usb.storage_.work_),"USB never constructs a GPS map job");
         check(sizeof(UsbUiTask)<sizeof(GpsUiTask) && std::is_same_v<decltype(UsbChannels::UiRequest::data), UsbUiData>,"USB has no GPS images or GPS payload");
+        const auto tail=apps.unusedHeapTail();
+        check(tail.bytes() && !(tail.begin&15) && !(tail.end&15),"USB tail is nonempty and 16-byte aligned");
+        check(tail.begin>=reinterpret_cast<uintptr_t>(&usb)+sizeof(usb) &&
+              tail.end<=reinterpret_cast<uintptr_t>(&apps.kind_),"donation excludes USB tasks, buffers and owner tag");
+        std::memset(reinterpret_cast<void*>(tail.begin),0xa5,tail.bytes());
+        check(apps.isUsb() && !usb.ui_.model_.pending(),"allocator writes leave USB live state intact");
+        apps.sealHeapTail();
+        check(!apps.unusedHeapTail().bytes(),"USB tail cannot be registered twice");
+        apps.destroyForShutdown();
+        check(!apps.selectUsb() && !apps.selectGps() && !apps.selectWifi(),"USB tail donation prevents mode reconstruction before reboot");
     }
     {
         ApplicationMemory apps;check(apps.selectGps(),"GPS whole application");auto& app=apps.gps();
+        check(!apps.unusedHeapTail().bytes(),"GPS cannot donate the memory reserved for its live application");
         auto& gps=app.storage_.gpsState();
         check(reinterpret_cast<uintptr_t>(&gps)>reinterpret_cast<uintptr_t>(&app.storage_.state_),"Storage observer state outlives reader/writer resources during destruction");
         check(&gps.selected_dataset_==&gps.place_lookup_.selected_,"lookup borrows Storage's selected dataset");
@@ -53,7 +64,7 @@ int main(){
         ApplicationMemory apps;check(apps.selectWifi() && !apps.selectUsb(),"independent Wi-Fi application");auto& app=apps.wifi();
         check(&app.ui_.events_==&app.events_ && &app.storage_.events_==&app.events_,"Wi-Fi uses its own typed queues");
         check(sizeof(WifiUiTask)<sizeof(GpsUiTask) && std::is_same_v<decltype(WifiChannels::UiRequest::data), WifiUiData>,"Wi-Fi has no GPS image or payload");
-        const auto tail=apps.wifiHeapTail();
+        const auto tail=apps.unusedHeapTail();
         check(tail.begin>=reinterpret_cast<uintptr_t>(&app)+sizeof(app),"donation excludes all Wi-Fi tasks and queues");
         check(tail.end<=reinterpret_cast<uintptr_t>(&apps.kind_),"donation excludes the owner tag");
         std::memset(reinterpret_cast<void*>(tail.begin),0xa5,tail.bytes());
@@ -62,15 +73,15 @@ int main(){
     {
         struct SmallWifi {int marker=123;char retained[29]{};};
         BootModeResources<GpsProbe,UsbProbe,SmallWifi> memory;
-        check(!memory.wifiHeapTail().bytes(),"unselected mode cannot donate memory");
+        check(!memory.unusedHeapTail().bytes(),"unselected mode cannot donate memory");
         check(memory.selectWifi(),"select small Wi-Fi member");
-        const auto tail=memory.wifiHeapTail();
+        const auto tail=memory.unusedHeapTail();
         const auto start=reinterpret_cast<uintptr_t>(&memory.data_);
         check(tail.bytes() && !(tail.begin&15) && !(tail.end&15),"tail is nonempty and 16-byte aligned");
         check(tail.begin>=start+sizeof(SmallWifi) && tail.end<=start+sizeof(memory.data_),"tail excludes live prefix and the mode tag");
         std::memset(reinterpret_cast<void*>(tail.begin),0xa5,tail.bytes());
         check(memory.wifi().marker==123 && memory.isWifi(),"allocator writes cannot damage the live Wi-Fi member or tag");
-        memory.sealWifiHeapTail();check(!memory.wifiHeapTail().bytes(),"tail cannot be registered twice");
+        memory.sealHeapTail();check(!memory.unusedHeapTail().bytes(),"tail cannot be registered twice");
         memory.destroyForShutdown();
         check(!memory.selectGps(1) && !memory.selectUsb(1) && !memory.selectWifi(),"donation permanently forbids reconstructing any mode before reboot");
     }

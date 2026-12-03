@@ -2,11 +2,10 @@
 #include "../usb/UsbScreen.h"
 #include "../wifi/WifiScreen.h"
 #include "../../task/ui/ClockEntryLayout.h"
-#include "../../task/ui/SdCardIcon.h"
+#include "../../task/ui/StatusHeader.h"
 #include "../../task/ui/ShortcutRenderer.h"
 #include "../../task/ui/ResultDialog.h"
 #include "../../task/ui/SettingsText.h"
-#include <cstdio>
 namespace geoputer {
 
 void PanelRenderer::beginFrame(uint8_t brightness, bool dimmed) {
@@ -37,19 +36,7 @@ void PanelRenderer::drawClock(const ClockEntryModel& model,UiLanguage language) 
 }
 void PanelRenderer::header(BatteryStatus battery,bool active,bool sd_unavailable) {
     frame_.fillRect(sd_icon::ReservedLeft,0,240-sd_icon::ReservedLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
-    sd_icon::draw(frame_, active, sd_unavailable);
-    char line[8];
-    const uint16_t battery_frame = battery.charge_known && battery.charging ? TFT_CYAN : TFT_WHITE;
-    const uint16_t battery_fill = battery.percent >= 0 && battery.percent <= 10 ? TFT_RED :
-        battery.percent >= 0 && battery.percent <= 20 ? TFT_YELLOW : TFT_GREEN;
-    frame_.drawRect(180, 3, 18, 10, battery_frame);
-    frame_.fillRect(198, 6, 2, 4, battery_frame);
-    if (battery.percent >= 0) {
-        const unsigned bars = battery.percent == 0 ? 0 : (battery.percent + 24) / 25;
-        for (unsigned i = 0; i < bars; ++i) frame_.fillRect(182 + i * 4, 5, 3, 6, battery_fill);
-        std::snprintf(line, sizeof(line), "%d%%", battery.percent);
-    } else std::snprintf(line, sizeof(line), "--%%");
-    ScreenPainter{frame_, font_}.valueText(204,236,4,line,battery.percent >= 0 && battery.percent <= 20 ? battery_fill : TFT_WHITE);
+    drawSdAndBattery({frame_, font_}, battery, active, sd_unavailable);
 }
 void PanelRenderer::dialog(const ChoiceDialog& d,UiLanguage language){
  const bool ja=language==UiLanguage::Japanese;const auto role=ja?TextRole::UiLarge:TextRole::Ascii8x16;

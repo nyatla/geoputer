@@ -1,6 +1,6 @@
 #pragma once
 
-#include "UiPrimitives.h"
+#include "UiShortcutGuide.h"
 
 namespace geoputer {
 
@@ -39,16 +39,23 @@ public:
         enabled_mask_ = enabled ? ((1u << choices_) - (cancel_choice_ ? 2 : 1)) : 0;
         selectEnabled();
     }
+    UiShortcutGuide shortcutGuide(bool accepting) const {
+        UiShortcutGuide guide;
+        guide.key(UiKey::Escape, accepting);
+        guide.group();
+        guide.key(UiKey::Enter, accepting && choiceEnabled(selected_));
+        guide.key(UiKey::Left, accepting && adjacentChoice(-1) != selected_);
+        guide.key(UiKey::Right, accepting && adjacentChoice(1) != selected_);
+        return guide;
+    }
     DialogInput keyPressed(UiKey key) {
         if (!active()) return DialogInput::Ignored;
         if (key == UiKey::Escape) { close(); return DialogInput::Cancelled; }
         if (key == UiKey::Left || key == UiKey::Right) {
-            int next = static_cast<int>(selected_) + (key == UiKey::Right ? 1 : -1);
-            while (next >= 0 && next < static_cast<int>(choices_)) {
-                if (choiceEnabled(next)) { selected_ = next; return DialogInput::Changed; }
-                next += key == UiKey::Right ? 1 : -1;
-            }
-            return DialogInput::Ignored;
+            const auto next = adjacentChoice(key == UiKey::Right ? 1 : -1);
+            if (next == selected_) return DialogInput::Ignored;
+            selected_ = next;
+            return DialogInput::Changed;
         }
         if (key == UiKey::Enter) {
             if (!choiceEnabled(selected_)) return DialogInput::Ignored;
@@ -59,6 +66,12 @@ public:
     }
 
 private:
+    unsigned adjacentChoice(int step) const {
+        for (int next = static_cast<int>(selected_) + step;
+             next >= 0 && next < static_cast<int>(choices_); next += step)
+            if (choiceEnabled(next)) return static_cast<unsigned>(next);
+        return selected_;
+    }
     void selectEnabled() {
         if (choiceEnabled(selected_)) return;
         selected_ = 0;
