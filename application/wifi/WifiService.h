@@ -3,7 +3,6 @@
 #if defined(ARDUINO_ARCH_ESP32)
 #include "WifiFiles.h"
 #include "../task/storage/StorageActivity.h"
-#include <DNSServer.h>
 #include <WebServer.h>
 #include <atomic>
 #endif
@@ -26,6 +25,7 @@ private:
     class Handler;
     bool authorized();
     bool path(char* out);
+    void servicePortalDns();
     void handle();
     void raw(HTTPRaw&);
     void list();
@@ -33,7 +33,6 @@ private:
     void download();
     void status();
     void response(int code,const char* error=nullptr);
-    void redirectToPortal(bool show_help);
     void headers();
     void emit(const char*);
     void quoted(const char*);
@@ -41,7 +40,7 @@ private:
     bool startupCredentials();
     static bool cancelDelete(void*);
     WebServer server_{80};
-    DNSServer dns_;
+    int portal_dns_=-1;
     wifi::Files files_;
     WifiView view_{};
     WifiDeviceInfo status_{};
@@ -53,7 +52,7 @@ private:
     uint32_t notified_at_=0,init_heap_=0,init_largest_=0;
     bool startup_reported_=false;
     uint32_t error_reported_at_=0;
-    bool mounted_=false,started_=false,dns_started_=false,upload_ok_=false,body_started_=false,body_finished_=false;
+    bool mounted_=false,started_=false,upload_ok_=false,body_started_=false,body_finished_=false;
 #endif
 };
 }

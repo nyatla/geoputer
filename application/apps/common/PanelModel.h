@@ -45,7 +45,8 @@ protected:
   return command;
  }
  void updateData(const View& next,uint32_t processed){if(next.storage.sd.access_id!=data_.storage.sd.access_id){sd_seen_=true;sd_at_=now_;}data_=next;if(action_.id && action_.id==processed)action_={};redraw_=true;}
- void changed(){++revision_;redraw_=true;}
+ void requestRedraw(){redraw_=true;}
+ void changed(){++revision_;requestRedraw();}
  void beginAction(){action_={};if(!++id_)++id_;action_.id=id_;changed();}
  View data_{};Action action_{};ChoiceDialog dialog_;
 private:

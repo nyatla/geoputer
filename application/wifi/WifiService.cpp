@@ -1,18 +1,35 @@
 #if defined(ARDUINO_ARCH_ESP32)
 #include "WifiService.h"
-#include "WifiPortal.h"
 #include "WifiWeb.h"
 #include "WifiCredentials.h"
 #include "WifiHost.h"
+#include "WifiPortal.h"
 #include "../BootMode.h"
 #include "../BuildInfo.h"
 #include "../utils/Console.h"
 #include <esp_system.h>
 #include <esp_heap_caps.h>
+#include <lwip/sockets.h>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 namespace geoputer {
+namespace {
+
+int openPortalDns(const IPAddress& ip) {
+    const int socket = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket < 0) return -1;
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_port = htons(53);
+    local.sin_addr.s_addr = static_cast<uint32_t>(ip);
+    if (lwip_bind(socket, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0) return socket;
+    lwip_close(socket);
+    return -1;
+}
+
+} // namespace
+
 class WifiService::Handler final:public RequestHandler {
 public:
     explicit Handler(WifiService& owner):owner_(owner){}
@@ -37,22 +54,37 @@ bool WifiService::begin(uint8_t drive,bool mounted,StorageObserver* observer,Cha
     init_heap_=ESP.getFreeHeap();init_largest_=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
     if(!WiFi.mode(WIFI_AP))view_.error=WifiError::RadioInit;
     else if(!startupCredentials())view_.error=WifiError::Credentials;
-    else if(!WiFi.softAP(view_.ssid,view_.password,1,false,1))view_.error=WifiError::AccessPoint;
+    // A zero gateway omits the DHCP Router option while retaining the local subnet.
+    else if(!WiFi.softAPConfig(IPAddress(wifi::AccessPointAddress),IPAddress(0,0,0,0),IPAddress(255,255,255,0)) ||
+            !WiFi.softAP(view_.ssid,view_.password,1,false,1))view_.error=WifiError::AccessPoint;
     if(view_.error!=WifiError::None) {
         WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);
         phase(WifiPhase::Failed,true);return false;
     }
-    std::snprintf(view_.url,sizeof(view_.url),"http://%s/",WiFi.softAPIP().toString().c_str());
+    const auto ap_ip=WiFi.softAPIP();
+    std::snprintf(view_.url,sizeof(view_.url),"http://%s/",ap_ip.toString().c_str());
     if(mounted_) {SdAccessScope activity(observer_);if(!files_.recover()) {view_.error=WifiError::SdRecovery;mounted_=false;std::snprintf(upload_error_,sizeof(upload_error_),"%s",files_.error());}}
-    const char* fields[]={"X-Session","X-Path","X-Replace","X-Version","Origin","Content-Type","Content-Length","Transfer-Encoding","User-Agent"};
+    const char* fields[]={"X-Session","X-Path","X-Replace","X-Version","Origin","Content-Type","Content-Length","Transfer-Encoding"};
     server_.collectHeaders(fields,sizeof(fields)/sizeof(*fields));
     server_.addHandler(new Handler(*this)); // One library-owned route, allocated once at mode startup.
     server_.begin();started_=true;
-    dns_.setTTL(0);
-    dns_started_=dns_.start(53,"*",WiFi.softAPIP());
+    portal_dns_=openPortalDns(ap_ip);
     phase(WifiPhase::Ready,true);
-    Console.printf("[WIFI] AP ready ssid=%s url=%s SD=%u heap=%u\n",view_.ssid,view_.url,mounted_,ESP.getFreeHeap());
+    Console.printf("[WIFI] AP ready ssid=%s url=%s SD=%u heap=%u portal=%u\n",
+        view_.ssid,view_.url,mounted_,ESP.getFreeHeap(),portal_dns_>=0);
     return true;
+}
+void WifiService::servicePortalDns() {
+    if (portal_dns_ < 0) return;
+    uint8_t packet[512];
+    sockaddr_in client{};
+    socklen_t client_size=sizeof(client);
+    const auto size=lwip_recvfrom(portal_dns_,packet,sizeof(packet),MSG_DONTWAIT,
+        reinterpret_cast<sockaddr*>(&client),&client_size);
+    if (size <= 0) return;
+    const auto reply_size=wifi::makePortalDnsReply(packet,static_cast<size_t>(size),sizeof(packet));
+    if (reply_size) lwip_sendto(portal_dns_,packet,reply_size,MSG_DONTWAIT,
+        reinterpret_cast<const sockaddr*>(&client),client_size);
 }
 void WifiService::phase(WifiPhase state,bool force) {
     if(state==WifiPhase::Ready && !mounted_ && upload_error_[0])state=WifiPhase::Failed;
@@ -83,14 +115,14 @@ void WifiService::step() {
             phase(WifiPhase::Failed,true);return;
         }
         if(started_)server_.stop();
-        if(dns_started_) {dns_.stop();dns_started_=false;}
+        if(portal_dns_>=0){lwip_close(portal_dns_);portal_dns_=-1;}
         WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);started_=false;
         view_.restart_ready=true;phase(WifiPhase::Stopping,true);return;
     }
     if(!started_)return;
     const auto clients=WiFi.softAPgetStationNum();
     if(view_.clients!=clients){view_.clients=clients;phase(view_.phase,true);}
-    if(dns_started_)dns_.processNextRequest();
+    servicePortalDns();
     server_.handleClient();
 }
 void WifiService::headers() {
@@ -114,14 +146,6 @@ void WifiService::quoted(const char* value) {
 void WifiService::response(int code,const char* error) {
     headers();server_.setContentLength(CONTENT_LENGTH_UNKNOWN);server_.send(code,"application/json; charset=utf-8","");
     emit(error?"{\"error\":":"{\"ok\":true");if(error)quoted(error);emit("}");server_.sendContent("");
-}
-void WifiService::redirectToPortal(bool show_help) {
-    // The AP address comes from Wi-Fi setup, never from the incoming Host.
-    char url[64];
-    std::snprintf(url,sizeof(url),"%sconnect%s",view_.url,show_help?"#browser-help":"");
-    headers();
-    server_.sendHeader("Location",url);
-    server_.send(302,"text/plain; charset=utf-8","");
 }
 bool WifiService::authorized() {
     // Custom header is unavailable to cross-origin forms. No CORS allowance.
@@ -269,22 +293,23 @@ void WifiService::handle() {
     if(method==HTTP_GET) {
         const auto host=server_.hostHeader(),ip=WiFi.softAPIP().toString();
         const std::string_view request_host{host.c_str(),host.length()};
-        if(wifi::captiveProbe(request_host,{uri.c_str(),uri.length()})) {
-            redirectToPortal(false);return;
-        }
+        const std::string_view request_path{uri.c_str(),uri.length()};
         if(!wifi::canonicalHost(request_host,{ip.c_str(),ip.length()})) {
+            if(const auto* probe=wifi::findPortalProbe(request_host,request_path)){
+                char location[48];
+                std::snprintf(location,sizeof(location),"%s%s%s",view_.url,wifi::PortalPath+1,
+                    probe->android?"?android=1":"");
+                headers();
+                server_.sendHeader("Location",location);
+                server_.send(302,"text/plain","");
+                return;
+            }
             response(404,"Unknown host");return;
         }
-        if(uri=="/connect") {
+        if(request_path==wifi::PortalPath) {
             headers();server_.send_P(200,"text/html; charset=utf-8",wifi::PortalPage);return;
         }
         if(uri=="/") {
-            if(server_.arg("from")=="connect") {
-                const auto agent=server_.header("User-Agent");
-                if(wifi::captiveWindow({agent.c_str(),agent.length()})) {
-                    redirectToPortal(true);return;
-                }
-            }
             headers();server_.send_P(200,"text/html; charset=utf-8",wifi::WebPage);return;
         }
     }

@@ -28,19 +28,29 @@ void WifiScreen::draw(ScreenPainter& painter, const WifiUiModel& model, const wi
     } else {painter.text(12,55,wifi.phase==WifiPhase::Starting?"WAITING":"NO QR",TFT_LIGHTGREY);}
     const bool network=page==WifiPage::ConnectionQr;
     painter.text(110,25,network?"CONNECT QR":"WEB QR",TFT_CYAN);
-    painter.drawText(110,40,network?(ja?"QRで接続":"Scan to join"):(ja?"管理画面":"Open browser"),
-        ja?TextRole::UiLarge:TextRole::Ascii8x16,TFT_WHITE);
+    const auto label_role=ja?TextRole::UiLarge:TextRole::Ascii8x16;
     if(network) {
+        painter.drawText(110,40,ja?"QRで接続":"Scan to join",label_role);
         painter.text(110,64,"SSID",TFT_LIGHTGREY);
         char prefix[16]{};std::strncpy(prefix,wifi.ssid,15);painter.drawText(110,74,prefix,TextRole::Ascii8x16,TFT_WHITE);
         if(std::strlen(wifi.ssid)>15)painter.drawText(110,90,wifi.ssid+15,TextRole::Ascii8x16,TFT_WHITE);
-    } else {
-        painter.text(110,65,"HTTP",TFT_LIGHTGREY);
-        const auto* host=std::strstr(wifi.url,"://");painter.drawText(110,77,host?host+3:wifi.url,TextRole::Ascii8x16,TFT_WHITE);
-        painter.text(110,95,"SCAN TO OPEN",TFT_LIGHTGREY);
+    } else if(wifi.url[0]) {
+        painter.drawText(110,39,ja?"QRで開く":"Scan to open",label_role);
+        painter.drawText(110,57,ja?"またはURL入力":"Or enter URL",label_role);
+        const auto* scheme=std::strstr(wifi.url,"://");
+        const auto* host=scheme?scheme+3:wifi.url;
+        char address[16]{};
+        std::strncpy(address,host,sizeof(address)-1);
+        if(auto* slash=std::strchr(address,'/'))*slash='\0';
+        painter.text(110,75,"http://",TFT_LIGHTGREY);
+        painter.drawText(110,84,address,TextRole::Ascii8x16);
     }
-    const auto* state=wifi.phase==WifiPhase::Stopping?"RESTARTING...":wifi.phase==WifiPhase::Failed?"ERROR / TEXT >":wifi.clients?"CONNECTED":"NOT CONNECTED";
-    painter.text(110,109,state,wifi.phase==WifiPhase::Failed?TFT_RED:wifi.clients?TFT_GREEN:TFT_LIGHTGREY);
+    if(!network && ja && wifi.phase!=WifiPhase::Stopping && wifi.phase!=WifiPhase::Failed) {
+        painter.largeText(110,102,wifi.clients?"接続済み":"未接続",wifi.clients?TFT_GREEN:TFT_LIGHTGREY);
+    } else {
+        const auto* state=wifi.phase==WifiPhase::Stopping?"RESTARTING...":wifi.phase==WifiPhase::Failed?"ERROR / TEXT >":wifi.clients?"CONNECTED":"NOT CONNECTED";
+        painter.text(110,109,state,wifi.phase==WifiPhase::Failed?TFT_RED:wifi.clients?TFT_GREEN:TFT_LIGHTGREY);
+    }
 }
 
 } // namespace geoputer

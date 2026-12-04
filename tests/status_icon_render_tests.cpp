@@ -4,6 +4,7 @@
 #include "task/ui/GpsHeaderLayout.h"
 #include "task/ui/AlarmBellIcon.h"
 #include "task/ui/SdCardIcon.h"
+#include "task/ui/ScreenPainter.h"
 #include "apps/common/PanelRenderer.h"
 #include "task/ui/GpsControls.h"
 #include "task/ui/PlacePresentation.h"
@@ -98,6 +99,40 @@ void sdAvailability(int depth) {
             checkSdWarning(display,state!=CardState::Unknown && state!=CardState::Mounted);
         }
     }
+}
+
+void wifiWebQrGuidance(bool japanese, int depth) {
+    WifiUiData data{};
+    data.settings.language=japanese?UiLanguage::Japanese:UiLanguage::English;
+    data.storage.wifi.phase=WifiPhase::Ready;
+    data.storage.wifi.clients=1;
+    std::strcpy(data.storage.wifi.url,"http://192.168.100.100/");
+    WifiUiModel model;
+    model.update(data,0);
+    check(model.wifiPage()==WifiPage::WebQr,"connected Wi-Fi shows the web QR");
+
+    M5GFX display,reference;
+    PanelRenderer panel(display);
+    PixelFont font(reference);
+    UiCanvas expected(&reference);
+    alignas(4) uint8_t screen[240*135*2+4]{},guide[240*135*2+4]{};
+    check(panel.begin(screen,sizeof(screen),depth) && font.begin() &&
+          expected.begin(depth,guide,sizeof(guide)),"Wi-Fi guidance renderers start");
+    panel.draw(model,wifi::QrCode{});
+    expected.fillSprite(TFT_BLACK);
+    ScreenPainter painter(expected,font);
+    const auto role=japanese?TextRole::UiLarge:TextRole::Ascii8x16;
+    const auto* manual=japanese?"またはURL入力":"Or enter URL";
+    check(PixelFont::width(manual,role)<=130,"manual URL label fits beside the QR");
+    painter.drawText(110,39,japanese?"QRで開く":"Scan to open",role);
+    painter.drawText(110,57,manual,role);
+    painter.text(110,75,"http://",TFT_LIGHTGREY);
+    painter.drawText(110,84,"192.168.100.100",TextRole::Ascii8x16);
+    if(japanese)painter.largeText(110,102,"接続済み",TFT_GREEN);
+    else painter.text(110,109,"CONNECTED",TFT_GREEN);
+    expected.pushSprite(0,0);
+    for(int y=39;y<118;++y)for(int x=110;x<240;++x)
+        check(display.pixels[y*240+x]==reference.pixels[y*240+x],"both Wi-Fi access instructions fit beside the QR");
 }
 
 void clockEntryLayout(bool japanese, int depth) {
@@ -670,6 +705,8 @@ int main(int argc,char** argv) {
         const auto reference=render(ScreenId::LivePlace,0,false,false,4);
         for(bool ja:{false,true})for(int depth:{4,16})clockEntryLayout(ja,depth);
         std::puts("PASS: shared GPS/USB/Wi-Fi manual clock fields in both languages and color depths");
+        for(bool ja:{false,true})for(int depth:{4,16})wifiWebQrGuidance(ja,depth);
+        std::puts("PASS: Wi-Fi QR instructions and a full IPv4 address fit in both languages and color depths");
         for(int depth:{4,16})sdAvailability(depth);
         std::puts("PASS: common header divider and SD availability in all modes and color depths");
         unsigned cases=0;

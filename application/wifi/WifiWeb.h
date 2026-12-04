@@ -5,8 +5,22 @@ inline constexpr char WebPage[]=R"RGP(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="format-detection" content="telephone=no">
 <title>Geoputer</title>
 <style>
-:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif}main{max-width:1024px;margin:auto;padding:12px;padding-bottom:calc(16px + env(safe-area-inset-bottom))}h1{font-size:22px;margin:0}h2{font-size:19px;margin:12px 0}header,.toolbar,nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center}header{justify-content:space-between}button,select,input{font:inherit;min-height:44px;max-width:100%}button{padding:8px 12px;cursor:pointer}button:disabled{cursor:default}button:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid #528bcc;outline-offset:2px}nav{border-bottom:1px solid #999;padding:12px 0}nav [aria-current=page]{font-weight:bold;border-bottom:3px solid currentColor}.toolbar{margin:10px 0}.breadcrumbs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0 8px;overflow-wrap:anywhere}.breadcrumbs button{min-height:40px;padding:6px 8px}.breadcrumbs strong{padding:6px 0}.shortcuts button{flex:1 1 auto}.sub,small{opacity:.8}#message{padding:8px 0;overflow-wrap:anywhere}#message.error,#editorNotice.error{color:#c33}#questionText,dd,dialog h2{overflow-wrap:anywhere}#questionText{white-space:pre-line}#entries{list-style:none;padding:0;margin:12px 0}.entry{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:10px 0;border-bottom:1px solid #999}.name{overflow-wrap:anywhere}.actions{display:flex;gap:6px;flex-wrap:wrap}.actions button{font-size:14px;padding:6px 8px}.folder{text-align:left;overflow-wrap:anywhere;width:100%;background:none;border:0;padding:0;text-decoration:underline}.empty{padding:12px 0}progress{width:100%;height:18px}dialog{width:calc(100% - 24px);max-width:720px;max-height:92vh;max-height:92dvh;padding:12px;border:1px solid #999}dialog::backdrop{background:#0008}dialog h2{margin:0}#editor[open]{display:flex;flex-direction:column;height:90vh;height:min(90dvh,720px)}#editor .toolbar{flex-shrink:0}#editorNotice{margin:0;overflow-wrap:anywhere}textarea{width:100%;min-height:100px;flex:1;resize:none;padding:8px;font:16px/1.5 ui-monospace,monospace;tab-size:2}input[type=text]{width:100%;padding:8px}dl{display:grid;grid-template-columns:minmax(95px,1fr) minmax(0,2fr);gap:8px}dt,dd{margin:0}footer{border-top:1px solid #999;margin-top:20px;padding-top:12px}[hidden]{display:none!important}@media(min-width:680px){.entry{grid-template-columns:minmax(0,1fr) auto auto;align-items:center}.toolbar .spacer{flex:1}}
-:root{--control-bg:#f7f9fa;--control-border:#87939b;--control-text:#17232c;--control-selected:#e0f0f5}@media(prefers-color-scheme:dark){:root{--control-bg:#232b30;--control-border:#89969f;--control-text:#eef3f5;--control-selected:#20404c}}button,.download-ready{appearance:none;-webkit-appearance:none;background:var(--control-bg);color:var(--control-text);border:1px solid var(--control-border);border-radius:4px;box-shadow:none}button:disabled,.download-ready[aria-disabled=true]{opacity:.55}.shortcuts button{font-weight:600}.shortcuts button[aria-current=location]{background:var(--control-selected);border-color:#3583a0}.download-ready{display:inline-flex;align-items:center;min-height:44px;padding:8px 12px;text-decoration:none}.actions .download-ready{font-size:14px;padding:6px 8px}
+:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif}main{max-width:1024px;margin:auto;padding:12px;padding-bottom:calc(16px + env(safe-area-inset-bottom))}h1{font-size:22px;margin:0}h2{font-size:19px;margin:12px 0}header,.toolbar,nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center}header{justify-content:space-between}button,select,input{font:inherit;min-height:44px;max-width:100%}button{padding:8px 12px;cursor:pointer}button:disabled{cursor:default}button:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid #528bcc;outline-offset:2px}nav{border-bottom:1px solid #999;padding:12px 0}nav [aria-current=page]{font-weight:bold;border-bottom:3px solid currentColor}.toolbar{margin:10px 0}.breadcrumbs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0 8px;overflow-wrap:anywhere}.breadcrumbs button{min-height:40px;padding:6px 8px}.breadcrumbs strong{padding:6px 0}.shortcuts button{flex:1 1 auto}.sub,small{opacity:.8}#message{padding:8px 0;overflow-wrap:anywhere}#message.error,#editorNotice.error{color:#c33}#questionText,dd,dialog h2{overflow-wrap:anywhere}#questionText{white-space:pre-line}#entries{list-style:none;padding:0;margin:12px 0}.name{overflow-wrap:anywhere}.folder{text-align:left;overflow-wrap:anywhere;width:100%;background:none;border:0;padding:0;text-decoration:underline}.empty{padding:12px 0}progress{width:100%;height:18px}dialog{width:calc(100% - 24px);max-width:720px;max-height:92vh;max-height:92dvh;padding:12px;border:1px solid #999}dialog::backdrop{background:#0008}dialog h2{margin:0}#editor[open]{display:flex;flex-direction:column;height:90vh;height:min(90dvh,720px)}#editor .toolbar{flex-shrink:0}#editorNotice{margin:0;overflow-wrap:anywhere}textarea{width:100%;min-height:100px;flex:1;resize:none;padding:8px;font:16px/1.5 ui-monospace,monospace;tab-size:2}input[type=text]{width:100%;padding:8px}dl{display:grid;grid-template-columns:minmax(95px,1fr) minmax(0,2fr);gap:8px}dt,dd{margin:0}footer{border-top:1px solid #999;margin-top:20px;padding-top:12px}[hidden]{display:none!important}@media(min-width:680px){.toolbar .spacer{flex:1}}
+:root{--control-bg:#f7f9fa;--control-border:#87939b;--control-text:#17232c;--control-selected:#e0f0f5}@media(prefers-color-scheme:dark){:root{--control-bg:#232b30;--control-border:#89969f;--control-text:#eef3f5;--control-selected:#20404c}}button,.download-ready{appearance:none;-webkit-appearance:none;background:var(--control-bg);color:var(--control-text);border:1px solid var(--control-border);border-radius:4px;box-shadow:none}button:disabled,.download-ready[aria-disabled=true]{opacity:.55}.shortcuts button{font-weight:600}.shortcuts button[aria-current=location]{background:var(--control-selected);border-color:#3583a0}.download-ready{display:inline-flex;align-items:center;min-height:44px;padding:8px 12px;text-decoration:none}
+
+.entry{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name name" "info info" "actions actions";gap:4px 12px;padding:10px 0;border-bottom:1px solid #999}
+.entry.is-directory{grid-template-areas:"name actions" "info info";align-items:center}
+.entry>.name,.entry>.folder{grid-area:name}
+.entry>small{grid-area:info}
+.actions{grid-area:actions;display:flex;justify-content:space-between;align-items:center;gap:16px}
+.actions button,.actions .download-ready,.entry-options button{font-size:14px;padding:6px 8px}
+.entry-actions-toggle{min-width:44px;margin-inline-start:auto}
+.entry-chevron{display:inline-block;margin-inline-start:4px}
+.entry-actions-toggle[aria-expanded=true] .entry-chevron{transform:rotate(180deg)}
+.entry-options{grid-column:1/-1;justify-self:end;display:flex;flex-direction:column;gap:4px;min-width:128px;max-width:100%;padding:4px;border:1px solid var(--control-border);border-radius:4px}
+@media(min-width:680px){
+ .entry,.entry.is-directory{grid-template-columns:minmax(0,1fr) auto 216px;grid-template-areas:"name info actions";align-items:center}
+}
 </style></head><body><main>
 <header><h1>Geoputer</h1><label><span data-i18n="webLanguage">Language</span> <select id="language"><option value="ja">日本語</option><option value="en">English</option></select></label></header>
 <nav aria-label="Pages" data-i18n-aria="pages"><button id="tabFiles" data-i18n="files" aria-current="page">Files</button><button id="tabInfo" data-i18n="info">Info</button><button id="tabDatasets" data-i18n="datasets">Datasets</button></nav>
@@ -24,8 +38,8 @@ inline constexpr char WebPage[]=R"RGP(<!doctype html>
 'use strict';
 const $=id=>document.getElementById(id);
 const messages={
- ja:{webLanguage:'表示言語',pages:'画面選択',info:'情報',files:'ファイル',datasets:'データセット',fileManager:'ファイルマネージャ',folders:'よく使うフォルダー',logs:'ログ',exports:'エクスポート',datasetFolder:'データセット',download:'ダウンロード',downloadStarted:'保存を開始します。',datasetManager:'データセットマネージャ',networkNote:'このWi-Fiに接続中は、インターネットを利用できない場合があります。',settingsNote:'通常の設定は端末で変更してください。',refresh:'更新',currentFolder:'現在のフォルダー',mkdir:'フォルダー作成',upload:'ファイルをアップロード',fileNote:'ファイルは1件ずつアップロードできます。内容の表示・編集はUTF-8テキストのみです。',cancelUpload:'転送を中止',fileList:'ファイル一覧',prev:'前のページ',next:'次のページ',comingSoon:'準備中です。',exit:'GPSロガーモードへ戻る',save:'変更を保存',close:'閉じる',textNote:'UTF-8テキスト（最大64 KiB）',cancel:'取消',confirm:'確認',folderName:'フォルダー名',connecting:'接続しています…',ready:'SDカードを操作できます。',noSd:'SDカードが利用できません。端末を確認してください。',connectionFailed:'端末へ接続できません。Wi-Fi接続を確認してください。',badResponse:'端末からの応答を確認できません。再接続してページを再読み込みしてください。',operationFailed:'操作に失敗しました。',deviceError:'端末のエラー',unknownDate:'日時不明',folder:'フォルダー',edit:'開く・編集',remove:'削除',empty:'このフォルダーは空です。',page:'{n} ページ',deleteTitle:'削除しますか？',deleteFolder:'中のファイルとフォルダーもすべて削除します。',irreversible:'元には戻せません。',removing:'削除しています…',savingWait:'端末の保存完了を待っています',saveFailed:'保存に失敗しました。',saveUnknown:'保存結果を確認できません。再接続してページを再読み込みしてください。',disconnected:'接続が切れました。保存先・空き容量を確認し、再接続してページを再読み込みしてください。',uploadCancelled:'転送を中止しました。保存結果はページを再読み込みして確認してください。',transferring:'転送しています…',savedNotice:'保存が完了しました。',openFailed:'ファイルを開けません。',invalidUtf8:'有効なUTF-8テキストではありません。',textTooLarge:'テキストは64 KiBまで保存できます。',saved:'保存しました',dirty:'未保存の変更',discardTitle:'変更を破棄しますか？',discardText:'未保存の内容を閉じます。',fileTooLarge:'ファイルは2 GiB未満にしてください。',folderExists:'同名のフォルダーがあります。',replaceTitle:'上書きしますか？',replaceText:'現在のファイルを置き換えます。',mkdirText:'現在のフォルダーの直下へ作成します。',nameRequired:'フォルダー名を入力してください。',exitTitle:'GPSロガーへ戻りますか？',exitText:'Wi-Fi接続を終了して端末を再起動します。',restarting:'再起動しています。端末の画面を確認してください。',version:'バージョン',mode:'モード',wifiMode:'Wi-Fi管理',total:'容量',free:'空き容量',notSelected:'未選択',deviceLanguage:'端末の表示言語',logInterval:'記録間隔',flushInterval:'SD保存間隔',screenTimeout:'消灯時間',seconds:'{n} 秒',never:'消灯しない',wordbookLanguage:'辞書の言語',datasetDefault:'データセットの既定値',brightness:'明るさ',alertVolume:'アラート音量',power:'省電力',powerOff:'しない',powerNormal:'通常',powerMax:'最大限',mounted:'利用可能',absent:'未挿入',sdError:'エラー',waiting:'確認中',safeToRemove:'取外し可能',fat32Required:'FAT32が必要'},
- en:{webLanguage:'Language',pages:'Pages',info:'Info',files:'Files',datasets:'Datasets',fileManager:'File manager',folders:'Common folders',logs:'Logs',exports:'Exports',datasetFolder:'Datasets',download:'Download',downloadStarted:'Starting download.',datasetManager:'Dataset manager',networkNote:'This Wi-Fi may not provide internet access.',settingsNote:'Change device settings on the device.',refresh:'Refresh',currentFolder:'Current folder',mkdir:'New folder',upload:'Upload file',fileNote:'Upload one file at a time. Download any file; open and edit UTF-8 text files.',cancelUpload:'Cancel upload',fileList:'File list',prev:'Previous',next:'Next',comingSoon:'Coming soon.',exit:'Return to GPS logger',save:'Save changes',close:'Close',textNote:'UTF-8 text (up to 64 KiB)',cancel:'Cancel',confirm:'Confirm',folderName:'Folder name',connecting:'Connecting…',ready:'SD card is ready.',noSd:'SD card unavailable. Check the device.',connectionFailed:'Cannot reach the device. Check your Wi-Fi connection.',badResponse:'Cannot read the device response. Reconnect and reload the page.',operationFailed:'Operation failed.',deviceError:'Device error',unknownDate:'Unknown date',folder:'Folder',edit:'Open / edit',remove:'Delete',empty:'This folder is empty.',page:'Page {n}',deleteTitle:'Delete this item?',deleteFolder:'All files and folders inside will also be deleted.',irreversible:'This cannot be undone.',removing:'Deleting…',savingWait:'Waiting for the device to finish saving',saveFailed:'Save failed.',saveUnknown:'Cannot confirm the save result. Reconnect and reload the page.',disconnected:'Connection lost. Check the destination and free space, reconnect, then reload the page.',uploadCancelled:'Upload cancelled. Reload the page to check the result.',transferring:'Transferring…',savedNotice:'File saved.',openFailed:'Cannot open the file.',invalidUtf8:'This is not valid UTF-8 text.',textTooLarge:'Text files must be 64 KiB or smaller.',saved:'Saved',dirty:'Unsaved changes',discardTitle:'Discard changes?',discardText:'Close without saving your changes.',fileTooLarge:'Files must be smaller than 2 GiB.',folderExists:'A folder with the same name already exists.',replaceTitle:'Replace this file?',replaceText:'The existing file will be replaced.',mkdirText:'Create a folder inside the current folder.',nameRequired:'Enter a folder name.',exitTitle:'Return to GPS logger?',exitText:'Disconnect Wi-Fi and restart the device.',restarting:'Restarting. Check the device screen.',version:'Version',mode:'Mode',wifiMode:'Wi-Fi management',total:'Capacity',free:'Free space',notSelected:'Not selected',deviceLanguage:'Device language',logInterval:'Log interval',flushInterval:'SD flush interval',screenTimeout:'Screen timeout',seconds:'{n} seconds',never:'Never',wordbookLanguage:'Wordbook language',datasetDefault:'Dataset default',brightness:'Brightness',alertVolume:'Alert volume',power:'Power saving',powerOff:'Off',powerNormal:'Normal',powerMax:'Maximum',mounted:'Available',absent:'Not inserted',sdError:'Error',waiting:'Checking',safeToRemove:'Safe to remove',fat32Required:'FAT32 required'}
+ ja:{webLanguage:'表示言語',pages:'画面選択',info:'情報',files:'ファイル',datasets:'データセット',fileManager:'ファイルマネージャ',folders:'よく使うフォルダー',logs:'ログ',exports:'エクスポート',datasetFolder:'データセット',download:'ダウンロード',downloadStarted:'保存を開始します。',datasetManager:'データセットマネージャ',networkNote:'このWi-Fiに接続中は、インターネットを利用できない場合があります。',settingsNote:'通常の設定は端末で変更してください。',refresh:'更新',currentFolder:'現在のフォルダー',mkdir:'フォルダー作成',upload:'ファイルをアップロード',fileNote:'ファイルは1件ずつアップロードできます。内容の表示・編集はUTF-8テキストのみです。',cancelUpload:'転送を中止',fileList:'ファイル一覧',prev:'前のページ',next:'次のページ',comingSoon:'準備中です。',exit:'GPSロガーモードへ戻る',save:'変更を保存',close:'閉じる',textNote:'UTF-8テキスト（最大64 KiB）',cancel:'取消',confirm:'確認',folderName:'フォルダー名',connecting:'接続しています…',ready:'SDカードを操作できます。',noSd:'SDカードが利用できません。端末を確認してください。',connectionFailed:'端末へ接続できません。Wi-Fi接続を確認してください。',badResponse:'端末からの応答を確認できません。再接続してページを再読み込みしてください。',operationFailed:'操作に失敗しました。',deviceError:'端末のエラー',unknownDate:'日時不明',folder:'フォルダー',entryActions:'操作',edit:'開く・編集',remove:'削除',empty:'このフォルダーは空です。',page:'{n} ページ',deleteTitle:'削除しますか？',deleteFolder:'中のファイルとフォルダーもすべて削除します。',irreversible:'元には戻せません。',removing:'削除しています…',savingWait:'端末の保存完了を待っています',saveFailed:'保存に失敗しました。',saveUnknown:'保存結果を確認できません。再接続してページを再読み込みしてください。',disconnected:'接続が切れました。保存先・空き容量を確認し、再接続してページを再読み込みしてください。',uploadCancelled:'転送を中止しました。保存結果はページを再読み込みして確認してください。',transferring:'転送しています…',savedNotice:'保存が完了しました。',openFailed:'ファイルを開けません。',invalidUtf8:'有効なUTF-8テキストではありません。',textTooLarge:'テキストは64 KiBまで保存できます。',saved:'保存しました',dirty:'未保存の変更',discardTitle:'変更を破棄しますか？',discardText:'未保存の内容を閉じます。',fileTooLarge:'ファイルは2 GiB未満にしてください。',folderExists:'同名のフォルダーがあります。',replaceTitle:'上書きしますか？',replaceText:'現在のファイルを置き換えます。',mkdirText:'現在のフォルダーの直下へ作成します。',nameRequired:'フォルダー名を入力してください。',exitTitle:'GPSロガーへ戻りますか？',exitText:'Wi-Fi接続を終了して端末を再起動します。',restarting:'再起動しています。端末の画面を確認してください。',version:'バージョン',mode:'モード',wifiMode:'Wi-Fi管理',total:'容量',free:'空き容量',notSelected:'未選択',deviceLanguage:'端末の表示言語',logInterval:'記録間隔',flushInterval:'SD保存間隔',screenTimeout:'消灯時間',seconds:'{n} 秒',never:'消灯しない',wordbookLanguage:'辞書の言語',datasetDefault:'データセットの既定値',brightness:'明るさ',alertVolume:'アラート音量',power:'省電力',powerOff:'しない',powerNormal:'通常',powerMax:'最大限',mounted:'利用可能',absent:'未挿入',sdError:'エラー',waiting:'確認中',safeToRemove:'取外し可能',fat32Required:'FAT32が必要'},
+ en:{webLanguage:'Language',pages:'Pages',info:'Info',files:'Files',datasets:'Datasets',fileManager:'File manager',folders:'Common folders',logs:'Logs',exports:'Exports',datasetFolder:'Datasets',download:'Download',downloadStarted:'Starting download.',datasetManager:'Dataset manager',networkNote:'This Wi-Fi may not provide internet access.',settingsNote:'Change device settings on the device.',refresh:'Refresh',currentFolder:'Current folder',mkdir:'New folder',upload:'Upload file',fileNote:'Upload one file at a time. Download any file; open and edit UTF-8 text files.',cancelUpload:'Cancel upload',fileList:'File list',prev:'Previous',next:'Next',comingSoon:'Coming soon.',exit:'Return to GPS logger',save:'Save changes',close:'Close',textNote:'UTF-8 text (up to 64 KiB)',cancel:'Cancel',confirm:'Confirm',folderName:'Folder name',connecting:'Connecting…',ready:'SD card is ready.',noSd:'SD card unavailable. Check the device.',connectionFailed:'Cannot reach the device. Check your Wi-Fi connection.',badResponse:'Cannot read the device response. Reconnect and reload the page.',operationFailed:'Operation failed.',deviceError:'Device error',unknownDate:'Unknown date',folder:'Folder',entryActions:'Actions',edit:'Open / edit',remove:'Delete',empty:'This folder is empty.',page:'Page {n}',deleteTitle:'Delete this item?',deleteFolder:'All files and folders inside will also be deleted.',irreversible:'This cannot be undone.',removing:'Deleting…',savingWait:'Waiting for the device to finish saving',saveFailed:'Save failed.',saveUnknown:'Cannot confirm the save result. Reconnect and reload the page.',disconnected:'Connection lost. Check the destination and free space, reconnect, then reload the page.',uploadCancelled:'Upload cancelled. Reload the page to check the result.',transferring:'Transferring…',savedNotice:'File saved.',openFailed:'Cannot open the file.',invalidUtf8:'This is not valid UTF-8 text.',textTooLarge:'Text files must be 64 KiB or smaller.',saved:'Saved',dirty:'Unsaved changes',discardTitle:'Discard changes?',discardText:'Close without saving your changes.',fileTooLarge:'Files must be smaller than 2 GiB.',folderExists:'A folder with the same name already exists.',replaceTitle:'Replace this file?',replaceText:'The existing file will be replaced.',mkdirText:'Create a folder inside the current folder.',nameRequired:'Enter a folder name.',exitTitle:'Return to GPS logger?',exitText:'Disconnect Wi-Fi and restart the device.',restarting:'Restarting. Check the device screen.',version:'Version',mode:'Mode',wifiMode:'Wi-Fi management',total:'Capacity',free:'Free space',notSelected:'Not selected',deviceLanguage:'Device language',logInterval:'Log interval',flushInterval:'SD flush interval',screenTimeout:'Screen timeout',seconds:'{n} seconds',never:'Never',wordbookLanguage:'Wordbook language',datasetDefault:'Dataset default',brightness:'Brightness',alertVolume:'Alert volume',power:'Power saving',powerOff:'Off',powerNormal:'Normal',powerMax:'Maximum',mounted:'Available',absent:'Not inserted',sdError:'Error',waiting:'Checking',safeToRemove:'Safe to remove',fat32Required:'FAT32 required'}
 };
 const languageKey='rgp.web.language';
 let language=(navigator.language||'en').toLowerCase().startsWith('ja')?'ja':'en';
@@ -56,16 +70,79 @@ function renderBreadcrumbs(){
 const downloadUrl=path=>'/api/download?path='+encodeURIComponent(path)+'&session='+encodeURIComponent(session);
 function dirtyLabel(){$('dirty').textContent=$('text').value!==original?tr('dirty'):savedText?tr('saved'):'';}
 function stamp(date,time){if(!date)return tr('unknownDate');const p=n=>String(n).padStart(2,'0');return `${1980+(date>>9)}-${p((date>>5)&15)}-${p(date&31)} ${p(time>>11)}:${p((time>>5)&63)}`;}
+function setEntryActionsOpen(toggle,open){
+ toggle.setAttribute('aria-expanded',String(open));
+ $(toggle.getAttribute('aria-controls')).hidden=!open;
+}
 function renderEntries(){
  $('entries').replaceChildren();
- for(const row of rows){
-  const li=document.createElement('li');li.className='entry';
-  const name=document.createElement(row.directory?'button':'strong');name.className=row.directory?'folder':'name';name.textContent=(row.directory?'▸ ':'')+row.name;if(row.directory)name.onclick=()=>list(join(row.name),0);li.append(name);
-  const info=document.createElement('small');info.textContent=(row.directory?tr('folder'):bytes(row.size))+' · '+stamp(row.date,row.time);li.append(info);
+ for(const [index,row] of rows.entries()){
+  const path=join(row.name);
+  const li=document.createElement('li');
+  li.className=row.directory?'entry is-directory':'entry';
+  const name=document.createElement(row.directory?'button':'strong');
+  name.id='entry-name-'+index;
+  name.className=row.directory?'folder':'name';
+  name.textContent=(row.directory?'▸ ':'')+row.name;
+  if(row.directory){
+   name.type='button';
+   name.onclick=()=>list(path,0);
+  }
+  const info=document.createElement('small');
+  info.textContent=(row.directory?tr('folder'):bytes(row.size))+' · '+stamp(row.date,row.time);
   const actions=document.createElement('div');actions.className='actions';
-  if(!row.directory){const link=document.createElement('a');link.className='download-ready';link.href=downloadUrl(join(row.name));link.download=row.name;link.textContent=tr('download');link.onclick=e=>{if(busy||!usable)e.preventDefault();else notice('downloadStarted');};actions.append(link);}
-  if(!row.directory&&/\.(ini|txt|csv|md|log|json)$/i.test(row.name)){const b=document.createElement('button');b.textContent=tr('edit');b.onclick=()=>openText(join(row.name));actions.append(b);}
-  if(join(row.name).toLowerCase()!=='/geoputer'){const del=document.createElement('button');del.textContent=tr('remove');del.onclick=()=>remove(join(row.name),row.directory);actions.append(del);}li.append(actions);$('entries').append(li);
+  li.append(name,info,actions);
+  if(!row.directory){
+   const link=document.createElement('a');
+   link.className='download-ready';
+   link.href=downloadUrl(path);
+   link.download=row.name;
+   link.textContent=tr('download');
+   link.onclick=e=>{if(busy||!usable)e.preventDefault();else notice('downloadStarted');};
+   actions.append(link);
+  }
+  const editable=!row.directory&&/\.(ini|txt|csv|md|log|json)$/i.test(row.name);
+  const deletable=path.toLowerCase()!=='/geoputer';
+  if(editable||deletable){
+   const options=document.createElement('div');
+   options.id='entry-options-'+index;
+   options.className='entry-options';
+   options.hidden=true;
+   if(editable){
+    const edit=document.createElement('button');
+    edit.type='button';
+    edit.textContent=tr('edit');
+    edit.onclick=()=>openText(path);
+    options.append(edit);
+   }
+   if(deletable){
+    const del=document.createElement('button');
+    del.type='button';
+    del.textContent=tr('remove');
+    del.onclick=()=>remove(path,row.directory);
+    options.append(del);
+   }
+   const toggle=document.createElement('button');
+   toggle.type='button';
+   toggle.className='entry-actions-toggle';
+   toggle.textContent=tr('entryActions');
+   toggle.setAttribute('aria-expanded','false');
+   toggle.setAttribute('aria-controls',options.id);
+   toggle.setAttribute('aria-describedby',name.id);
+   const chevron=document.createElement('span');
+   chevron.className='entry-chevron';
+   chevron.setAttribute('aria-hidden','true');
+   chevron.textContent='▾';
+   toggle.append(chevron);
+   toggle.onclick=()=>{
+    const opened=$('entries').querySelector('.entry-actions-toggle[aria-expanded="true"]');
+    if(opened&&opened!==toggle)setEntryActionsOpen(opened,false);
+    setEntryActionsOpen(toggle,options.hidden);
+   };
+   actions.append(toggle);
+   li.append(options);
+  }
+  $('entries').append(li);
  }
  if(loaded&&!rows.length){const li=document.createElement('li');li.className='empty';li.textContent=tr('empty');$('entries').append(li);}
  $('page').textContent=loaded?tr('page',{n:Math.floor(offset/pageEntries)+1}):'';

@@ -71,7 +71,7 @@ template<class Model>void PanelRenderer::present(const Model& model,bool sd_unav
 }
 void PanelRenderer::draw(const WifiUiModel& model, const wifi::QrCode& qr) {
     const auto& data = model.data();
-    beginFrame(data.settings.brightness, model.confirming() || model.resultError());
+    beginFrame(model.brightness(), model.confirming() || model.resultError());
     if (data.clock.required) drawClock(model.clockEntry(), data.settings.language);
     else {
         ScreenPainter painter{frame_, font_};

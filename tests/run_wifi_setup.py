@@ -1,4 +1,4 @@
-"""Run Wi-Fi credential/QR/portal contracts with the actual M5GFX encoder."""
+"""Run Wi-Fi credentials, QR, and host validation tests with the M5GFX encoder."""
 from host_sanitizers import sanitizer_env
 from pathlib import Path
 import subprocess,tempfile,os

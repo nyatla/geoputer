@@ -6,8 +6,8 @@ const extract=(file,delimiter)=>fs.readFileSync(path.join(root,'application/wifi
 const html=extract('WifiWeb.h','RGP');
 const portal=extract('WifiPortal.h','PORTAL');
 const labels={
- ja:{info:'情報',files:'ファイル',datasets:'データセット',ready:'SDカードを操作できます。',soon:'準備中です。',edit:'開く・編集',download:'ダウンロード',remove:'削除',saved:'保存しました',replace:'上書きしますか？',page:n=>`${n} ページ`,mode:'Wi-Fi管理',alertVolume:'アラート音量',restarting:'再起動しています。端末の画面を確認してください。',noSd:'SDカードが利用できません。端末を確認してください。'},
- en:{info:'Info',files:'Files',datasets:'Datasets',ready:'SD card is ready.',soon:'Coming soon.',edit:'Open / edit',download:'Download',remove:'Delete',saved:'Saved',replace:'Replace this file?',page:n=>`Page ${n}`,mode:'Wi-Fi management',alertVolume:'Alert volume',restarting:'Restarting. Check the device screen.',noSd:'SD card unavailable. Check the device.'}
+ ja:{info:'情報',files:'ファイル',datasets:'データセット',ready:'SDカードを操作できます。',soon:'準備中です。',actions:'操作',edit:'開く・編集',download:'ダウンロード',remove:'削除',saved:'保存しました',replace:'上書きしますか？',page:n=>`${n} ページ`,mode:'Wi-Fi管理',alertVolume:'アラート音量',restarting:'再起動しています。端末の画面を確認してください。',noSd:'SDカードが利用できません。端末を確認してください。'},
+ en:{info:'Info',files:'Files',datasets:'Datasets',ready:'SD card is ready.',soon:'Coming soon.',actions:'Actions',edit:'Open / edit',download:'Download',remove:'Delete',saved:'Saved',replace:'Replace this file?',page:n=>`Page ${n}`,mode:'Wi-Fi management',alertVolume:'Alert volume',restarting:'Restarting. Check the device screen.',noSd:'SD card unavailable. Check the device.'}
 };
 const status={session:'token',usable:true,version:'host-test',sd:'MOUNTED',ssid:'Geoputer-1234',total:1e9,free:5e8,dataset:1,language:0,logInterval:10,flushInterval:10,screenTimeout:60,wordbookLanguage:'ja',brightness:40,alertVolume:2,power:2};
 const json=(route,code,body)=>route.fulfill({status:code,contentType:'application/json',body:JSON.stringify(body)});
@@ -15,43 +15,38 @@ const noOverflow=async(page,label)=>assert(await page.evaluate(()=>document.docu
 const idle=page=>page.waitForFunction(()=>!document.getElementById('refreshInfo').disabled);
 (async()=>{
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
- for(const [locale,width] of [['ja-JP',320],['en-US',390],['ja-JP',1024]]){
-  const language=locale.slice(0,2);
-  const context=await browser.newContext({locale,viewport:{width,height:720}});
-  const page=await context.newPage(),errors=[];
-  page.on('pageerror',error=>errors.push(error.message));
-  const calls=[];
-  await context.route('http://192.168.4.1/**',route=>{
-   const url=new URL(route.request().url());
-   calls.push(url.pathname+url.search);
-   if(url.pathname==='/connect')return route.fulfill({contentType:'text/html',body:portal});
-   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<title>Management</title>'});
-   return route.fulfill({status:404,body:''});
+ for(const [userAgent,suffix,android] of [
+  ['Mozilla/5.0 (Linux; Android 15)','',true],
+  ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)','',false],
+  ['Mozilla/5.0 (Windows NT 10.0)','',false],
+  ['Mozilla/5.0 (X11; Linux x86_64)','?android=1',true]
+ ]){
+  const context=await browser.newContext({userAgent,locale:'ja-JP',viewport:{width:320,height:720}});
+  const page=await context.newPage();
+  await page.route('http://192.168.4.1/**',route=>{
+   const pathname=new URL(route.request().url()).pathname;
+   if(pathname==='/api/status')return json(route,200,status);
+   if(pathname==='/api/list')return json(route,200,{entries:[],more:false});
+   return route.fulfill({contentType:'text/html',body:pathname==='/'?html:portal});
   });
-  await page.goto('http://192.168.4.1/connect');
-  assert.equal(await page.locator('html').getAttribute('lang'),language);
-  assert.equal(await page.locator('h1').innerText(),language==='ja'?'Geoputerに接続しました':'Connected to Geoputer');
-  assert.equal(await page.locator('#address').innerText(),'http://192.168.4.1/');
-  assert(await page.locator('#iphone').isVisible());
-  assert(!calls.some(url=>url.startsWith('/api/')),'connection guidance makes no management requests');
-  const open=page.locator('#open');
-  assert(parseFloat(await open.evaluate(el=>getComputedStyle(el).fontSize))>=20);
-  await noOverflow(page,'connection help fits phone and desktop widths');
-  await page.screenshot({path:path.join(screenshots,`connection-${language}-${width}.png`)});
-  await page.locator('#language').selectOption(language==='ja'?'en':'ja');
-  assert.equal(await page.locator('html').getAttribute('lang'),language==='ja'?'en':'ja');
-  await noOverflow(page,'alternate language fits the same width');
-  const [management]=await Promise.all([context.waitForEvent('page'),open.click()]);
-  await management.waitForURL('http://192.168.4.1/?from=connect');
-  assert(await page.locator('#browser-help').isVisible());
-  const fallback=await context.newPage();
-  await fallback.goto('http://192.168.4.1/connect#browser-help');
-  assert(await fallback.locator('#open').isHidden(),'return from embedded browser shows only handoff instructions');
-  assert(await fallback.locator('#browser-help').isVisible());
-  assert.deepEqual(errors,[]);
-  console.log(`PASS connection guide ${language} ${width}px: locale, browser link and fallback`);
+  await page.goto('http://192.168.4.1/connect'+suffix);
+  assert.equal(await page.locator('h1').innerText(),'Geoputerに接続しました');
+  assert.equal(await page.locator('#android-help').isVisible(),android);
+  assert.equal(await page.getByRole('link',{name:'管理画面を開く',exact:true}).count(),android?1:0);
+  await page.locator('#language').selectOption('en');
+  assert.equal(await page.locator('h1').innerText(),'Connected to Geoputer');
+  const open=page.getByRole('link',{name:'Open management page',exact:true});
+  assert.equal(await open.count(),android?1:0);
+  await noOverflow(page,'connection guide overflow');
+  if(android){
+   await open.click();
+   await page.waitForURL('http://192.168.4.1/');
+   assert.equal(context.pages().length,1,'management opens inside the current login window');
+   await page.locator('#filesPanel').waitFor();
+  }
   await context.close();
  }
+ console.log('PASS portal guide: Japanese/English, only Android opens management, same login window');
  for(const language of ['ja','en'])for(const width of [320,390,768,1280]){
   const l=labels[language];
   const context=await browser.newContext({locale:language==='ja'?'ja-JP':'en-US',viewport:{width,height:844},isMobile:width<768,hasTouch:width<768});
@@ -97,9 +92,32 @@ const idle=page=>page.waitForFunction(()=>!document.getElementById('refreshInfo'
   await page.getByText(l.soon,{exact:true}).waitFor();assert.equal(calls.length,beforePlaceholder,'placeholder makes no requests');assert.equal(await page.locator('#datasetsPanel button').count(),0);
   await noOverflow(page,`${language} ${width} info/placeholder overflow`);
   await page.locator('#tabFiles').click();await page.locator('#entries .entry').first().waitFor();await idle(page);
-  assert.equal(await page.locator('#entries li').filter({hasText:'▸ geoputer'}).getByRole('button',{name:l.remove,exact:true}).count(),0,'application root has no delete action');
-  assert.equal(await page.locator('#entries li').filter({hasText:'binary.glc'}).getByRole('button',{name:l.edit,exact:true}).count(),0,'binary has no preview');
-  const directLink=page.locator('#entries li').filter({hasText:'binary.glc'}).getByRole('link',{name:l.download,exact:true});
+  const entry=name=>page.locator('#entries .entry').filter({has:page.getByText(name,{exact:true})});
+  const actions=row=>row.getByRole('button',{name:l.actions,exact:true});
+  assert.equal(await actions(entry('▸ geoputer')).count(),0,'application root has no actions');
+  assert.equal(await page.getByRole('button',{name:l.remove,exact:true}).count(),0,'delete is hidden on initial display');
+  const binary=entry('binary.glc'),notes=entry('notes.txt');
+  const directLink=binary.getByRole('link',{name:l.download,exact:true});
+  const rowBox=await binary.boundingBox(),downloadBox=await directLink.boundingBox(),toggleBox=await actions(binary).boundingBox();
+  assert(downloadBox.x+downloadBox.width+16<=toggleBox.x,'download and actions have separate touch targets');
+  assert(Math.abs(toggleBox.x+toggleBox.width-rowBox.x-rowBox.width)<1,'actions align with the right edge');
+  await actions(binary).click();
+  assert.equal(await binary.getByRole('button',{name:l.edit,exact:true}).count(),0,'binary has no preview');
+  assert(await binary.getByRole('button',{name:l.remove,exact:true}).isVisible());
+  const menuBox=await binary.locator('.entry-options').boundingBox(),openToggleBox=await actions(binary).boundingBox();
+  assert(menuBox.y>=openToggleBox.y+openToggleBox.height,'actions expand below the row controls');
+  assert(Math.abs(menuBox.x+menuBox.width-rowBox.x-rowBox.width)<1,'action panel aligns with the right edge');
+  await actions(notes).click();
+  assert.equal(await actions(binary).getAttribute('aria-expanded'),'false');
+  assert(await notes.getByRole('button',{name:l.edit,exact:true}).isVisible());
+  await noOverflow(page,`${language} ${width} expanded file actions overflow`);
+  await actions(notes).click();
+  assert.equal(await actions(notes).getAttribute('aria-expanded'),'false');
+  const folder=entry('▸ dataset');
+  await actions(folder).click();
+  assert(await folder.getByRole('button',{name:l.remove,exact:true}).isVisible());
+  assert.equal(await folder.getByRole('link',{name:l.download,exact:true}).count(),0);
+  await actions(folder).click();
   assert.equal(await directLink.getAttribute('download'),'binary.glc');assert.equal(new URL(await directLink.getAttribute('href'),'http://192.168.4.1').searchParams.get('session'),'token');
   assert.equal(await page.locator('#quickRoot, #parent, #refresh').count(),0,'redundant navigation and file refresh controls are absent');
   await page.locator('#quickExport').click();await page.locator('#breadcrumbs strong').getByText('export',{exact:true}).waitFor();assert(await page.getByText('example.gpx',{exact:true}).isVisible());assert.equal(await page.locator('#quickExport').getAttribute('aria-current'),'location');
@@ -109,7 +127,8 @@ const idle=page=>page.waitForFunction(()=>!document.getElementById('refreshInfo'
   await page.screenshot({path:path.join(screenshots,`files-${language}-${width}.png`),fullPage:true});
   await page.locator('#next').click();await page.waitForFunction(value=>document.getElementById('page').textContent===value,l.page(2));
   await page.locator('#prev').click();await page.waitForFunction(value=>document.getElementById('page').textContent===value,l.page(1));
-  await page.locator('#entries li').filter({hasText:'notes.txt'}).getByRole('button',{name:l.edit,exact:true}).click();await page.locator('#editor[open]').waitFor();await idle(page);
+  await actions(notes).click();
+  await notes.getByRole('button',{name:l.edit,exact:true}).click();await page.locator('#editor[open]').waitFor();await idle(page);
   assert(await page.locator('#save').isDisabled());
   const saveBox=await page.locator('#save').boundingBox(),textBox=await page.locator('#text').boundingBox();assert(saveBox.y<textBox.y&&saveBox.y+saveBox.height<844,'editor actions visible above text');
   await page.locator('#text').fill('edited 日本語\n');await page.locator('#save').click();await page.locator('#dirty').filter({hasText:l.saved}).waitFor();assert.equal(files.get('/notes.txt').body,'edited 日本語\n');await page.waitForFunction(()=>document.getElementById('save').disabled);
@@ -122,15 +141,17 @@ const idle=page=>page.waitForFunction(()=>!document.getElementById('refreshInfo'
   const beforeSwitch=calls.length;await page.locator('#tabInfo').click();await page.locator('#tabDatasets').click();await page.locator('#tabFiles').click();assert.equal(calls.length,beforeSwitch,'switching cached panels does not re-read SD');assert.equal(await page.locator('#breadcrumbs strong').innerText(),'01');
   await page.locator('#file').setInputFiles({name:'upload.txt',mimeType:'text/plain',buffer:Buffer.from('file upload\n')});await page.getByText('upload.txt',{exact:true}).waitFor();await idle(page);assert.equal(files.get('/dataset/01/upload.txt').body,'file upload\n');
   await page.locator('#file').setInputFiles({name:'upload.txt',mimeType:'text/plain',buffer:Buffer.from('replaced\n')});await page.getByText(l.replace,{exact:true}).waitFor();await page.locator('#questionOk').click();await idle(page);await page.getByText(l.ready,{exact:true}).waitFor();assert.equal(files.get('/dataset/01/upload.txt').body,'replaced\n');
-  await page.locator('#entries li').filter({hasText:'upload.txt'}).getByRole('button',{name:l.remove,exact:true}).click();await page.locator('#questionCancel').click();assert(files.has('/dataset/01/upload.txt'));
+  await actions(entry('upload.txt')).click();
+  await entry('upload.txt').getByRole('button',{name:l.remove,exact:true}).click();await page.locator('#questionCancel').click();assert(files.has('/dataset/01/upload.txt'));
   holdUpload=true;await page.locator('#file').setInputFiles({name:'held.txt',mimeType:'text/plain',buffer:Buffer.from('held\n')});await page.waitForFunction(()=>!document.getElementById('transfer').hidden);
   assert(await page.locator('#tabInfo').isDisabled());assert(await page.locator('#tabDatasets').isDisabled());assert(await page.locator('#quickLogs').isDisabled());assert(await page.locator('#language').isDisabled());
   while(!releaseUpload)await new Promise(resolve=>setTimeout(resolve,10));releaseUpload();await page.getByText('held.txt',{exact:true}).waitFor();await idle(page);holdUpload=false;
-  await page.locator('#entries li').filter({hasText:'held.txt'}).getByRole('button',{name:l.remove,exact:true}).click();await page.locator('#questionOk').click();await idle(page);assert(!files.has('/dataset/01/held.txt'));
+  await actions(entry('held.txt')).click();
+  await entry('held.txt').getByRole('button',{name:l.remove,exact:true}).click();await page.locator('#questionOk').click();await idle(page);assert(!files.has('/dataset/01/held.txt'));
   await page.locator('#tabInfo').click();await page.locator('#refreshInfo').click();await idle(page);assert((await page.locator('#statusValues').innerText()).includes(l.mode));
   sdAvailable=false;await page.locator('#refreshInfo').click();await idle(page);await page.locator('#tabFiles').click();assert(await page.locator('#upload').isDisabled());for(const button of await page.locator('#entries button').all())assert(await button.isDisabled(),'cached file actions must be disabled when SD is unavailable');await page.locator('#tabInfo').click();sdAvailable=true;await page.locator('#refreshInfo').click();await idle(page);
   await page.locator('#exit').click();await page.locator('#questionOk').click();await page.getByText(l.restarting,{exact:true}).waitFor();assert(exited);assert.equal(writes,4);assert.deepEqual(errors,[]);
-  console.log(`PASS ${language} ${width}px: file-first layout, quick folders, binary download, info, placeholder, text save/dirty cancel, pagination, folders, upload/replace, delete, busy navigation, refresh and exit`);await context.close();
+  console.log(`PASS ${language} ${width}px: file-first layout, quick folders, right-aligned actions, binary download, info, placeholder, text save/dirty cancel, pagination, folders, upload/replace, delete, busy navigation, refresh and exit`);await context.close();
  }
  // Language changes are local to the browser, survive reload, and retain the file view.
  for(const stored of [null,'broken','en']){

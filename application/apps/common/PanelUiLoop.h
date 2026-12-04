@@ -16,16 +16,31 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode) {
   if(task.reply_pending_ && task.results_.send(task.reply_))task.reply_pending_=false;
   typename TaskType::Channels::UiRequest request{};if(!task.reply_pending_&&task.inbox().receive(request))task.handle(request,ready);
   M5Cardputer.update();M5Cardputer.Keyboard.updateKeyList();M5Cardputer.Keyboard.updateKeysState();const auto& state=M5Cardputer.Keyboard.keysState();
-  uint32_t pressed=0;for(const auto& pos:M5Cardputer.Keyboard.keyList()){const auto value=M5Cardputer.Keyboard.getKeyValue(pos).value_first;const auto key=mapPhysicalKey(value,state.fn);if(key==UiKey::Escape)pressed|=1;else if(key==UiKey::Left)pressed|=2;else if(key==UiKey::Right)pressed|=4;else if(key==UiKey::Up)pressed|=8;else if(key==UiKey::Down)pressed|=16;else if(key==UiKey::Recalculate)pressed|=64;}
+  uint32_t pressed=0;
+  for(const auto& pos:M5Cardputer.Keyboard.keyList()){
+   const auto value=M5Cardputer.Keyboard.getKeyValue(pos).value_first;
+   switch(mapPhysicalKey(value,state.fn)){
+    case UiKey::Escape: pressed|=1u<<0;break;
+    case UiKey::Left: pressed|=1u<<1;break;
+    case UiKey::Right: pressed|=1u<<2;break;
+    case UiKey::Up: pressed|=1u<<3;break;
+    case UiKey::Down: pressed|=1u<<4;break;
+    case UiKey::Recalculate: pressed|=1u<<6;break;
+    case UiKey::ZoomIn: pressed|=1u<<7;break;
+    case UiKey::ZoomOut: pressed|=1u<<8;break;
+    default: break;
+   }
+  }
   if(state.del)pressed|=1;
   if(state.enter)pressed|=32;
-  const auto now=taskTimeMs();constexpr UiKey keys[]={UiKey::Escape,UiKey::Left,UiKey::Right,UiKey::Up,UiKey::Down,UiKey::Enter,UiKey::Recalculate};
+  const auto now=taskTimeMs();
+  constexpr UiKey keys[]={UiKey::Escape,UiKey::Left,UiKey::Right,UiKey::Up,UiKey::Down,UiKey::Enter,UiKey::Recalculate,UiKey::ZoomIn,UiKey::ZoomOut};
   const bool any=M5Cardputer.Keyboard.isPressed() || state.fn || state.shift || state.ctrl || state.alt;
   if(task.model_.resultError()) {
    if(any && !was_any)task.model_.key(UiKey::Other);
    repeat=0;
   } else {
-   for(unsigned i=0;i<7 && !task.model_.resultError();++i)
+   for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]) && !task.model_.resultError();++i)
     if((pressed&(1u<<i))&&!(held&(1u<<i)))task.model_.key(keys[i]);
    if(task.model_.resultError())repeat=0;
    else if((pressed&24)!=(held&24))repeat=now+400;
