@@ -20,7 +20,7 @@ const char* settingsRootLabel(UiLanguage language, unsigned row) {
     return at(language, values, row);
 }
 const char* settingsModeValue(UiLanguage language, uint8_t usb) {
-    return usb==2 ? "Wi-Fi" : usb ? "USB" : language == UiLanguage::Japanese ? "GPSロガー" : "GPS logger";
+    return usb==3 ? "BLE" : usb==2 ? "Wi-Fi" : usb ? "USB" : language == UiLanguage::Japanese ? "GPSロガー" : "GPS logger";
 }
 const char* settingsSystemLabel(UiLanguage language, unsigned row) {
     static const Translation values[] = {{"モード", "Mode"}, {"GPS接続", "GPS source"},

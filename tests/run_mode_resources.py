@@ -1,4 +1,4 @@
-"""Check real boot-mode resource ownership and union lifetime on the host."""
+"""Check boot-mode allocation and shared framebuffer ownership on the host."""
 from pathlib import Path
 import subprocess,tempfile
 r=Path(__file__).resolve().parents[1]

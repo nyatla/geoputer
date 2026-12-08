@@ -3,7 +3,7 @@
 #include <M5Cardputer.h>
 #include <cstdio>
 #include <stdexcept>
-namespace geoputer {USBCDC Console;}
+namespace geoputer {ConsolePort Console;}
 using namespace geoputer;
 void check(bool b,const char* message){if(!b)throw std::runtime_error(message);}
 void advance(AudioOutput& audio,uint32_t now){M5.advance(now);audio.tick(now);}

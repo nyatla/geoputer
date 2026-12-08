@@ -7,7 +7,6 @@
 #include "KeyboardReader/KeyboardReader.h"
 #include "Keyboard_def.h"
 #include <Arduino.h>
-#include <vector>
 #include <memory>
 
 struct KeyValue_t {
@@ -86,9 +85,9 @@ public:
         bool space        = false;
         uint8_t modifiers = 0;
 
-        std::vector<char> word;
-        std::vector<uint8_t> hid_keys;
-        std::vector<uint8_t> modifier_keys;
+        KeyList<char, KeyboardReader::PhysicalKeyCount> word;
+        KeyList<uint8_t, KeyboardReader::PhysicalKeyCount> hid_keys;
+        KeyList<uint8_t, 8> modifier_keys;
 
         void reset()
         {
@@ -114,15 +113,17 @@ public:
 
     void begin();
     void begin(std::unique_ptr<KeyboardReader> reader);
+    // The caller retains ownership for as long as this keyboard uses the reader.
+    void begin(KeyboardReader& reader);
     uint8_t getKey(Point2D_t keyCoor);
 
     void updateKeyList();
-    inline const std::vector<Point2D_t>& keyList()
+    inline const KeyboardReader::Keys& keyList()
     {
         if (_keyboard_reader) {
             return _keyboard_reader->keyList();
         }
-        static const std::vector<Point2D_t> empty_list;
+        static constexpr KeyboardReader::Keys empty_list{};
         return empty_list;
     }
 
@@ -152,7 +153,8 @@ public:
 
 private:
     const std::size_t _max_keys;
-    std::unique_ptr<KeyboardReader> _keyboard_reader;
+    std::unique_ptr<KeyboardReader> _owned_reader;
+    KeyboardReader* _keyboard_reader = nullptr;
     KeysState _keys_state_buffer;
     bool _is_caps_locked;
     uint8_t _last_key_size;

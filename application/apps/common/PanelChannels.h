@@ -4,7 +4,15 @@
 #include "../../utils/SyncClientBase.h"
 #include "../../task/ui/UiPrimitives.h"
 namespace geoputer {
-struct PanelSettings {UiLanguage language=UiLanguage::Japanese;uint8_t brightness=40;};
+struct PanelSettings {
+ UiLanguage language=UiLanguage::Japanese;
+ uint8_t brightness=40;
+ uint8_t idle_seconds=0;
+};
+inline PanelSettings panelSettings(const Settings& settings) {
+ return {settings.language, static_cast<uint8_t>(Brightnesses[settings.brightness]),
+         static_cast<uint8_t>(ScreenTimeouts[settings.screen_timeout])};
+}
 template<class View,class Action,class Command,class State> struct PanelChannels {
  struct UiRequest:MessageHeader {View data{};uint32_t processed=0;ActionResult result=ActionResult::None;};
  struct StorageRequest:MessageHeader {Command command{};};

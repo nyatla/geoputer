@@ -34,6 +34,7 @@ inline constexpr uint8_t SdMaxOpenFiles = 3;     // VFS descriptors for metadata
 
 inline constexpr char DataRoot[] = "/sd/geoputer"; // All Geoputer-owned SD files live below this directory.
 inline constexpr char LogDirectory[] = "/sd/geoputer/logs";
+inline constexpr char ExportDirectory[] = "/sd/geoputer/export";
 inline constexpr size_t TemporaryPathBytes = 256; // Full temporary UTF-8 path, including the terminating NUL.
 
 // Galuchat resource limits and access tuning. These are firmware settings;

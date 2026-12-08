@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Geoputer Remote</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="top">
+      <div class="brand"><span class="mark" aria-hidden="true">⌖</span><h1>Geoputer <span>Remote</span></h1></div>
+      <div class="connection">
+        <span id="connection" role="status">未接続</span>
+        <button id="connect" class="primary">BLE接続</button>
+        <button id="open" class="primary" hidden>PIN入力済み・開く</button>
+        <button id="disconnect" hidden>切断</button>
+      </div>
+    </header>
+    <p id="notice" class="notice" role="alert" hidden></p>
+
+    <section class="console" aria-label="Geoputer リモート画面">
+      <div class="statusbar">
+        <span id="record-state">—</span>
+        <time id="clock">--:--:--</time>
+        <span id="card">SD —</span>
+        <span id="battery">電池 —</span>
+      </div>
+
+      <nav aria-label="画面切替" class="navigation">
+        <button data-view="live" aria-current="page"><kbd>1</kbd> LIVE</button>
+        <button data-view="map"><kbd>2</kbd> MAP</button>
+        <button data-view="gps"><kbd>3</kbd> GPS</button>
+        <button data-view="logs"><kbd>4</kbd> LOGS</button>
+        <button data-view="settings"><kbd>0</kbd> 設定</button>
+      </nav>
+
+      <section id="live" class="screen" aria-label="現在地">
+        <div class="place">
+          <span id="live-context">GPS</span>
+          <h2 id="live-place">端末を接続してください</h2>
+        </div>
+        <div id="live-values" class="values"></div>
+        <div class="activity"><span id="live-recording">記録 —</span><button type="button" data-go="gps">記録操作</button></div>
+      </section>
+
+      <section id="map" class="screen" aria-label="地図" hidden>
+        <div class="section-title"><h2>区域地図</h2><div class="buttons">
+          <label class="small-label">範囲 <select id="map-size"><option value="128">128セル</option><option value="192">192セル</option><option value="256">256セル</option></select></label>
+          <button id="map-refresh" disabled>現在地を読む</button>
+        </div></div>
+        <div class="map-stage">
+          <canvas id="map-canvas" width="192" height="128" aria-label="現在地周辺の区域境界" hidden></canvas>
+          <p id="map-placeholder">測位と地図データを待っています</p>
+        </div>
+        <p id="map-status" class="caption" role="status"></p>
+        <p id="map-place" class="lookup" hidden></p>
+      </section>
+
+      <section id="gps" class="screen" aria-label="GPSと記録" hidden>
+        <div class="section-title"><h2>GPS / LOGGER</h2><button id="refresh" disabled>状態を更新</button></div>
+        <div id="gps-values" class="values"></div>
+        <div id="log-values" class="values secondary"></div>
+        <div class="buttons record-actions">
+          <button data-record="start" disabled class="primary">記録開始</button>
+          <button data-record="pause" disabled>一時停止</button>
+          <button data-record="resume" disabled>再開</button>
+          <button data-record="stop" disabled>停止</button>
+        </div>
+      </section>
+
+      <section id="logs" class="screen" aria-label="保存ファイル" hidden>
+        <div class="section-title"><h2>保存ファイル</h2><div class="buttons">
+          <label class="small-label">フォルダ <select id="folder"><option value="logs">logs</option><option value="export">export</option></select></label>
+          <button id="list-refresh" disabled>一覧を読む</button>
+        </div></div>
+        <ul id="file-list" class="files"></ul>
+        <div class="activity"><span id="file-status" role="status">SDのファイルを表示します</span><div class="buttons"><button id="list-prev" disabled>前へ</button><button id="list-next" disabled>次へ</button></div></div>
+        <section id="file-detail" class="subscreen" aria-label="ファイルの内容" hidden>
+          <div class="section-title"><h3 id="file-name"></h3><button id="download" disabled>ダウンロード</button></div>
+          <div id="file-values" class="values secondary"></div>
+          <div id="point-controls" class="buttons point-actions" hidden>
+            <button data-step="first">先頭</button><button data-step="-10">−10</button><button data-step="-1" aria-label="前の点">‹</button>
+            <form id="point-form"><label for="point-index" class="sr-only">点番号</label><input id="point-index" type="number" min="1" required><button>表示</button></form>
+            <button data-step="1" aria-label="次の点">›</button><button data-step="10">＋10</button><button data-step="last">末尾</button>
+          </div>
+          <div id="point-values" class="values secondary" hidden></div>
+          <div class="buttons" id="point-more" hidden>
+            <button id="point-lookup">地名を読む</button><button id="point-map">この点の地図</button>
+            <button id="play">再生</button>
+          </div>
+          <p id="point-place" class="lookup" hidden></p>
+          <div id="history-stage" class="map-stage smaller" hidden><canvas id="history-canvas" aria-label="記録点周辺の区域境界"></canvas></div>
+          <p id="history-status" class="caption" role="status" hidden></p>
+        </section>
+      </section>
+
+      <section id="settings" class="screen" aria-label="端末の設定と情報" hidden>
+        <div class="section-title"><h2>端末情報</h2><button id="settings-refresh" disabled>情報を読む</button></div>
+        <div id="device-values" class="values"></div>
+        <h3>動作設定</h3><div id="settings-values" class="values secondary"></div>
+        <h3>データセット</h3><div id="dataset-values" class="values secondary"></div>
+        <button id="reboot" disabled>端末を再起動</button>
+      </section>
+    </section>
+    <footer>Geoputer BLE Remote <span>NUS API 4</span></footer>
+  </main>
+</body>
+</html>

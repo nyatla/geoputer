@@ -4,9 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #pragma once
-#include <vector>
-#include <algorithm>
-#include <cstddef>
+#include "../KeyList.h"
 
 struct Point2D_t {
     int x = 0;
@@ -25,12 +23,11 @@ class KeyboardReader {
 public:
     static constexpr std::size_t PhysicalKeyCount = 56;
 
-    // Fixed for this reader's lifetime. Reserve before the first hardware sample.
+    using Keys = KeyList<Point2D_t, PhysicalKeyCount>;
+
+    // The configured limit stays fixed for the reader's lifetime.
     explicit KeyboardReader(std::size_t max_keys = PhysicalKeyCount)
-        : _max_keys(std::min(max_keys, PhysicalKeyCount))
-    {
-        _key_list.reserve(_max_keys);
-    }
+        : _max_keys(std::min(max_keys, PhysicalKeyCount)) {}
     virtual ~KeyboardReader() = default;
     std::size_t maxKeys() const { return _max_keys; }
 
@@ -52,7 +49,7 @@ public:
      * @brief Get the current key list
      * @return Reference to the key list
      */
-    inline const std::vector<Point2D_t>& keyList() const
+    inline const Keys& keyList() const
     {
         return _key_list;
     }
@@ -70,7 +67,7 @@ protected:
             _key_list.erase(found);
         }
     }
-    std::vector<Point2D_t> _key_list;
+    Keys _key_list;
 
 private:
     const std::size_t _max_keys;

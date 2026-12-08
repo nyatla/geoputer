@@ -4,10 +4,12 @@
 #include "task/storage/dataset/DatasetReadMemory.h"
 #include "utils/Console.h"
 #include "task/storage/log/LogFormat.h"
+#include "task/storage/ScreenshotFile.h"
 #include "task/ui/KeyBindings.h"
 #include "task/ui/AlarmText.h"
 #include "utils/SystemClock.h"
 #include <Arduino.h>
+#include <HardwareSerial.h>
 #include <stdexcept>
 #include <cstring>
 #include <cstdio>
@@ -15,6 +17,7 @@
 #include <filesystem>
 using namespace geoputer;
 namespace {
+UiFrameBuffer frame;
 GpsApplication* app=nullptr;
 std::vector<MessageKind> calls;
 bool fail_open=false,hold_place_queries=false;
@@ -104,6 +107,14 @@ void route(QueueHandle_t queue) {
             check(app->results_.send(reply),"storage activation return");
             return;
         }
+        if(command.kind==MessageKind::SaveScreenshot) {
+            check(frame.screenshot.pending() && command.payload.screenshot->pixels==frame.data,
+                  "GPS Storage receives the pinned frame directly");
+            command.payload.screenshot->result=ScreenshotResult::Saved;
+            result.status=OperationStatus::Ok;
+            check(app->results_.send(reply),"screenshot completion return");
+            return;
+        }
         if(command.kind==MessageKind::SaveClockHint) {
             result.status=OperationStatus::Ok;
             result.storage=app->data_.storage;
@@ -133,7 +144,7 @@ void route(QueueHandle_t queue) {
             result.storage.busy=command.kind==MessageKind::DatasetOperation;
             check(app->results_.send(reply),"read request return queue full");return;
         }
-        const auto& log=command.payload.log;auto& writer=app->storage_.gpsState().log_writer_;
+        const auto& log=command.payload.log;auto& writer=app->storage_.gpsState().log_.writer();
         const auto error=command.kind==MessageKind::OpenLogSession ? (fail_open?LogError::Io:writer.open(log.session_id,log.created_utc_ms,log.utc_offset_hours)) :
             writer.requestFlush(log.session_id,log.sample_seq,command.kind==MessageKind::CloseLogSession);
         result.status=error==LogError::None?OperationStatus::Ok:OperationStatus::Unavailable;
@@ -157,10 +168,10 @@ void sample(unsigned second) {
 }
 }
 namespace geoputer {
-USBCDC Console;
+ConsolePort Console;
 void GpsUiTask::run(){} void GpsStorageTask::run(){}
 void GpsStorageTask::sdBegin(){} void GpsStorageTask::sdEnd(){} void GpsStorageTask::cacheState(RgCacheState,bool){}
-LogError GpsStorageTask::tryAppendLog(const LogCommand& command,LogSnapshot& snapshot){const auto error=gpsState().log_writer_.append(command,taskTimeMs());snapshot=gpsState().log_writer_.snapshot();return error;}
+LogError GpsStorageTask::tryAppendLog(const LogCommand& command,LogSnapshot& snapshot){const auto error=gpsState().log_.writer().append(command,taskTimeMs());snapshot=gpsState().log_.writer().snapshot();return error;}
 // Unrelated App routes are peer boundaries in this test; reaching them is a failure.
 
 
@@ -174,10 +185,22 @@ bool GpsApplication::operateBootMode(const UiAction&){throw std::runtime_error("
 int main(){
     char directory[]="/tmp/rgp-app-log-XXXXXX";check(mkdtemp(directory)!=nullptr,"temp directory");
     const std::string log_directory=std::string(directory)+"/logs";
-    GpsApplication instance;app=&instance;check(&app->storage_.gpsState().selected_dataset_==&app->storage_.gpsState().place_lookup_.selected_,
-        "Storage owns one session borrowed by lookup; App stores no second session");app->storage_.gpsState().log_writer_.directory_=LogDirectory(log_directory);
+    Serial1.opened=true;
+    GpsApplication instance(frame,Serial1);app=&instance;check(&app->storage_.gpsState().selected_dataset_==&app->storage_.gpsState().place_lookup_.selected_,
+        "Storage owns one session borrowed by lookup; App stores no second session");app->storage_.gpsState().log_.writer().directory_=LogDirectory(log_directory);
     check(app->results_.initialize() && app->notifications_.initialize() && app->gps_.initialize() && app->ui_.initialize() && app->storage_.initialize(),"queues");
     hostQueueHook=route;app->screen_=ScreenId::Boot;app->generation_=1;
+    app->data_.storage.card_state=CardState::NoCard;
+    frame.screenshot.request();app->saveScreenshot();
+    check(frame.screenshot.takeResult()==ScreenshotResult::NoCard && calls.empty(),
+          "GPS screenshot without media does not request Storage");
+    app->data_.storage.card_state=CardState::Mounted;
+    app->storage_started_=true;
+    frame.screenshot.request();app->saveScreenshot();
+    check(frame.screenshot.takeResult()==ScreenshotResult::Saved && calls.back()==MessageKind::SaveScreenshot,
+          "GPS screenshot returns the shared frame after exactly one Storage call");
+    calls.clear();
+    app->storage_started_=false;
     app->data_.settings=defaultSettings();app->data_.settings.log_interval=0;
     app->gpsState().boot_stage_=AppBootStage::NeedClock;
     check(app->ui_.model_.setScreen({ScreenId::Boot,DisplayMode::View,1,app->data_,0,ActionResult::None})==OperationStatus::Ok,
@@ -251,21 +274,21 @@ int main(){
     sample(1);check(app->data_.recording.state==RecordingState::Recording && app->data_.storage.log.accepted==1,"next fixed sample records");
     const auto session=app->data_.storage.log.session_id;
     operation(LogAction::Pause);check(app->data_.recording.state==RecordingState::Paused && app->gps_.ready_ && calls.back()==MessageKind::FlushLog,"pause flushes but keeps GPS");
-    check(app->storage_.gpsState().log_writer_.flush(host_tick),"flush pause");app->data_.storage.log=app->storage_.gpsState().log_writer_.snapshot();app->publishUiContent();
+    check(app->storage_.gpsState().log_.writer().flush(host_tick),"flush pause");app->data_.storage.log=app->storage_.gpsState().log_.writer().snapshot();app->publishUiContent();
     check(app->data_.storage.log.name[0] && app->data_.storage.log.saved==1,"published name and saved count");
     sample(2);check(app->data_.storage.log.accepted==1,"paused samples are not logged");
     operation(LogAction::Resume);sample(3);check(app->data_.recording.state==RecordingState::Recording && app->data_.storage.log.accepted==2 && app->data_.storage.log.session_id==session,"resume same session");
     operation(LogAction::Stop);check(app->data_.recording.state==RecordingState::Stopped && app->data_.storage.log.closing && app->data_.gps.fix.valid,"stop closes asynchronously and preserves GPS fix");
-    check(calls.back()==MessageKind::CloseLogSession && app->gps_.serial_.sent.empty(),"log stop leaves GPS continuously receiving without standby TX");
-    check(app->storage_.gpsState().log_writer_.flush(host_tick),"finish close");app->data_.storage.log=app->storage_.gpsState().log_writer_.snapshot();app->publishUiContent();
+    check(calls.back()==MessageKind::CloseLogSession && Serial1.sent.empty(),"log stop leaves GPS continuously receiving without standby TX");
+    check(app->storage_.gpsState().log_.writer().flush(host_tick),"finish close");app->data_.storage.log=app->storage_.gpsState().log_.writer().snapshot();app->publishUiContent();
     // Stale notifications cannot replace the newer receiver snapshot.
     AppNotification old{};old.source=TaskId::GPS;old.kind=MessageKind::GpsSampleReady;old.payload.gps.revision=1;old.payload.gps.fix.valid=false;
     app->handleNotification(old);check(app->data_.gps.fix.valid,"late notification replaced current fix");
     operation(LogAction::Start);check(app->data_.recording.state==RecordingState::Starting && app->data_.gps.fix.valid,"restart keeps continuously received fix");
     sample(4);
     check(app->data_.recording.state==RecordingState::Recording && app->data_.storage.log.accepted==1 && app->data_.storage.log.session_id!=session,"restart uses fresh session and sequence");
-    operation(LogAction::Stop);app->storage_.gpsState().log_writer_.flush(host_tick);app->data_.storage.log=app->storage_.gpsState().log_writer_.snapshot();app->publishUiContent();
-    fail_open=true;operation(LogAction::Start);check(app->data_.recording.state==RecordingState::Stopped && !app->gpsState().log_accepting_,"failed session start cannot enable recording");
+    operation(LogAction::Stop);app->storage_.gpsState().log_.writer().flush(host_tick);app->data_.storage.log=app->storage_.gpsState().log_.writer().snapshot();app->publishUiContent();
+    fail_open=true;operation(LogAction::Start);check(app->data_.recording.state==RecordingState::Stopped && !app->gpsState().recorder_.accepting(),"failed session start cannot enable recording");
     check(app->ui_.model_.resultNotice(),"failed session start reports an error dialog");
     app->ui_.model_.keyPressed(UiKey::ScreenOff,host_tick);app->readUiContent();
     check(!app->ui_.model_.resultNotice() && app->mode_==DisplayMode::View && host_cpu_mhz==240,
@@ -740,8 +763,8 @@ int main(){
     operation(LogAction::Start);sample(5);
     check(app->data_.recording.state==RecordingState::Recording && app->data_.storage.log.accepted==1 &&
           v.index==displayed_index && v.point.latitude==displayed_latitude,"live recording replaced a historical point or stopped during viewing");
-    operation(LogAction::Stop);check(app->storage_.gpsState().log_writer_.flush(host_tick),"finish log recorded while viewing");
-    app->data_.storage.log=app->storage_.gpsState().log_writer_.snapshot();
+    operation(LogAction::Stop);check(app->storage_.gpsState().log_.writer().flush(host_tick),"finish log recorded while viewing");
+    app->data_.storage.log=app->storage_.gpsState().log_.writer().snapshot();
     std::puts("PASS: log viewer modes, historical map and names, cursor tracking, skips, cache boundaries, replay timing, end/error/modal/screen-off pause and dataset constraints");
     // Direct entry also terminates cleanly for empty or invalid files.
     check(app->setScreen(ScreenId::Logs),"return to the retained file list");
@@ -762,7 +785,9 @@ int main(){
     std::puts("PASS: direct text entry, automatic initial batch, empty/header-error completion and Esc-to-list");
     // A fresh App exercises live alerts while a historical point is displayed
     // and the display is dark. No test substitutes the App scheduling logic.
-    static GpsApplication alarm_instance;app=&alarm_instance;
+    Serial1=HardwareSerial{1}; // Simulate the next boot.
+    Serial1.opened=true;
+    static GpsApplication alarm_instance(frame,Serial1);app=&alarm_instance;
     check(app->results_.initialize() && app->notifications_.initialize() && app->ui_.initialize() && app->gps_.initialize() && app->storage_.initialize(),"alarm App queues");
     app->screen_=ScreenId::LogPoint;app->generation_=1;app->mode_started_=app->storage_started_=true;
     app->data_.settings=defaultSettings();app->data_.settings.dataset=1;
@@ -927,6 +952,30 @@ int main(){
     check(last_ui_result==ActionResult::Applied && app->data_.storage.clock_hint_valid &&
           clock_ui.snapshot().page==SettingsPage::Operation && !clock_ui.resultNotice() &&
           app->data_.result_notice_revision==before_manual_notice,"manual time saves and returns without a success dialog");
+    for (const auto state : {RecordingState::Starting,RecordingState::Recording,RecordingState::Paused,
+                            RecordingState::Stopped}) {
+        app->data_.recording.state=state;
+        app->data_.storage.log.closing=state==RecordingState::Stopped;
+        ++app->data_.revision;
+        check(app->publishUiContent(),"publish the logger state on the operation settings page");
+        clock_ui.keyPressed(UiKey::Enter,host_tick);
+        check(clock_ui.snapshot().page==SettingsPage::Operation && !app->canSetClock(),
+              "GPS clock is disabled until the recording file is closed");
+    }
+    app->data_.storage.log.closing=false;
+    ++app->data_.revision;
+    check(app->publishUiContent() && app->canSetClock(),"closing the file enables clock editing");
+    clock_ui.keyPressed(UiKey::Enter,host_tick);
+    clock_ui.keyPressed(UiKey::Right,host_tick);
+    clock_ui.keyPressed(UiKey::Escape,host_tick);
+    check(clock_ui.snapshot().action.kind==ActionKind::SetClock,"queue a clock edit while stopped");
+    const auto unchanged_offset=app->data_.settings.utc_offset_hours;
+    app->data_.recording.state=RecordingState::Starting;
+    ++app->data_.revision;
+    app->readUiContent();
+    check(last_ui_result==ActionResult::Rejected && app->data_.settings.utc_offset_hours==unchanged_offset &&
+          clock_ui.snapshot().page==SettingsPage::Operation,"a newer recording state prevents applying a queued edit");
+    app->data_.recording.state=RecordingState::Stopped;
     app->data_.gps.fix.valid=true;app->data_.gps.reception=GpsReception::Fix;
     app->data_.storage.card_state=CardState::Mounted;app->data_.dataset.state=PlaceState::Ready;
     app->data_.place_has_text = true;
@@ -992,7 +1041,9 @@ int main(){
               app->ui_.model_.snapshot().action.kind==ActionKind::None,"repeated completion and dismissal do not trigger actions");
     }
 
-    static GpsApplication degraded;
+    Serial1=HardwareSerial{1};
+    Serial1.opened=true;
+    static GpsApplication degraded(frame,Serial1);
     app=&degraded;
     check(app->results_.initialize() && app->notifications_.initialize() &&
           app->ui_.initialize() && app->storage_.initialize(),"initialize queue without a Storage worker");

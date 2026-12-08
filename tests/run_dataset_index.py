@@ -190,6 +190,8 @@ with tempfile.TemporaryDirectory(prefix='geoputer-index-') as tmp:
                     str(root/'tests/wordbook_index_tests.cpp'),
                     str(root/'tests/wordbook_header_tests.cpp'),
                     str(root/'application/task/storage/galuchat/DiskIndexedWordBookReader.cpp'),
+                    str(root/'application/task/storage/galuchat/DiskIndexedMapReader.cpp'),
+                    str(root/'application/apps/ble/BleGeo.cpp'),
                     str(root/'application/task/storage/dataset/DatasetIndex.cpp'),
                     str(root/'application/task/storage/dataset/DatasetMetadata.cpp'),
                     str(root/'application/Settings.cpp'),
@@ -224,16 +226,18 @@ with tempfile.TemporaryDirectory(prefix='geoputer-index-') as tmp:
                  (3,3),(1,8),(0,8),(4,3),(1,8),(11,8),(1,8),(3,3)]
     for label, width, height, blocks, depth, roots in (
             ('mixed',4,4,[raw,raws,lzss,raw],1,flat_root),
+            ('overlap',4,4,[raw]*4,1,flat_root),
             ('deep',4,4,[raw]*4,3,deep_root),
             ('tm-same',4,4,[raw]*4,1,flat_root),
             ('below16k',2,10914,[raw]*5457,1,flat_root),
             ('exact16k',2,10914,[raws]+[raw]*5456,1,flat_root),
             ('above16k',2,10916,[raw]*5458,1,flat_root),
             ('groups64k',512,256,[raw]*32768,1,flat_root)):
-        glch = b'WGSMapSet/3'.ljust(16,b'\0')+bytes([1,1,0,1,0,0])
+        images = 2 if label == 'overlap' else 1
+        glch = b'WGSMapSet/3'.ljust(16,b'\0')+bytes([1,1,0,images])+bytes([0,0])*images
         image = mb(width)+mb(height)+bytes([1])+b''.join(blocks)
         source_map = directory/(label+'.glc')
-        source_map.write_bytes(chunk('GLCH',glch)+chunk('LAYO',b'abc')+chunk('GI01',image))
+        source_map.write_bytes(chunk('GLCH',glch)+chunk('LAYO',b'abc')+chunk('GI01',image)*images)
         # Opaque GW00 metadata: absent, contradictory, long and non-JSON payloads.
         gw_meta = {'deep': b'', 'tm-same': b'{"token_encoding":"sjis"}',
                    'below16k': b'{"notes":"'+b'x'*65536+b'"}',

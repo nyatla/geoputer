@@ -1,0 +1,229 @@
+#include "BleRecorder.h"
+#include "BleLogBrowser.h"
+#include "../../hardware/CardSpi.h"
+#include "../../task/storage/StorageCard.h"
+#include "../../task/storage/StorageDirectories.h"
+#include "../../utils/SyncClientBase.h"
+#include "../../utils/SystemClock.h"
+#include <esp_system.h>
+
+namespace geoputer {
+
+bool BleLogStorage::begin(const DatasetId& dataset, std::string_view language) {
+    geo_.configure(dataset,language);
+    return initialize() && results_.initialize() && browse_inbox_.initialize() && browse_results_.initialize() &&
+           start("BleStorage",12 * 1024,1);
+}
+
+CardState BleLogStorage::mount() {
+    SdAccessScope access(this);
+    const auto drive = initStorageCard(12,&spi_,config::SdSpiHz);
+    if (drive == 0xff) return CardState::NoCard;
+    int result = FR_INT_ERR;
+    if (!mountStorageCard(drive,"/sd",config::SdMaxOpenFiles,false,&result)) {
+        releaseStorageCard(drive);
+        return result == FR_NO_FILESYSTEM ? CardState::Unsupported : CardState::Failed;
+    }
+    char volume[]{static_cast<char>('0'+drive),':',0};
+    DWORD free = 0;
+    FATFS* fs = nullptr;
+    CardState state = CardState::Failed;
+    if (f_getfree(volume,&free,&fs) == FR_OK && fs) {
+        if (fs->fs_type != FS_FAT32) state = CardState::Unsupported;
+        else {
+            const auto directories = storage_directories::check();
+            if (directories == storage_directories::State::Ready) state = CardState::Mounted;
+            else if (directories == storage_directories::State::Missing) state = CardState::NeedsSetup;
+        }
+    }
+    if (state == CardState::Mounted) {
+        drive_ = drive;
+        session_.writer().setDrive(drive);
+    }
+    else releaseStorageCard(drive);
+    return state;
+}
+
+SdAccessSnapshot BleLogStorage::activity() {
+    ShortLock::Guard guard(activity_lock_);
+    return activity_;
+}
+
+void BleLogStorage::sdBegin() {
+    if (sd_depth_++) return;
+    ShortLock::Guard guard(activity_lock_);
+    activity_.active = true;
+    ++activity_.access_id;
+    ++activity_.revision;
+}
+
+void BleLogStorage::sdEnd() {
+    if (--sd_depth_) return;
+    ShortLock::Guard guard(activity_lock_);
+    activity_.active = false;
+    ++activity_.revision;
+}
+
+void BleLogStorage::run() {
+    initializeCardSpi(spi_);
+    card_.store(mount());
+    BleLogBrowser browser(drive_,this);
+    auto& writer = session_.writer();
+    bool browsing = false;
+    for (;;) {
+        BleLogWork work{};
+        if (inbox().receive(work,browsing ? 0 : pdMS_TO_TICKS(20))) {
+            const auto& command = work.command;
+            LogError result;
+            if (work.action == LogAction::Start)
+                result = card() == CardState::Mounted ? writer.open(command.session_id,command.created_utc_ms,command.utc_offset_hours) : LogError::Io;
+            else result = writer.requestFlush(command.session_id,command.sample_seq,work.action == LogAction::Stop);
+            // App has only one submitted command, so the result queue has room.
+            results_.send(result);
+        }
+        const auto log = snapshot();
+        if (card() == CardState::Mounted) session_.flush(log,taskTimeMs(),flush_ms_.load());
+        if (browse_cancelled_.load()) browser.closeBulk();
+        BleLogBrowseRequest browse_request;
+        if (!browsing && browse_inbox_.receive(browse_request)) {
+            if (browse_request.kind != BleLogBrowseKind::BulkNext) browser.closeBulk();
+            if (card() != CardState::Mounted || browse_cancelled_.load()) {
+                BleLogBrowseReply reply;
+                reply.error = card() != CardState::Mounted ? LogReadError::NoCard : LogReadError::Cancelled;
+                browse_results_.send(reply);
+            } else if (browse_request.bulk) {
+                BleLogBrowseReply reply;
+                auto& bulk = *browse_request.bulk;
+                if (browse_request.kind == BleLogBrowseKind::BulkNext)
+                    reply.error = browser.readBulk(bulk,browse_request.bytes);
+                else if (browse_request.kind == BleLogBrowseKind::FileRead)
+                    reply.error = browser.openFile(browse_request,writer);
+                else {
+                    bulk = {};
+                    uint32_t offset = 0;
+                    reply.error = geo_.locateBlock(bulk.block,offset,bulk.total_bytes,browse_request.latitude,
+                                                    browse_request.longitude,drive_,*this);
+                    if (reply.error == LogReadError::None && bulk.total_bytes)
+                        reply.error = browser.openRange(geo_.mapPath(),offset,bulk.total_bytes,bulk,browse_request.bytes);
+                }
+                browse_results_.send(reply);
+            } else if (browse_request.band) {
+                geo_.readRect(*browse_request.band,browse_request.rect,drive_,*this);
+                browse_results_.send({});
+            } else if (browse_request.geo) {
+                geo_.read(*browse_request.geo,browse_request,drive_,*this);
+                browse_results_.send({});
+            } else {
+                browsing = browser.begin(browse_request,writer);
+                if (!browsing) browse_results_.send(browser.result());
+            }
+        }
+        if (browsing && browser.step(writer,browse_cancelled_.load())) {
+            browsing = false;
+            browse_results_.send(browser.result());
+        }
+        if (browsing) vTaskDelay(1);
+    }
+}
+
+void BleRecorder::begin(unsigned flush_seconds, bool gps_available, const DatasetId& dataset, std::string_view language) {
+    view_.gps_available = gps_available;
+    storage_.flushInterval(flush_seconds);
+    ready_ = storage_.begin(dataset,language);
+    if (!ready_) view_.card = CardState::Failed;
+}
+
+bool BleRecorder::queue(LogAction action) {
+    if (!view_.allowed(action)) return false;
+    if (!++last_action_) ++last_action_;
+    if (!recorder_.queue(action,last_action_,view_.recording.state)) return false;
+    if (action == LogAction::Start) {
+        if (!++view_.session_id) ++view_.session_id;
+        file_session_ = 0;
+        view_.started_utc_ms = UINT64_MAX;
+        view_.recording = {};
+        view_.log = {};
+    }
+    view_.control_pending = true;
+    view_.stopping = action == LogAction::Stop;
+    view_.error = LogError::None;
+    return true;
+}
+
+bool BleRecorder::local(LogAction action, uint32_t target_session, bool clock_available) {
+    return (action == LogAction::Start ? clock_available && !target_session : target_session == view_.session_id) &&
+           queue(action);
+}
+
+LogControlResult BleRecorder::setTarget(LogTarget target, uint32_t session, bool supplied, bool clock_available) {
+    auto decision = decideLogTarget(view_,target,session,supplied,clock_available);
+    if (decision.change && !queue(decision.action)) decision.error = LogControlError::Busy;
+    return {decision.error,view_.session_id};
+}
+
+void BleRecorder::complete(LogError result, const GpsSnapshot& gps, uint32_t now) {
+    if (result != LogError::None && recorder_.control().action == LogAction::Start)
+        view_.started_utc_ms = UINT64_MAX;
+    recorder_.completeControl(view_.recording,result == LogError::None,gps.sample_seq,now);
+    view_.control_pending = false;
+    view_.error = result;
+    sent_ = false;
+}
+
+void BleRecorder::tick(const GpsSnapshot& gps, const Settings& settings, uint32_t now) {
+    if (!ready_) return;
+    storage_.flushInterval(FlushIntervals[settings.flush_interval]);
+    view_.sd = storage_.activity();
+    const auto log = storage_.snapshot();
+    if (log.session_id == file_session_) view_.log = log;
+    view_.card = view_.log.error == LogError::Io || view_.error == LogError::Io ? CardState::Failed : storage_.card();
+    recorder_.updateElapsed(view_.recording,now);
+    LogError result;
+    if (sent_ && storage_.receive(result)) {
+        const auto current = storage_.snapshot();
+        if (current.session_id == file_session_) view_.log = current;
+        complete(result,gps,now);
+    }
+    view_.stopping = view_.log.closing || (view_.control_pending && recorder_.control().action == LogAction::Stop);
+    recorder_.adopt(view_.recording,gps,view_.log.session_id,now,LogIntervals[settings.log_interval]*1000u);
+    if (view_.recording.pending && recorder_.retryDue(now)) {
+        result = storage_.append(recorder_.pendingRecord(),now);
+        if (result == LogError::None) {
+            recorder_.accepted(view_.recording,now);
+            view_.log = storage_.snapshot();
+            view_.error = LogError::None;
+        } else {
+            view_.error = result;
+            if (result == LogError::BufferFull) recorder_.retryAt(now+1000);
+            else { view_.recording.pending = false; ++view_.recording.dropped; }
+        }
+    }
+
+    if (!view_.control_pending || sent_ || view_.recording.pending) return;
+    const auto action = recorder_.control().action;
+    if (action == LogAction::Resume) {
+        complete(LogError::None,gps,now);
+        return;
+    }
+    BleLogWork work{action,{}};
+    auto& command = work.command;
+    command.session_id = view_.log.session_id;
+    command.sample_seq = view_.log.accepted_seq;
+    if (action == LogAction::Start) {
+        command.created_utc_ms = UINT64_MAX;
+        if (!systemClockUtcNow(command.created_utc_ms)) {
+            complete(LogError::Invalid,gps,now);
+            return;
+        }
+        command.session_id = (uint64_t(esp_random()) << 32) | esp_random();
+        if (!command.session_id) command.session_id = 1;
+        command.utc_offset_hours = settings.utc_offset_hours;
+    }
+    sent_ = storage_.submit(work);
+    if (sent_ && action == LogAction::Start) {
+        file_session_ = command.session_id;
+        view_.started_utc_ms = command.created_utc_ms;
+    }
+}
+
+} // namespace geoputer

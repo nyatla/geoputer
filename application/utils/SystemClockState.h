@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <limits>
+#include "../StartupTypes.h"
 
 namespace geoputer {
 
@@ -9,18 +10,20 @@ namespace geoputer {
 // loss does not erase the clock. Boot may restore an RTC snapshot.
 class SystemClockState {
 public:
-    bool known() const { return known_; }
+    bool known() const { return source_ != ClockSource::Unknown; }
 
-    bool synchronize(uint64_t utc_epoch_ms, uint64_t monotonic_us) {
+    ClockSource source() const { return source_; }
+
+    bool synchronize(uint64_t utc_epoch_ms, uint64_t monotonic_us, ClockSource source = ClockSource::Gps) {
         if (utc_epoch_ms == UINT64_MAX) return false;
         utc_anchor_ms_ = utc_epoch_ms;
         monotonic_anchor_us_ = monotonic_us;
-        known_ = true;
+        source_ = source;
         return true;
     }
 
     bool now(uint64_t monotonic_us, uint64_t& utc_epoch_ms) const {
-        if (!known_ || monotonic_us < monotonic_anchor_us_) return false;
+        if (!known() || monotonic_us < monotonic_anchor_us_) return false;
         const uint64_t elapsed_ms = (monotonic_us - monotonic_anchor_us_) / 1000;
         if (elapsed_ms > std::numeric_limits<uint64_t>::max() - utc_anchor_ms_) return false;
         utc_epoch_ms = utc_anchor_ms_ + elapsed_ms;
@@ -30,7 +33,7 @@ public:
 private:
     uint64_t utc_anchor_ms_ = 0;
     uint64_t monotonic_anchor_us_ = 0;
-    bool known_ = false;
+    ClockSource source_ = ClockSource::Unknown;
 };
 
 } // namespace geoputer

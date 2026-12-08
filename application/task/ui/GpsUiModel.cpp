@@ -17,8 +17,7 @@
 namespace geoputer {
 
 static bool switchingMode(const UiData& data) {
-    return data.storage.busy && (data.storage.operation == StorageOperation::EnterUsbMode ||
-                                 data.storage.operation == StorageOperation::EnterWifiMode);
+    return data.storage.busy && entersAlternateMode(data.storage.operation);
 }
 
 OperationStatus GpsUiModel::setScreen(const SetUiScreen& command) {
@@ -34,6 +33,7 @@ OperationStatus GpsUiModel::setScreen(const SetUiScreen& command) {
     acknowledge(command.processed_action_id, command.action_result);
     if (screen_ == ScreenId::Boot || command.screen == ScreenId::Boot) last_input_ms_ = 0;
     dataset_owned_=dataset_publishable_=false;
+    if (screen_ == ScreenId::Boot && command.screen != ScreenId::Boot) data_.clearPage();
     screen_resources_.enter(screenGroup(command.screen));
     screen_ = command.screen;
     mode_ = command.mode;
@@ -60,10 +60,12 @@ OperationStatus GpsUiModel::updateContent(const UpdateUiContent& command) {
     if (command.generation != generation_ || command.data.state->revision < data_.revision) {
         return OperationStatus::StaleContent;
     }
-    const bool gps_clock_applied=screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::Clock &&
-        data_.clock_acquire==ClockAcquireState::Waiting && command.data.state->clock_acquire==ClockAcquireState::Applied;
+    const bool runtime_clock_open=screen_==ScreenId::Settings && screen_resources_.settings.page==SettingsPage::Clock &&
+        !screen_resources_.settings.clock_gate;
+    const bool gps_clock_applied=data_.clock_acquire==ClockAcquireState::Waiting &&
+        command.data.state->clock_acquire==ClockAcquireState::Applied;
     copyData(command.data);
-    if(gps_clock_applied && !screen_resources_.settings.clock_gate)closeClockInput();
+    if(runtime_clock_open && (gps_clock_applied || !loggerStopped(data_.recording,data_.storage.log)))closeClockInput();
     mode_ = command.mode;
     acknowledge(command.processed_action_id, command.action_result);
     if(screen_==ScreenId::Settings && screen_resources_.settings.leave_after_save &&
@@ -114,7 +116,7 @@ void GpsUiModel::copyData(const UiFrame& frame) {
                 screen_resources_.settings.dataset.list_loaded=
                     view.revision && !view.detail && !view.loading && !view.applying && view.error==DatasetError::None;
         }
-        else data_.clearPage();
+        else if (screen_ != ScreenId::Boot) data_.clearPage();
     }
     clock_.setOffsetHours(data_.settings.utc_offset_hours);
     updateMapCursor();
@@ -146,7 +148,7 @@ void GpsUiModel::copyData(const UiFrame& frame) {
 void GpsUiModel::updateDialogState() {
     if (dialog_.kind() == DialogKind::DeleteLog)
         dialog_.setActionEnabled(canDeleteLog());
-    if (dialog_.kind() == DialogKind::EnterUsbMode || dialog_.kind()==DialogKind::EnterWifiMode) dialog_.setActionEnabled(screen_resources_.settings.usb_mode && usbEntryAllowed(data_));
+    if (dialog_.kind() == DialogKind::EnterUsbMode || dialog_.kind()==DialogKind::EnterWifiMode || dialog_.kind()==DialogKind::EnterBleMode) dialog_.setActionEnabled(screen_resources_.settings.usb_mode && usbEntryAllowed(data_));
     if (dialog_.kind()==DialogKind::ClearDataset)
         dialog_.setActionEnabled(selection_<data_.datasets().count && !data_.datasets().rows[selection_].id &&
             datasetRowBlock(data_,selection_)==DatasetError::None);
@@ -381,7 +383,7 @@ void GpsUiModel::keyPressed(UiKey key, uint32_t now_ms) {
 
 void GpsUiModel::acceptDialog(DialogKind kind) {
     switch (kind) {
-    case DialogKind::RegenerateWifi: case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::DisconnectUsbForExport: break;
+    case DialogKind::RegenerateWifi: case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::ExitBleMode: case DialogKind::DisconnectUsbForExport: break;
         case DialogKind::RestartLogger:
             action(ActionKind::RestartLogger); action_.confirmed = true; break;
         case DialogKind::DeleteLog:
@@ -392,6 +394,10 @@ void GpsUiModel::acceptDialog(DialogKind kind) {
             break;
         case DialogKind::ResetSettings:
             action(ActionKind::ResetSettings); action_.settings = defaultSettings();
+            break;
+        case DialogKind::EnterBleMode:
+            action(ActionKind::Storage);
+            action_.storage_operation=StorageOperation::EnterBleMode;
             break;
         case DialogKind::EnterWifiMode:
             action(ActionKind::Storage);

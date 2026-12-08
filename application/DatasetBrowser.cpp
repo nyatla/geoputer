@@ -4,7 +4,7 @@
 
 namespace geoputer {
 bool GpsApplication::datasetChangeReady() const {
-    return datasetLogStopped(data_.recording,data_.storage.log) && !gpsState().log_pending_ && !gpsState().log_control_.action_id && !gpsState().log_accepting_;
+    return datasetLogStopped(data_.recording,data_.storage.log) && !gpsState().recorder_.control().id && !gpsState().recorder_.accepting();
 }
 bool GpsApplication::datasetUiCommand(MessageKind kind,const DatasetCompletion& completion,map::BufferLease* buffer,const IndexProgress* progress) {
     UiRequest command{};command.kind=kind;

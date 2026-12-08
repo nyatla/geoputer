@@ -15,7 +15,9 @@ namespace geoputer {
 // Runs on Arduino's main loopTask; no additional GpsApplication FreeRTOS task is created.
 class GpsApplication {
 public:
-    GpsApplication() : sync_(results_), ui_(notifications_, results_), storage_(notifications_, results_),gps_(notifications_,results_) {}
+    GpsApplication(UiFrameBuffer& frame, HardwareSerial& gps_uart)
+        : sync_(results_), ui_(notifications_, results_, frame), storage_(notifications_, results_),
+          gps_(gps_uart, notifications_, results_) {}
     bool beginClock();
     bool clockReady() const;
     bool beginMode();
@@ -23,6 +25,7 @@ public:
     void runOnce();
 
 private:
+    [[gnu::noinline]] void saveScreenshot();
     void processAlarm();
     void completeAlarmSample(const PlaceRequest&,PlaceState,const alarm::Observation&);
     bool alarmAvailable()const;
@@ -76,6 +79,7 @@ private:
     void processLog();
     void updateLogElapsed();
     void updateCpuClock();
+    bool canSetClock() const;
     void processClockAcquisition();
     bool saveClockTimeZone(int8_t offset_hours);
     void setDisplayMode(DisplayMode mode);

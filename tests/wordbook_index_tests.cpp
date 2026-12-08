@@ -52,6 +52,18 @@ void testWordBookIndex(const std::string& dir,const std::string& map,const std::
         std::vector<std::string> actual;
         check(query(reader,point+1,actual),"indexed lookup false for a valid code");
         check(actual==expectedRows(point),"indexed Wordbook differs from sequential Reader");
+        char packed[1024];
+        const auto depth=reader.readNames(point+1,packed,sizeof(packed),scratch,&work);
+        const auto expected=legacy.readStringSet(point);
+        check(depth==expected.size(),"wrong raw name depth");
+        const char* next=packed;
+        for (const auto& component:expected) {
+            check(component==next,"wrong raw hierarchy name");
+            next+=std::strlen(next)+1;
+        }
+        char display[2][config::PlaceCachedLineBytes];
+        formatIndexedPlaceNames(packed,depth,display,{},PlaceTextMode::Japanese16);
+        check(actual==std::vector<std::string>{display[0],display[1]},"raw names change display formatting");
     }
     source_io={};index_io={};
     std::vector<std::string> actual;

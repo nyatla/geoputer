@@ -11,9 +11,10 @@ class PlaceEncodingError : public std::runtime_error {public: using std::runtime
 class PlaceLineOutput {
 public:
     PlaceLineOutput(char* data,size_t capacity,PlaceTextMode mode=PlaceTextMode::Japanese16,
-                    unsigned max_pixels=config::PlaceLinePixels)
-        :data_(data),capacity_(std::min(capacity,config::PlaceCachedLineBytes)),mode_(mode),max_pixels_(max_pixels) {
-        if(!data || capacity<4)throw std::invalid_argument("place output capacity is too small");
+                    unsigned max_pixels=config::PlaceLinePixels,bool display=true)
+        :data_(data),capacity_(display?std::min(capacity,config::PlaceCachedLineBytes):capacity),
+         mode_(mode),max_pixels_(max_pixels),display_(display) {
+        if(!data || capacity<(display?4u:1u))throw std::invalid_argument("place output capacity is too small");
         data_[0]='\0';
     }
     bool full()const {return clipped_;}
@@ -35,11 +36,11 @@ public:
                 if(more){clip();return;}
                 throw PlaceEncodingError("invalid UTF-8 place name");
             }
-            if(!validUtf8({data_+start+used,length}))throw PlaceEncodingError("invalid UTF-8 place name");
+            if((!display_ && !first) || !validUtf8({data_+start+used,length}))throw PlaceEncodingError("invalid UTF-8 place name");
             const bool ascii=first<0x80;
             const unsigned width=isEllipsis(data_+start+used)?placeEllipsisWidth(mode_):placeCharacterWidth(first,mode_);
-            if(pixels_+width>max_pixels_ ||
-               (ascii?ascii_>=config::PlaceAsciiLimit:wide_>=config::PlaceWideLimit)) {clip();return;}
+            if(display_ && (pixels_+width>max_pixels_ ||
+               (ascii?ascii_>=config::PlaceAsciiLimit:wide_>=config::PlaceWideLimit))) {clip();return;}
             pixels_+=width;bytes_+=length;used+=length;
             if(ascii)++ascii_;else ++wide_;
             if(pixels_+placeEllipsisWidth(mode_)<=max_pixels_ && bytes_+3<capacity_)short_bytes_=bytes_;
@@ -47,10 +48,15 @@ public:
         data_[bytes_]='\0';if(more)clip();
     }
 private:
-    void clip() {bytes_=short_bytes_;std::memcpy(data_+bytes_,EllipsisUtf8,EllipsisBytes);bytes_+=EllipsisBytes;std::memset(data_+bytes_,0,capacity_-bytes_);clipped_=true;}
+    void clip() {
+        if(!display_)throw std::length_error("place names exceed reply capacity");
+        bytes_=short_bytes_;std::memcpy(data_+bytes_,EllipsisUtf8,EllipsisBytes);bytes_+=EllipsisBytes;
+        std::memset(data_+bytes_,0,capacity_-bytes_);clipped_=true;
+    }
     char* data_;size_t capacity_,bytes_=0,short_bytes_=0;
-    unsigned pixels_=0,ascii_=0,wide_=0;bool clipped_=false;
+    unsigned pixels_=0,ascii_=0,wide_=0;
     PlaceTextMode mode_;
     unsigned max_pixels_;
+    bool display_,clipped_=false;
 };
 } // namespace geoputer

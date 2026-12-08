@@ -1,0 +1,80 @@
+#pragma once
+#include "BleLogTypes.h"
+#include "BleLogBrowseTypes.h"
+#include "BleGeo.h"
+#include "../../Settings.h"
+#include "../common/RecordingSession.h"
+#include "../../task/storage/log/StorageLogSession.h"
+#include "../../utils/Task.h"
+#include <SPI.h>
+#include <atomic>
+
+namespace geoputer {
+
+struct BleLogWork {
+    LogAction action = LogAction::Start;
+    LogCommand command{};
+};
+
+class BleLogStorage final : public Task<BleLogWork,1>, private StorageObserver {
+public:
+    bool begin(const DatasetId& dataset, std::string_view language);
+    CardState card() const { return card_.load(); }
+    SdAccessSnapshot activity();
+    LogSnapshot snapshot() const { return session_.writer().snapshot(); }
+    LogError append(const LogCommand& command, uint32_t now) { return session_.writer().append(command,now); }
+    bool submit(const BleLogWork& work) { return inbox().send(work); }
+    bool receive(LogError& result) { return results_.receive(result); }
+    bool browse(const BleLogBrowseRequest& request) {
+        browse_cancelled_.store(false);
+        return browse_inbox_.send(request);
+    }
+    bool browseResult(BleLogBrowseReply& reply) { return browse_results_.receive(reply); }
+    void cancelBrowse() { browse_cancelled_.store(true); }
+    void flushInterval(unsigned seconds) { flush_ms_.store(seconds * 1000); }
+private:
+    void run() override;
+    CardState mount();
+    void sdBegin() override;
+    void sdEnd() override;
+    void cacheState(RgCacheState, bool) override {}
+
+    BleGeo geo_;
+    SPIClass spi_{FSPI};
+    StorageLogSession session_{this};
+    Queue<LogError,1> results_;
+    Queue<BleLogBrowseRequest,1> browse_inbox_;
+    Queue<BleLogBrowseReply,1> browse_results_;
+    std::atomic<bool> browse_cancelled_{false};
+    uint8_t drive_ = 0xff;
+    std::atomic<CardState> card_{CardState::Unknown};
+    std::atomic<uint32_t> flush_ms_{10000};
+    ShortLock activity_lock_;
+    SdAccessSnapshot activity_{};
+    unsigned sd_depth_ = 0;
+};
+
+class BleRecorder {
+public:
+    void begin(unsigned flush_seconds, bool gps_available, const DatasetId& dataset, std::string_view language);
+    void tick(const GpsSnapshot& gps, const Settings& settings, uint32_t now);
+    bool local(LogAction action, uint32_t target_session, bool clock_available);
+    LogControlResult setTarget(LogTarget target, uint32_t session, bool supplied, bool clock_available);
+    const BleLogView& view() const { return view_; }
+    bool available() const { return ready_; }
+    bool browse(const BleLogBrowseRequest& request) { return ready_ && storage_.browse(request); }
+    bool browseResult(BleLogBrowseReply& reply) { return storage_.browseResult(reply); }
+    void cancelBrowse() { storage_.cancelBrowse(); }
+private:
+    bool queue(LogAction action);
+    void complete(LogError result, const GpsSnapshot& gps, uint32_t now);
+
+    BleLogStorage storage_;
+    RecordingSession recorder_;
+    BleLogView view_{};
+    uint64_t file_session_ = 0;
+    uint32_t last_action_ = 0;
+    bool sent_ = false, ready_ = false;
+};
+
+} // namespace geoputer

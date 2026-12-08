@@ -7,9 +7,9 @@
 
 namespace geoputer {
 
-inline void drawSdAndBattery(ScreenPainter painter, BatteryStatus battery, bool active, bool unavailable) {
+inline void drawSdAndBattery(ScreenPainter painter, BatteryStatus battery, bool active, bool unavailable, bool show_sd=true) {
     auto& canvas = painter.canvas();
-    sd_icon::draw(canvas, active, unavailable);
+    if (show_sd) sd_icon::draw(canvas, active, unavailable);
     const uint16_t frame_color = battery.charge_known && battery.charging ? TFT_CYAN : TFT_WHITE;
     const uint16_t fill_color = battery.percent >= 0 && battery.percent <= 10 ? TFT_RED :
         battery.percent >= 0 && battery.percent <= 20 ? TFT_YELLOW : TFT_GREEN;

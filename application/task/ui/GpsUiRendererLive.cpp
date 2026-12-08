@@ -1,3 +1,4 @@
+#include "StartupScreen.h"
 #include "GpsUiScreens.h"
 #include "ScreenPainter.h"
 #include "LivePlaceLayout.h"
@@ -9,29 +10,44 @@
 
 namespace geoputer {
 
-void BootScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const Settings& settings) {
+void BootScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const Settings& settings, const StartupDisplay& startup) {
     const auto& data = model.data();
-    char line[64];
-    painter.text(4, SettingsLayout::HeaderTextY, "GEOPUTER", TFT_CYAN);
-    painter.text(76, SettingsLayout::HeaderTextY, "STARTUP", TFT_LIGHTGREY);
-    for (unsigned i = 0; i < BootStatus::Count; ++i) {
-        const auto& check = data.boot.checks[i];
-        const bool passed = check.state == BootCheckState::Passed;
-        const bool failed = check.state == BootCheckState::Failed;
-        const bool warning = check.state == BootCheckState::Warning;
-        const bool checking = check.state == BootCheckState::Checking;
-        const auto color = passed ? TFT_GREEN : failed ? TFT_RED : warning ? TFT_YELLOW : checking ? TFT_CYAN : TFT_DARKGREY;
-        const int y = 29 + i * 14;
-        painter.text(4, y, passed ? "[+]" : failed ? "[X]" : warning ? "[!]" : checking ? "[~]" : "[.]", color);
-        painter.text(36, y, bootItemName(i), color);
-        painter.text(156, y, check.detail[0] ? check.detail : "WAIT", color);
+    const auto& checks = data.boot.checks;
+    const auto& uart = checks[static_cast<unsigned>(BootItem::GPS)];
+    const auto& dataset = checks[static_cast<unsigned>(BootItem::Dataset)];
+    const auto* file = data.startupFile();
+    const std::string_view glc = file ? file->map : "";
+    const auto id = data.storage.selected_dataset.view();
+    const std::string_view language = file ? file->language : settings.wordbook_language;
+    const bool clock_checking = uart.state == BootCheckState::Pending || uart.state == BootCheckState::Checking;
+    const bool clock_known = !clock_checking && !data.boot.clock_waiting && startup.source != ClockSource::Unknown;
+    const unsigned rows = 8 + clock_known + (!id.empty() ? 1u : 0u) +
+                          (!language.empty() ? 1u : 0u) + StartupScreen::fileRows(glc);
+    StartupScreen screen(painter, "GPS LOGGER", startup, rows);
+    screen.check("DISPLAY", checks[static_cast<unsigned>(BootItem::Display)]);
+    screen.check("KEYBOARD", startup.keyboard_ready ? BootCheck{BootCheckState::Passed, "READY"} :
+                                                       BootCheck{BootCheckState::Failed, "ERROR"});
+    screen.check("NVS", checks[static_cast<unsigned>(BootItem::Settings)]);
+    screen.check("TASKS/Q", checks[static_cast<unsigned>(BootItem::Tasks)]);
+    StartupGps gps = StartupGps::Starting;
+    if (uart.state == BootCheckState::Failed) gps = StartupGps::Error;
+    else if (uart.state == BootCheckState::Passed) {
+        switch (data.gps.reception) {
+            case GpsReception::Waiting: gps = StartupGps::UartReady; break;
+            case GpsReception::NoData: gps = StartupGps::NoData; break;
+            case GpsReception::NoFix:
+            case GpsReception::Fix: gps = StartupGps::Receiving; break;
+            case GpsReception::Unavailable: gps = StartupGps::Error; break;
+        }
     }
-    if(data.boot.clock_waiting)std::snprintf(line,sizeof(line),"WAITING FOR GPS TIME");
-    else if(data.storage.dataset_failure.revision && !settings.dataset) formatDatasetRelease(data.storage.dataset_failure,line,sizeof(line));
-    else if(settings.dataset)std::snprintf(line,sizeof(line),"GPS:MESH  DATASET:ON");
-    else std::snprintf(line,sizeof(line),"GPS:MESH  DATASET:NONE");
-    painter.text(4,110,line,TFT_LIGHTGREY);
-
+    screen.check("GPS", startupGpsCheck(gps));
+    if (clock_checking) screen.check("CLOCK", {BootCheckState::Pending, "WAIT"});
+    else screen.clock(startup, data.boot.clock_waiting);
+    screen.check("SD", checks[static_cast<unsigned>(BootItem::SD)]);
+    screen.check("DATASET", dataset);
+    if (!id.empty()) screen.value("MAPSET", id);
+    if (!language.empty()) screen.value("WORDBOOK", language);
+    screen.file(glc);
 }
 
 void LivePlaceScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const Settings& settings) {

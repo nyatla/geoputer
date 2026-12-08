@@ -1,4 +1,5 @@
 // Compile the production MapView.cpp; hardware and synchronous peers are adapters.
+#include <HardwareSerial.h>
 #include "GpsApplication.h"
 #include "utils/Console.h"
 #include <vector>
@@ -7,6 +8,7 @@
 #include <cstdio>
 using namespace geoputer;
 namespace {
+UiFrameBuffer frame;
 ReadFileSlot backend_file;MapBuildJob backend(backend_file);map::CodeImageBuffer session_pixels{};map::MapSession session(session_pixels);
 std::vector<MessageKind> commands;
 bool reject_cancel=false,reject_request=false,reject_discard=false;
@@ -25,7 +27,8 @@ void acknowledgeScale(GpsApplication& app) {
 }
 void finish(GpsApplication& app) {
     if(backend.reading())backend.loaded(source(backend.info().request));
-    while(!backend.complete())backend.step();
+    for(unsigned step=0;step<256 && !backend.complete();++step)backend.step();
+    check(backend.complete(),"map worker did not complete the requested frame");
     app.completeMap(backend.info());
 }
 void deliver(GpsApplication& app) {
@@ -34,7 +37,7 @@ void deliver(GpsApplication& app) {
 }
 }
 namespace geoputer {
-USBCDC Console;
+ConsolePort Console;
 void GpsUiTask::run(){} void GpsTask::run(){} void GpsStorageTask::run(){}
 void GpsStorageTask::sdBegin(){} void GpsStorageTask::sdEnd(){} void GpsStorageTask::cacheState(RgCacheState,bool){}
 bool GpsApplication::callUi(UiRequest& request,SyncReturn& result) {
@@ -77,9 +80,11 @@ bool GpsApplication::awaitSyncResult(SyncSendResult sent,SyncReturn& result) {
 }
 }
 int main() {
-    GpsApplication app;check(app.results_.initialize() && app.storage_.initialize(),"initialize host queues");
+    GpsApplication app(frame,Serial1);check(app.results_.initialize() && app.storage_.initialize(),"initialize host queues");
+    app.storage_started_=true;
     app.screenResources().enter(ScreenGroup::Map);
     app.screen_=ScreenId::Map;app.generation_=7;app.data_.dataset.generation=1;app.data_.settings.dataset=1;
+    app.data_.dataset.state=PlaceState::Ready;
     app.data_.storage.card_state=CardState::Mounted;app.data_.gps.reception=GpsReception::Fix;
     app.data_.gps.fix={35.68,140.02,1000,true};app.data_.gps.sample_seq=1;
     app.ui_.model_.setScreen({ScreenId::Map,DisplayMode::View,7,app.data_,0,ActionResult::None});

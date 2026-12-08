@@ -66,7 +66,7 @@ void initializeSystemClock() {
             if (elapsed_ms < UINT64_MAX - snapshot.utc_epoch_ms) {
                 restored_utc = snapshot.utc_epoch_ms + elapsed_ms;
                 restored_ticks = ticks;
-                restored.synchronize(restored_utc, monotonicMicros());
+                restored.synchronize(restored_utc, monotonicMicros(), ClockSource::Rtc);
             }
         }
     }
@@ -80,10 +80,10 @@ void initializeSystemClock() {
 }
 
 namespace {
-bool applyUtc(uint64_t utc_epoch_ms, SystemClockMode expected_mode) {
+bool applyUtc(uint64_t utc_epoch_ms, SystemClockMode expected_mode, ClockSource source) {
     const uint64_t at = monotonicMicros();
     SystemClockState updated;
-    if (!updated.synchronize(utc_epoch_ms, at)) return false;
+    if (!updated.synchronize(utc_epoch_ms, at, source)) return false;
     ShortLock::Guard guard(clock_lock);
     if (clock_mode.load(std::memory_order_relaxed) != expected_mode) return false;
     state = updated;
@@ -95,7 +95,7 @@ bool applyUtc(uint64_t utc_epoch_ms, SystemClockMode expected_mode) {
 }
 
 bool synchronizeGpsClock(uint64_t utc_epoch_ms) {
-    return applyUtc(utc_epoch_ms,SystemClockMode::Gps);
+    return applyUtc(utc_epoch_ms,SystemClockMode::Gps,ClockSource::Gps);
 }
 
 void setSystemClockMode(SystemClockMode mode) {
@@ -108,17 +108,22 @@ SystemClockMode systemClockMode() { return clock_mode.load(std::memory_order_acq
 bool setManualClockLocal(const LocalDateTime& local) {
     uint64_t utc = 0;
     if (!localMinuteUtc(local, localUtcOffsetHours(), utc)) return false;
-    return applyUtc(utc,SystemClockMode::Manual);
+    return applyUtc(utc,SystemClockMode::Manual,ClockSource::Manual);
 }
 
 bool setGpsModeClockLocalFallback(const LocalDateTime& local) {
     uint64_t utc = 0;
     if (!localMinuteUtc(local, localUtcOffsetHours(), utc)) return false;
-    return applyUtc(utc,SystemClockMode::Gps);
+    return applyUtc(utc,SystemClockMode::Gps,ClockSource::Manual);
 }
 
 bool setManualClockFromGps(uint64_t utc_epoch_ms) {
-    return applyUtc(utc_epoch_ms,SystemClockMode::Manual);
+    return applyUtc(utc_epoch_ms,SystemClockMode::Manual,ClockSource::Gps);
+}
+
+ClockSource systemClockSource() {
+    ShortLock::Guard guard(clock_lock);
+    return state.source();
 }
 
 bool systemClockUtcNow(uint64_t& utc_epoch_ms) {

@@ -6,9 +6,11 @@
 
 namespace geoputer {
 
+struct StartupDisplay;
+
 class BootScreen {
 public:
-    static void draw(ScreenPainter&, const GpsUiModel&, const Settings&);
+    static void draw(ScreenPainter&, const GpsUiModel&, const Settings&, const StartupDisplay&);
     static void keyPressed(GpsUiModel&, UiKey key, bool physical_escape);
     static void appendShortcuts(const GpsUiModel&, UiShortcutGuide&, bool accepting);
 };

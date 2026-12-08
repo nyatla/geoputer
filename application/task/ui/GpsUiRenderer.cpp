@@ -6,7 +6,7 @@
 #include "ShortcutRenderer.h"
 #include "ResultDialog.h"
 #include "ScreenNavigation.h"
-#include "GpsControls.h"
+#include "GpsControlLayout.h"
 #include "../../LogReplay.h"
 #include "../../BuildInfo.h"
 #include "LicenseText.h"
@@ -66,24 +66,9 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
     auto detail_role = role;
     char target_detail[40]{};
     if (dialog.kind() == DialogKind::GpsControl) {
-        frame_.fillRect(8, 34, 224, 70, TFT_BLACK);
-        frame_.drawFastHLine(8, 34, 224, TFT_WHITE);
-        frame_.drawFastHLine(8, 103, 224, TFT_WHITE);
-        const char* title = japanese ? "GPS・記録の操作" : "GPS / Logger control";
-        font_.draw(frame_, (240-PixelFont::width(title, role))/2, 42, title, role, TFT_YELLOW);
-        const auto state = model.data().recording.state;
-        text(24, 64, state == RecordingState::Stopped ? "START LOG / GPS ACTIVE" :
-            state == RecordingState::Paused ? "STOP / RESUME LOG" : "STOP / PAUSE LOG", TFT_LIGHTGREY);
-        for (unsigned i = 0; i < dialog.choices(); ++i) {
-            const char* label = gpsControlLabel(gpsControlAction(state,i), japanese);
-            const int center = dialog.choices() == 1 ? 120 : 64 + i*112;
-            const int x = center - PixelFont::width(label, role)/2;
-            const auto color = !dialog.choiceEnabled(i) ? TFT_DARKGREY : dialog.choice() == i ? TFT_CYAN : TFT_WHITE;
-            font_.draw(frame_, x, 81, label, role, color);
-            if (dialog.choice() == i) frame_.drawFastHLine(x, 99, PixelFont::width(label, role), TFT_CYAN);
-        }
-        frame_.fillRect(0, 121, 240, 14, TFT_BLACK);
-
+        ScreenPainter painter{frame_,font_};
+        drawGpsControl(painter,dialog,model.data().recording.state,language);
+        frame_.fillRect(0,121,240,14,TFT_BLACK);
         return;
     }
     switch (dialog.kind()) {
@@ -121,9 +106,10 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
             accept = settingsLabel(language, SettingsLabel::Confirm);
             break;
         case DialogKind::EnterWifiMode:
+        case DialogKind::EnterBleMode:
         case DialogKind::EnterUsbMode:
             title = japanese ? "保存して再起動？" : "Save and restart?";
-            detail = dialog.actionEnabled() ? (dialog.kind()==DialogKind::EnterWifiMode?"Wi-Fi":"USB") : systemModeBlockText(model.data(), model.systemUsbMode(), language);
+            detail = dialog.actionEnabled() ? (dialog.kind()==DialogKind::EnterBleMode?"BLE":dialog.kind()==DialogKind::EnterWifiMode?"Wi-Fi":"USB") : systemModeBlockText(model.data(), model.systemUsbMode(), language);
             accept = japanese ? "再起動" : "Restart";
             break;
         case DialogKind::ClearDataset:
@@ -140,7 +126,7 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
             if(dialog.actionEnabled()) {detail=target_detail;detail_role=TextRole::UI;}
             else detail=datasetErrorText(datasetCacheBlock(model.data()),japanese);
             accept=japanese?"実行":"Run";break;
-        case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::RegenerateWifi: case DialogKind::DisconnectUsbForExport:
+        case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::ExitBleMode: case DialogKind::RegenerateWifi: case DialogKind::DisconnectUsbForExport:
         case DialogKind::GpsControl: case DialogKind::None: return;
     }
     // Details are either a 16-dot scope message, or an ASCII filename wrapped
@@ -175,7 +161,7 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
 
 }
 
-void GpsUiRenderer::draw(const GpsUiModel& model) {
+void GpsUiRenderer::draw(const GpsUiModel& model, const StartupDisplay& startup) {
     const auto content = model.snapshot();
     const auto& data = model.data();
     if (model.mode() == DisplayMode::Background) { display_.setBrightness(0); return; }
@@ -189,15 +175,15 @@ void GpsUiRenderer::draw(const GpsUiModel& model) {
     frame_.drawFastHLine(0, live ? LivePlaceLayout::FooterTop : 118, 240, live ? TFT_WHITE : TFT_DARKGREY);
 
 
-    drawBody(model, content, settings);
+    drawBody(model, content, settings, startup);
     present(model, content, settings.language);
 }
 
-void GpsUiRenderer::drawBody(const GpsUiModel& model, const UiSnapshot& content, const Settings& settings) {
+void GpsUiRenderer::drawBody(const GpsUiModel& model, const UiSnapshot& content, const Settings& settings, const StartupDisplay& startup) {
     ScreenPainter painter{frame_, font_};
     const auto& data = model.data();
     switch (content.screen) {
-        case ScreenId::Boot: BootScreen::draw(painter, model, settings); break;
+        case ScreenId::Boot: BootScreen::draw(painter, model, settings, startup); break;
         case ScreenId::LivePlace: LivePlaceScreen::draw(painter, model, settings); break;
         case ScreenId::Map: MapScreen::draw(painter, model); break;
         case ScreenId::GpsLogger: GpsLoggerScreen::draw(painter, model); break;
@@ -225,7 +211,7 @@ void GpsUiRenderer::present(const GpsUiModel& model,const UiSnapshot& content,Ui
         drawResult(frame_,font_,notice,language==UiLanguage::Japanese,model.resultTone());
     else if(model.confirming())drawDialog(model,content,language);
     drawShortcutGuide(frame_,font_,model.shortcutGuide());
-    drawHeaderStatus(model);
+    if (content.screen != ScreenId::Boot) drawHeaderStatus(model);
     frame_.pushSprite(0,0);
 }
 void GpsUiRenderer::drawRuntimeHeader(const GpsUiModel& model) {

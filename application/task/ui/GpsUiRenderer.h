@@ -4,6 +4,7 @@
 #include "PixelFont.h"
 #include "GpsUiModel.h"
 #include "../../Config.h"
+#include "../../StartupTypes.h"
 
 namespace geoputer {
 
@@ -11,10 +12,10 @@ class GpsUiRenderer {
 public:
     explicit GpsUiRenderer(M5GFX& display) : display_(display), frame_(&display), font_(display) {}
     bool begin(uint8_t color_depth = config::UiColorDepth, void* buffer = nullptr, size_t capacity = 0);
-    void draw(const GpsUiModel& model);
+    void draw(const GpsUiModel& model, const StartupDisplay& startup = {});
 
 private:
-    void drawBody(const GpsUiModel& model, const UiSnapshot& content, const Settings& settings);
+    void drawBody(const GpsUiModel& model, const UiSnapshot& content, const Settings& settings, const StartupDisplay& startup);
     void present(const GpsUiModel& model,const UiSnapshot& content,UiLanguage language);
     void drawRuntimeHeader(const GpsUiModel& model);
     void drawPlaybackHeader(const GpsUiModel& model);

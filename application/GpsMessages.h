@@ -7,6 +7,8 @@
 
 namespace geoputer {
 
+struct ScreenshotWrite;
+
 
 struct SyncReturn {
     MessageKind request_kind;
@@ -18,6 +20,7 @@ struct SyncReturn {
         GpsSnapshot gps;
         StorageSnapshot storage;
         map::BufferLease map_buffer;
+        StartupFile* startup_file;
     };
 };
 
@@ -41,6 +44,8 @@ union UiRequestPayload {
     alarm::AudioCommand audio;
 };
 union StorageRequestPayload {
+    ScreenshotWrite* screenshot;
+    StartupFile* startup_file;
     StorageCommand storage_command;
     ManualClockInput clock_hint;
     int8_t clock_offset_hours;

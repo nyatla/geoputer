@@ -1,3 +1,4 @@
+#include <HardwareSerial.h>
 #include "apps/common/ModeClockGate.h"
 #include "task/storage/SettingsStore.h"
 #include "utils/SystemClock.h"
@@ -13,6 +14,8 @@ int8_t local_offset = 9;
 SystemClockMode clock_mode = SystemClockMode::Gps;
 uint64_t clock_utc = 0;
 unsigned hint_saves = 0;
+unsigned settings_saves = 0;
+bool kept_dataset = false;
 
 void check(bool ok, const char* description) {
     if (!ok) throw std::runtime_error(description);
@@ -22,17 +25,22 @@ void check(bool ok, const char* description) {
 namespace geoputer {
 void GpsTask::run() {}
 bool SettingsStore::begin() { return ready_ = true; }
-SettingsState SettingsStore::load(Settings& value, DatasetId&) {
+SettingsState SettingsStore::load(Settings& value, DatasetId& id) {
     value.clock_mode = SystemClockMode::Manual;
+    value.dataset = 1;
+    id.assign("jp-n03-y2026-1");
+    std::strcpy(value.wordbook_language,"en");
     return SettingsState::Loaded;
 }
 bool SettingsStore::loadClockHint(ManualClockInput& value) {
     value = {2026,11,26,12,34};
     return true;
 }
-bool SettingsStore::save(const Settings& value, const DatasetId&) {
+bool SettingsStore::save(const Settings& value, const DatasetId& id) {
+    ++settings_saves;
     if (!store_save_ok) return false;
     saved_offset = value.utc_offset_hours;
+    kept_dataset = value.dataset && id.view()=="jp-n03-y2026-1" && std::strcmp(value.wordbook_language,"en")==0;
     return true;
 }
 bool SettingsStore::saveClockHint(const ManualClockInput&) { ++hint_saves; return true; }
@@ -45,7 +53,7 @@ bool setGpsModeClockLocalFallback(const LocalDateTime&) { return false; }
 }
 
 int main() {
-    ModeClockGate gate;
+    ModeClockGate gate(Serial1);
     check(gate.begin() && gate.startReception() && !gate.gps_started_ &&
           gate.view().required && gate.view().hint_valid, "manual boot opens the gate with a candidate");
     const ModeClockAction acquire{{},-5,ModeClockCommand::AcquireGps};
@@ -86,5 +94,28 @@ int main() {
           gate.ready() && clock_utc==GpsUtc+50 && clock_mode==SystemClockMode::Manual &&
           saved_offset==-5 && local_offset==-5 && hint_saves==0 && gate.view().hint.minute==34,
           "fresh time without a fix preserves milliseconds and the manual input candidate");
-    std::puts("PASS: one-shot GPS clock gate freshness, timeout, cancellation and UTC adoption");
+
+    const auto previous_saves = settings_saves;
+    check(gate.saveSetting(SettingId::Brightness,defaultSettings().brightness) &&
+          settings_saves==previous_saves,"unchanged value does not write NVS");
+    store_save_ok = false;
+    check(!gate.saveSetting(SettingId::UtcOffset,3) && local_offset==-5 &&
+          gate.settings().utc_offset_hours==-5,"failed save leaves the live setting alone");
+    store_save_ok = true;
+    check(gate.saveSetting(SettingId::UtcOffset,3) && local_offset==-9 && kept_dataset,
+          "successful save applies the offset and preserves the selected dataset and Wordbook");
+    check(!gate.execute(acquire) && gate.executeRuntime(acquire) && gate.executeRuntime(cancel),
+          "a resolved boot clock only accepts further one-shot requests through runtime settings");
+    const auto before_recording = clock_utc;
+    const auto before_acquire_saves = settings_saves;
+    check(gate.executeRuntime(acquire) && gate.cancelAcquisition() && !gate.cancelAcquisition(),
+          "starting a log can cancel a pending runtime acquisition once");
+    host_tick += 100;
+    gate.gps_clock_.publish({GpsUtc + 60000,host_tick,6});
+    check(!gate.poll() && gate.view().acquisition==ClockAcquireState::Idle &&
+          clock_utc==before_recording && settings_saves==before_acquire_saves,
+          "GPS time delivered after the logger cancels must not change system time or timezone");
+    check(gate.saveSetting(SettingId::ClockMode,0) && clock_mode==SystemClockMode::Gps &&
+          !gate.executeRuntime(acquire),"automatic synchronization disables manual clock operations");
+    std::puts("PASS: clock gate acquisition, runtime settings and dataset preservation");
 }

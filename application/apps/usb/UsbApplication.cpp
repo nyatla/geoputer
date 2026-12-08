@@ -1,22 +1,35 @@
 #include "UsbApplication.h"
 #include <Arduino.h>
 #include <tusb.h>
+#include "../../BootStatus.h"
 namespace geoputer {
 bool UsbApplication::beginClock(){
  if(!clock_.begin())return false;
- clock_.startReception(); // A failed receiver leaves manual clock entry available.
- data_.settings={clock_.settings().language,static_cast<uint8_t>(Brightnesses[clock_.settings().brightness])};
- data_.clock=clock_.view();
+ data_.settings=panelSettings(clock_.settings());
  if(!events_.initialize()||!results_.initialize()||!ui_.initialize()||!ui_.start("UsbUI",8192,1))return false;
+ storage_started_=storage_.initialize()&&storage_.start("UsbStorage",12288,1);
+ clock_.startReception(); // A failed receiver leaves manual clock entry available.
+ data_.clock=clock_.view();
+ data_.clock.tasks_ready=storage_started_;
+ data_.clock.phase=StartupPhase::Hardware;
  Channels::UiRequest ui{};ui.kind=MessageKind::SetUiScreen;ui.data=data_;Channels::Result result{};
  return call(TaskId::UI,ui_.inbox(),ui,result)&&result.status==OperationStatus::Ok;
 }
 bool UsbApplication::beginMode(){
- if(!storage_started_){if(!storage_.initialize()||!storage_.start("UsbStorage",12288,1))return false;storage_started_=true;}
- Channels::StorageRequest request{};request.kind=MessageKind::InitializeStorage;Channels::Result result{};
- if(!call(TaskId::Storage,storage_.inbox(),request,result)||result.status!=OperationStatus::Ok)return false;
- apply(result.storage);
  data_.clock.required=false;
+ data_.clock.phase=StartupPhase::Checks;
+ if(!publish())return false;
+ if(!storage_started_){if(!storage_.initialize()||!storage_.start("UsbStorage",12288,1))return false;storage_started_=true;data_.clock.tasks_ready=true;}
+ Channels::StorageRequest request{};request.kind=MessageKind::InitializeStorage;Channels::Result result{};
+ if(data_.storage.revision==0){
+  if(!call(TaskId::Storage,storage_.inbox(),request,result)||result.status!=OperationStatus::Ok)return false;
+  apply(result.storage);
+ }
+ data_.clock.phase=StartupPhase::Complete;
+ if(!publish())return false;
+ vTaskDelay(pdMS_TO_TICKS(data_.storage.usb.ready ?
+                         BootStatus::NormalHoldMs : BootStatus::IssueHoldMs));
+ data_.clock.phase=StartupPhase::Running;
  dirty_=true; // The mode loop publishes this change and retries on failure.
  // The host sees media only after the clock and SD initialization are complete.
  vTaskDelay(pdMS_TO_TICKS(150));tud_connect();
@@ -52,6 +65,7 @@ ActionResult UsbApplication::executeAction(Channels::Result& reply,bool clock_on
   if(!clock_only)return ActionResult::Rejected;
   const bool applied=clock_.execute(action.clock);
   data_.clock=clock_.view();
+  data_.clock.tasks_ready=storage_started_;
   return applied?ActionResult::Applied:ActionResult::Rejected;
  }
  if(clock_only)return ActionResult::Rejected;
@@ -75,9 +89,10 @@ ActionResult UsbApplication::executeAction(Channels::Result& reply,bool clock_on
  return ActionResult::Applied;
 }
 void UsbApplication::runClockOnce(){
+ if(data_.clock.phase==StartupPhase::Hardware){data_.clock.phase=StartupPhase::Clock;dirty_=true;}
  drain();
  serviceUi(true);
- if(!ui_changed_ && clock_.poll()){data_.clock=clock_.view();dirty_=true;}
+ if(!ui_changed_ && clock_.poll()){data_.clock=clock_.view();data_.clock.tasks_ready=storage_started_;dirty_=true;}
 }
 void UsbApplication::runOnce(){drain();if(data_.storage.restart_ready){publish();tud_disconnect();vTaskDelay(pdMS_TO_TICKS(150));ESP.restart();return;}
  if(need_list_&&!data_.storage.busy){need_list_=false;Channels::StorageRequest request{};request.kind=MessageKind::ListLogs;request.command.action=UsbActionKind::List;Channels::Result result{};if(call(TaskId::Storage,storage_.inbox(),request,result))apply(result.storage);}

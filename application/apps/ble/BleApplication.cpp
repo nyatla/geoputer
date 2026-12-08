@@ -1,0 +1,236 @@
+#include "BleApplication.h"
+
+#include <Arduino.h>
+#include "../../utils/Console.h"
+#include "../../utils/SystemClock.h"
+#include "../../BootStatus.h"
+
+namespace geoputer {
+
+bool BleApplication::beginClock() {
+    if (!clock_.begin()) return false;
+    updateSettingsView();
+    if (!events_.initialize() || !results_.initialize() || !ui_.initialize() || !ui_.start("BleUI",8192,1)) return false;
+    gps_started_ = clock_.startLiveReception(gps_);
+    if (!gps_started_) data_.ble.gps = GpsReception::Unavailable;
+    updateClockView(StartupPhase::Hardware);
+    BleChannels::UiRequest request{};
+    request.kind = MessageKind::SetUiScreen;
+    request.data = data_;
+    BleChannels::Result reply{};
+    return call(request, reply);
+}
+
+void BleApplication::updateSettingsView() {
+    const auto& settings = clock_.settings();
+    data_.settings = panelSettings(settings);
+    for (unsigned row = 0; row < BleClockRow; ++row)
+        data_.choices[row] = settingValue(settings, static_cast<unsigned>(bleSetting(row)));
+}
+
+void BleApplication::updateClockView(StartupPhase phase) {
+    data_.clock = clock_.view();
+    data_.clock.phase = phase;
+    data_.clock.tasks_ready = true;
+    if (phase == StartupPhase::Running) data_.clock.required = false;
+}
+
+void BleApplication::updateRecordingView() {
+    const auto& log = recorder_.view();
+    auto& current = data_.recording;
+    uint8_t actions = 0;
+    for (const auto action : {LogAction::Start,LogAction::Pause,LogAction::Resume,LogAction::Stop})
+        if (log.allowed(action)) actions |= 1u << unsigned(action);
+    const auto error = log.error != LogError::None ? log.error : log.log.error;
+    const auto can_restart = log.stopped();
+    if (!can_restart && clock_.cancelAcquisition()) {
+        updateClockView(StartupPhase::Running);
+        dirty_ = true;
+    }
+    if (log.session_id != current.session || log.recording.state != current.state || actions != current.actions ||
+        error != current.error || can_restart != current.can_restart || log.stopping != current.stopping ||
+        data_.storage.card != log.card || data_.storage.sd.revision != log.sd.revision) {
+        current = {log.session_id,log.recording.state,actions,error,can_restart,log.stopping};
+        data_.storage.card = log.card;
+        data_.storage.sd = log.sd;
+        dirty_ = true;
+    }
+}
+
+bool BleApplication::beginMode() {
+    data_.clock.required = false;
+    data_.clock.phase = StartupPhase::Complete;
+    if (!publish()) return false;
+    vTaskDelay(pdMS_TO_TICKS(BootStatus::NormalHoldMs));
+    data_.clock.phase = StartupPhase::Running;
+    clock_only_ = false;
+    recorder_.begin(FlushIntervals[clock_.settings().flush_interval],gps_started_,clock_.dataset(),clock_.settings().wordbook_language);
+    const auto before = ESP.getFreeHeap();
+    const bool started = stack_.begin({&location_, &nus_});
+    data_.ble.phase = stack_.phase();
+    dirty_ = true;
+    Console.printf("[BLE] init=%s heap_before=%u heap=%u min=%u largest=%u\n",
+                   started ? "OK" : "ERROR", before, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+    // Keep the local UI usable if BLE fails, including the operation to exit the mode.
+    return true;
+}
+
+bool BleApplication::call(BleChannels::UiRequest& request, BleChannels::Result& result) {
+    if (sync_.sendSync(TaskId::UI,ui_.inbox(),request,pdMS_TO_TICKS(50)) != SyncSendResult::AwaitingResult) return false;
+    while (sync_.receiveSyncResult(result,pdMS_TO_TICKS(50)) != SyncReceiveResult::Returned) {
+        drainEvents();
+        vTaskDelay(1);
+    }
+    return result.status == OperationStatus::Ok;
+}
+
+void BleApplication::drainEvents() {
+    BleChannels::Event event{};
+    while (events_.receive(event)) ui_changed_ = true;
+}
+
+bool BleApplication::publish(uint32_t processed, ActionResult result) {
+    BleChannels::UiRequest request{};
+    request.kind = MessageKind::UpdateUiContent;
+    request.data = data_;
+    request.processed = processed;
+    request.result = result;
+    BleChannels::Result reply{};
+    if (!call(request, reply)) return false;
+    dirty_ = false;
+    return true;
+}
+
+ActionResult BleApplication::execute(const BleAction& action) {
+    const auto completeClock = [this](bool applied, StartupPhase phase) {
+        updateClockView(phase);
+        updateSettingsView();
+        return applied ? ActionResult::Applied : ActionResult::Rejected;
+    };
+    if (clock_only_) {
+        if (action.kind != BleActionKind::Clock) return ActionResult::Rejected;
+        return completeClock(clock_.execute(action.clock), StartupPhase::Clock);
+    }
+    switch (action.kind) {
+        case BleActionKind::Clock: {
+            if (!recorder_.view().stopped()) return ActionResult::Rejected;
+            const bool applied = clock_.executeRuntime(action.clock);
+            if (applied && action.clock.command == ModeClockCommand::SetLocal) ++clock_revision_;
+            return completeClock(applied, StartupPhase::Running);
+        }
+        case BleActionKind::SaveSetting:
+            if (!bleSettingSupported(action.setting_row) ||
+                !clock_.saveSetting(bleSetting(action.setting_row), action.choice)) return ActionResult::Rejected;
+            updateClockView(StartupPhase::Running);
+            updateSettingsView();
+            return ActionResult::Applied;
+        case BleActionKind::Exit:
+            if (restart_ || !recorder_.view().stopped() || action.mode >= BootMode::BleRemote || !saveBootMode(action.mode))
+                return ActionResult::Rejected;
+            restart_ = true;
+            return ActionResult::Applied;
+        case BleActionKind::Logging: {
+            if (restart_ || !recorder_.local(action.log_action,action.log_session,clock_.ready()))
+                return ActionResult::Rejected;
+            updateRecordingView();
+            return ActionResult::Applied;
+        }
+        case BleActionKind::None:
+            return ActionResult::Rejected;
+    }
+    return ActionResult::Rejected;
+}
+
+void BleApplication::serviceUi(TickType_t idle_wait) {
+    drainEvents();
+    if (receipt_.process<BleChannels::Result>(ui_changed_,
+            [this](BleChannels::Result& reply) {
+                BleChannels::UiRequest request{};
+                request.kind = MessageKind::GetUiContent;
+                return call(request, reply);
+            },
+            [this](BleChannels::Result& reply) { return execute(reply.action); },
+            [this](uint32_t id, ActionResult result) { return publish(id, result); })) return;
+    if (dirty_) publish();
+    else {
+        BleChannels::Event event{};
+        if (events_.receive(event,idle_wait)) ui_changed_ = true;
+    }
+}
+
+void BleApplication::runClockOnce() {
+    if (data_.clock.phase == StartupPhase::Hardware) {
+        data_.clock.phase = StartupPhase::Clock;
+        dirty_ = true;
+    }
+    if (clock_.poll()) {
+        updateClockView(StartupPhase::Clock);
+        updateSettingsView();
+        dirty_ = true;
+    }
+    serviceUi();
+}
+
+void BleApplication::runOnce() {
+    auto& capture = ui_.frameBuffer().screenshot;
+    if (capture.pending()) capture.complete(ScreenshotResult::Unsupported);
+    const auto now = taskTimeMs();
+    if (data_.clock.acquisition == ClockAcquireState::Waiting && clock_.poll()) {
+        updateClockView(StartupPhase::Running);
+        if (data_.clock.acquisition == ClockAcquireState::Applied) ++clock_revision_;
+        updateSettingsView();
+        dirty_ = true;
+    }
+    stack_.poll(now);
+    const auto connection = stack_.state();
+    auto gps = gps_.read();
+    if (!gps_started_) gps.reception = GpsReception::Unavailable;
+    recorder_.tick(gps,clock_.settings(),taskTimeMs());
+    updateRecordingView();
+    auto& state = data_.ble;
+    const auto reception = gps.reception;
+    const bool subscribed = connection.authenticated && location_.subscribed();
+    if (state.phase != stack_.phase() || state.gps != reception ||
+        state.passkey != connection.passkey || state.subscribed != subscribed) {
+        state = {stack_.phase(), reception, connection.passkey, subscribed};
+        dirty_ = true;
+        Console.printf("[BLE] phase=%u subscribed=%u gps=%s heap=%u min=%u largest=%u\n",
+                       static_cast<unsigned>(state.phase), subscribed, gpsReceptionName(reception),
+                       ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+    }
+    if (subscribed) location_.publish(gps, connection, now);
+    uint64_t utc = UINT64_MAX;
+    if (connection.authenticated) systemClockUtcNow(utc);
+    requests_.poll(nus_, {clock_.settings(),gps,ui_.batterySample(),utc,taskTimeMs(),clock_revision_,&recorder_.view(),this,
+        [](void* owner, LogTarget target, uint32_t id, bool supplied, bool clock_valid) {
+            auto& self = *static_cast<BleApplication*>(owner);
+            if (self.restart_) return LogControlResult{LogControlError::Busy,0};
+            const auto result = self.recorder_.setTarget(target,id,supplied,clock_valid);
+            self.updateRecordingView();
+            return result;
+        },
+        [](void* owner, const BleLogBrowseRequest& request) {
+            return static_cast<BleApplication*>(owner)->recorder_.browse(request);
+        },
+        [](void* owner, BleLogBrowseReply& reply) {
+            return static_cast<BleApplication*>(owner)->recorder_.browseResult(reply);
+        },
+        [](void* owner) { static_cast<BleApplication*>(owner)->recorder_.cancelBrowse(); },
+        recorder_.available(),
+        [](void* owner) {
+            auto& self = *static_cast<BleApplication*>(owner);
+            if (self.recorder_.view().stopped()) {
+                self.restart_ = true;
+                // Allow the queued final notification to leave before stopping BLE.
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
+        }, recorder_.available()});
+    serviceUi(requests_.transferring() ? 1 : pdMS_TO_TICKS(25));
+    if (restart_) {
+        stack_.stop();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        ESP.restart();
+    }
+}
+
+} // namespace geoputer

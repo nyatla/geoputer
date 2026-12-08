@@ -10,9 +10,10 @@ namespace geoputer {
 
 class GpsUiTask final : public Task<UiRequest, 1> {
 public:
-    GpsUiTask(Queue<AppNotification, 8>& notifications, Queue<ReturnMessage, 1>& results)
-        : notifications_(notifications), results_(results) {}
+    GpsUiTask(Queue<AppNotification, 8>& notifications, Queue<ReturnMessage, 1>& results, UiFrameBuffer& frame)
+        : notifications_(notifications), results_(results), frame_buffer_(frame) {}
 
+    UiFrameBuffer& frameBuffer() { return frame_buffer_; }
     void setPowerMode(BootMode mode){power_manager_.configure(power::Level::None,mode);}
 
 protected:
@@ -25,8 +26,7 @@ private:
 
     Queue<AppNotification, 8>& notifications_;
     Queue<ReturnMessage, 1>& results_;
-    // GpsUiTask has application lifetime; this framebuffer never occupies task stack.
-    UiFrameBuffer frame_buffer_;
+    UiFrameBuffer& frame_buffer_;
     GpsUiModel model_;
     power::PowerManager power_manager_;
     AudioOutput audio_;

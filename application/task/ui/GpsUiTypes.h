@@ -89,6 +89,21 @@ struct NoUiDisplayData {};
 template<bool IsUi>
 struct UiPageState : UiState, std::conditional_t<IsUi, UiPlaceText, NoUiDisplayData> {
     void clearPage() { page_kind_ = PageKind::None; }
+    StartupFile* beginStartupFile() {
+        if constexpr (IsUi) {
+            if (page_kind_ != PageKind::None) return nullptr;
+            new (&page_.startup) StartupFile{};
+            page_kind_ = PageKind::Startup;
+            return &page_.startup;
+        }
+        return nullptr;
+    }
+    const StartupFile* startupFile() const {
+        if constexpr (IsUi) {
+            if (page_kind_ == PageKind::Startup && boot.file_ready) return &page_.startup;
+        }
+        return nullptr;
+    }
     bool hasBrowse() const { return page_kind_ == PageKind::Browse; }
     bool hasDatasets() const { return IsUi && page_kind_ == PageKind::Datasets; }
     const LogBrowserView& browse() const { return hasBrowse() ? page_.browse : EmptyBrowse; }
@@ -115,11 +130,12 @@ struct UiPageState : UiState, std::conditional_t<IsUi, UiPlaceText, NoUiDisplayD
     }
 
 private:
-    enum class PageKind : uint8_t { None, Browse, Datasets };
+    enum class PageKind : uint8_t { None, Browse, Datasets, Startup };
     struct NoDatasetPage {};
     union PageData {
         LogBrowserView browse;
         std::conditional_t<IsUi, DatasetView, NoDatasetPage> datasets;
+        std::conditional_t<IsUi, StartupFile, NoDatasetPage> startup;
         constexpr PageData() : browse{} {}
     } page_{};
     PageKind page_kind_ = PageKind::None;

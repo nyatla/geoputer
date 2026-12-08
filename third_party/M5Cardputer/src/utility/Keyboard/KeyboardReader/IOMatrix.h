@@ -6,7 +6,6 @@
 #pragma once
 #include "KeyboardReader.h"
 #include <Arduino.h>
-#include <vector>
 
 struct Chart_t {
     uint8_t value;
@@ -26,11 +25,11 @@ public:
     void update() override;
 
 private:
-    const std::vector<int> output_list = {8, 9, 11};
-    const std::vector<int> input_list  = {13, 15, 3, 4, 5, 6, 7};
+    static constexpr int output_list[] = {8, 9, 11};
+    static constexpr int input_list[] = {13, 15, 3, 4, 5, 6, 7};
 
-    const Chart_t X_map_chart[7] = {{1, 0, 1}, {2, 2, 3}, {4, 4, 5}, {8, 6, 7}, {16, 8, 9}, {32, 10, 11}, {64, 12, 13}};
+    static constexpr Chart_t X_map_chart[7] = {{1, 0, 1}, {2, 2, 3}, {4, 4, 5}, {8, 6, 7}, {16, 8, 9}, {32, 10, 11}, {64, 12, 13}};
 
-    void set_output(const std::vector<int>& pinList, uint8_t output);
-    uint8_t get_input(const std::vector<int>& pinList);
+    void set_output(uint8_t output);
+    uint8_t get_input();
 };

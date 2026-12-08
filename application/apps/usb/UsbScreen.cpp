@@ -18,7 +18,6 @@ void UsbScreen::draw(ScreenPainter& painter, const UsbUiModel& model) {
     };
     constexpr int header_y=SettingsLayout::HeaderTextY;
     painter.text(4,header_y,page==UsbPage::Menu?"USB":"EXPORT");
-    painter.canvas().drawFastHLine(0,118,240,TFT_DARKGREY);
     char line[80];
     if(page==UsbPage::Menu) {
         const char* state=!usb.ready?"NO SD":usb.io_error?"SD ERROR":"SD READY";
@@ -26,8 +25,7 @@ void UsbScreen::draw(ScreenPainter& painter, const UsbUiModel& model) {
         large(12,31,ja?(usb.ejected?"取り外し済み":usb.connected?"接続中":"未接続"):
                        (usb.ejected?"Safely ejected":usb.connected?"PC connected":"Not connected"),
               usb.connected&&!usb.ejected?TFT_GREEN:TFT_YELLOW);
-        if(data.message[0]){std::snprintf(line,sizeof(line),"%.28s",data.message);painter.text(12,53,line,TFT_RED);}
-        else painter.text(12,53,"GPX / KML / CSV",TFT_LIGHTGREY);
+        painter.text(12,53,"GPX / KML / CSV",TFT_LIGHTGREY);
         painter.text(4,selected?100:76,">",TFT_CYAN);
         large(20,72,ja?"ログを書き出す":"Export logs",!usb.ready?TFT_DARKGREY:!selected?TFT_CYAN:TFT_WHITE);
         painter.childMarker(72,!usb.ready?TFT_DARKGREY:!selected?TFT_CYAN:TFT_WHITE);

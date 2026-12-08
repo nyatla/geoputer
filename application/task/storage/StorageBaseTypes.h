@@ -3,7 +3,11 @@
 namespace geoputer {
 enum class SettingsState : uint8_t { Unavailable, Defaults, Loaded, Invalid, Saving, Saved, Failed };
 enum class CardState : uint8_t { Unknown, NoCard, Mounted, Unmounted, Unsupported, Failed, NeedsSetup };
-enum class StorageOperation : uint8_t { None, SaveSettings, Remount, Unmount, Format, EnterUsbMode, ExitUsbMode, EnterWifiMode, ExitWifiMode, RegenerateWifi, PrepareDirectories };
+enum class StorageOperation : uint8_t { None, SaveSettings, Remount, Unmount, Format, EnterUsbMode, ExitUsbMode, EnterWifiMode, ExitWifiMode, RegenerateWifi, PrepareDirectories, EnterBleMode };
+inline constexpr bool entersAlternateMode(StorageOperation operation) {
+    return operation == StorageOperation::EnterUsbMode || operation == StorageOperation::EnterWifiMode ||
+           operation == StorageOperation::EnterBleMode;
+}
 inline const char* cardStateName(CardState state) {
     switch (state) {
         case CardState::Unknown: return "WAITING";

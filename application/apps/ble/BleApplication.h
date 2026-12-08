@@ -1,0 +1,49 @@
+#pragma once
+
+#include "BleUi.h"
+#include "LocationService.h"
+#include "NusRequests.h"
+#include "BleRecorder.h"
+#include "../common/ModeClockGate.h"
+#include "../common/PanelActionReceipt.h"
+
+namespace geoputer {
+
+class BleApplication {
+public:
+    BleApplication(UiFrameBuffer& frame, HardwareSerial& gps_uart) : ui_(events_,results_,frame), clock_(gps_uart) {}
+    bool beginClock();
+    bool clockReady() const { return clock_.ready(); }
+    bool beginMode();
+    void runClockOnce();
+    void runOnce();
+
+private:
+    bool call(BleChannels::UiRequest& request, BleChannels::Result& result);
+    void drainEvents();
+    bool publish(uint32_t processed = 0, ActionResult result = ActionResult::None);
+    void serviceUi(TickType_t idle_wait=pdMS_TO_TICKS(25));
+    void updateSettingsView();
+    void updateClockView(StartupPhase phase);
+    void updateRecordingView();
+    ActionResult execute(const BleAction& action);
+
+    BleChannels::Events events_;
+    BleChannels::Results results_;
+    BleChannels::Sync sync_{results_};
+    BleUiTask ui_;
+    PanelActionReceipt receipt_{};
+    GpsSnapshotSlot gps_{};
+    ModeClockGate clock_;
+    ble::BleStack stack_{};
+    ble::LocationService location_{stack_};
+    ble::NusService nus_{stack_};
+    ble::NusRequests requests_;
+    BleRecorder recorder_;
+    BleUiData data_{};
+    uint32_t clock_revision_ = 0;
+    bool clock_only_ = true, gps_started_ = false, dirty_ = false, ui_changed_ = false;
+    bool restart_ = false;
+};
+
+} // namespace geoputer

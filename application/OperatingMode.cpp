@@ -6,13 +6,13 @@ namespace geoputer {
 
 bool GpsApplication::operateBootMode(const UiAction& action) {
     if (!action.confirmed || storage_operation_id_ || gpsState().dataset_applying_) return false;
-    if (!usbEntryAllowed(data_) || gpsState().log_control_.kind != ActionKind::None) {
+    if (!usbEntryAllowed(data_) || gpsState().recorder_.control().id) {
         notifyError("STOP LOGGER FIRST"); return false;
     }
     StorageRequest request{}; request.kind = MessageKind::OperateStorage;
     auto& command = request.payload.storage_command;
     command.operation = action.storage_operation;
-    if(command.operation!=StorageOperation::EnterUsbMode && command.operation!=StorageOperation::EnterWifiMode)return false;
+    if(!entersAlternateMode(command.operation))return false;
     if (command.operation != action.storage_operation) return false;
     command.confirmed = true; command.operation_id = action.action_id;
     SyncReturn result{};

@@ -6,7 +6,8 @@
 namespace geoputer {
 class UsbApplication {
 public:
- UsbApplication():sync_(results_),ui_(events_,results_),storage_(events_,results_){}
+ UsbApplication(UiFrameBuffer& frame,HardwareSerial& gps_uart)
+  : sync_(results_),ui_(events_,results_,frame),storage_(events_,results_),clock_(gps_uart){}
  bool beginClock();bool clockReady()const{return clock_.ready();}bool beginMode();void runClockOnce();void runOnce();
 private:
  using Channels=UsbChannels;
@@ -22,7 +23,7 @@ private:
  ActionResult executeAction(Channels::Result& reply, bool clock_only);
  Channels::Events events_;Channels::Results results_;Channels::Sync sync_;
  UsbUiTask ui_;UsbStorageTask storage_;UsbUiData data_{};
- ModeClockGate clock_{};
+ ModeClockGate clock_;
  bool storage_started_=false;
  bool ui_changed_=false,dirty_=false;
  bool need_list_=false;

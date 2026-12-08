@@ -16,35 +16,35 @@ Keyboard_Class::Keyboard_Class(std::size_t max_keys)
     : _max_keys(std::min(max_keys, KeyboardReader::PhysicalKeyCount)),
       _is_caps_locked(false), _last_key_size(0)
 {
-    _keys_state_buffer.modifier_keys.reserve(std::min(_max_keys, std::size_t{8}));
-    _keys_state_buffer.hid_keys.reserve(_max_keys);
-    _keys_state_buffer.word.reserve(_max_keys);
 }
 
 void Keyboard_Class::begin()
 {
     auto board_type = M5.getBoard();
-    _keyboard_reader.reset();
-
-    // Reader injection based on board type
     if (board_type == m5::board_t::board_M5Cardputer) {
-        _keyboard_reader = std::make_unique<IOMatrixKeyboardReader>(_max_keys);
+        begin(std::make_unique<IOMatrixKeyboardReader>(_max_keys));
     } else if (board_type == m5::board_t::board_M5CardputerADV) {
-        _keyboard_reader = std::make_unique<TCA8418KeyboardReader>(-1, _max_keys);
+        begin(std::make_unique<TCA8418KeyboardReader>(-1, _max_keys));
     } else {
         printf("[error] Keyboard: Unsupported board type: %d\n", (int)board_type);
-        _keyboard_reader = std::make_unique<KeyboardReader>(_max_keys);
+        begin(std::unique_ptr<KeyboardReader>{});
     }
-
-    _keyboard_reader->begin();
 }
 
 void Keyboard_Class::begin(std::unique_ptr<KeyboardReader> reader)
 {
-    // Reject an incompatible injected reader before it can grow state vectors.
     if (reader && reader->maxKeys() > _max_keys) return;
-    _keyboard_reader = std::move(reader);
+    _owned_reader = std::move(reader);
+    _keyboard_reader = _owned_reader.get();
     if (_keyboard_reader) _keyboard_reader->begin();
+}
+
+void Keyboard_Class::begin(KeyboardReader& reader)
+{
+    if (reader.maxKeys() > _max_keys) return;
+    if (&reader != _owned_reader.get()) _owned_reader.reset();
+    _keyboard_reader = &reader;
+    _keyboard_reader->begin();
 }
 
 uint8_t Keyboard_Class::getKey(Point2D_t keyCoor)

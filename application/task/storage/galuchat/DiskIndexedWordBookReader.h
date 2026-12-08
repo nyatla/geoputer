@@ -17,8 +17,13 @@ public:
                              const PlaceDisplayFormat& format,WordBookWorkspace& scratch,
                              BorrowedReadBuffer* work,PlaceTextMode mode=PlaceTextMode::Japanese16) const;
     unsigned pathDepth()const;
+    uint32_t recordCount()const;
+    // Consecutive NUL-terminated UTF-8 hierarchy components in parent-first order.
+    unsigned readNames(uint32_t code,char* output,size_t capacity,WordBookWorkspace& scratch,BorrowedReadBuffer* work) const;
 private:
     DatasetWordBookIndex info_;
     ScopedReaderSource book_,index_;
 };
+void formatIndexedPlaceNames(const char* names,unsigned depth,char (&lines)[2][config::PlaceCachedLineBytes],
+                            const PlaceDisplayFormat& format,PlaceTextMode mode);
 } // namespace geoputer

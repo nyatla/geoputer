@@ -18,7 +18,7 @@ bool GpsUiModel::canExportLog() const {
 
 void GpsUiModel::openGpsControls() {
     gps_dialog_state_ = data_.recording.state;
-    dialog_.openActions(DialogKind::GpsControl, gpsControlChoices(data_), gpsControlDefault(gps_dialog_state_));
+    dialog_.openActions(DialogKind::GpsControl, gpsControlChoices(gps_dialog_state_), gpsControlDefault(gps_dialog_state_));
     updateDialogState();
     changed();
 }

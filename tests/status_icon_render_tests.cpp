@@ -6,6 +6,7 @@
 #include "task/ui/SdCardIcon.h"
 #include "task/ui/ScreenPainter.h"
 #include "apps/common/PanelRenderer.h"
+#include "apps/ble/BleUi.h"
 #include "task/ui/GpsControls.h"
 #include "task/ui/PlacePresentation.h"
 #include "task/ui/EscapeIcon.h"
@@ -56,13 +57,13 @@ void sdAvailability(int depth) {
     gps_data.settings=defaultSettings();
     gps_data.storage.sd={1,1,true};
     GpsUiModel model;
-    check(model.setScreen({ScreenId::Boot,DisplayMode::View,1,gps_data,0,ActionResult::None})==
-          OperationStatus::Ok,"GPS boot screen opens with unknown card state");
+    check(model.setScreen({ScreenId::LivePlace,DisplayMode::View,1,gps_data,0,ActionResult::None})==
+          OperationStatus::Ok,"GPS live screen opens with unknown card state");
     for(auto state:{CardState::Unknown,CardState::Mounted,CardState::NoCard,CardState::Unmounted,
                     CardState::Unsupported,CardState::Failed,CardState::NeedsSetup,CardState::Mounted}) {
         gps_data.storage.card_state=state;
         check(model.updateContent({DisplayMode::View,1,gps_data,0,ActionResult::None})==
-              OperationStatus::Ok,"GPS boot screen accepts the card state");
+              OperationStatus::Ok,"GPS live screen accepts the card state");
         gps.draw(model);
         checkSdWarning(display,state!=CardState::Unknown && state!=CardState::Mounted);
     }
@@ -101,6 +102,300 @@ void sdAvailability(int depth) {
     }
 }
 
+template<class Model>
+void panelScreenPower(Model& model) {
+    const auto hasOffKey=[&] {
+        const auto guide=model.shortcutGuide();
+        for(unsigned i=0;i<guide.size();++i)
+            if(guide[i].key==UiKey::ScreenOff && guide[i].tone==ShortcutTone::Normal)return true;
+        return false;
+    };
+    model.data_.clock.phase=StartupPhase::Hardware;
+    check(!hasOffKey() && !model.handleScreenPower(true,true),"Boot stays visible");
+    model.data_.clock.phase=StartupPhase::Clock;
+    model.data_.clock.required=true;
+    check(!model.handleScreenPower(true,true),"Required clock entry stays visible");
+    model.data_.clock.phase=StartupPhase::Running;
+    model.data_.clock.required=false;
+    model.dialog_.open(DialogKind::ExitBleMode);
+    check(!hasOffKey() && !model.handleScreenPower(true,true),"A confirmation remains in control");
+    model.dialog_.close();
+
+    check(hasOffKey(),"The running panel shows the S shortcut");
+    const auto revision=model.revision();
+    model.takeRedraw();
+    check(model.handleScreenPower(true,true) && model.screenOff(),"S blanks the running panel");
+    check(model.handleScreenPower(true,false) && model.screenOff(),"Holding S leaves the panel blank");
+    check(model.handleScreenPower(false,false) && model.screenOff(),"Releasing S allows a fresh wake press");
+    check(model.handleScreenPower(true,false) && !model.screenOff() && model.takeRedraw(),"Any fresh press wakes and redraws");
+    check(model.handleScreenPower(true,true),"Keys paired with a held wake key are swallowed");
+    check(model.handleScreenPower(false,false),"Wake release ends the blocked input sequence");
+    check(!model.handleScreenPower(true,false),"The following press reaches the panel");
+    check(revision==model.revision() && !model.pending(),"Screen power creates no application action");
+}
+
+template<class Model, class Draw, class Connection>
+void panelAutoDim(Model& model, M5GFX& display, Draw draw, Connection setConnected) {
+    constexpr uint32_t Start=UINT32_MAX-2000, Wait=5000;
+    model.data_.settings.idle_seconds=5;
+    model.data_.clock.phase=StartupPhase::Hardware;
+    setConnected(false);
+    const auto tick=[&](uint32_t now, bool held=false) { model.updateAutoDim(now,held,model.canAutoDim()); };
+    tick(0);
+    tick(Wait);
+    check(!model.screenDimmed(),"Hardware checks remain at normal brightness");
+    model.data_.clock.phase=StartupPhase::Running;
+    setConnected(true);
+    tick(0);
+    tick(Wait);
+    check(!model.screenDimmed(),"A connection prevents automatic dimming");
+    setConnected(false);
+    tick(Start);
+    tick(Start+Wait-1);
+    check(!model.screenDimmed(),"Disconnect starts a full timeout");
+    tick(Start+Wait-1,true);
+    tick(Start+Wait);
+    draw(model);
+    const auto normal=display.brightness;
+    model.takeRedraw();
+    tick(Start+2*Wait);
+    check(model.screenDimmed() && !model.screenOff() && !model.takeRedraw(),
+          "Auto dim uses only the backlight and does not request a redraw");
+    setConnected(true);
+    model.setBattery(64,false,true);
+    tick(Start+3*Wait);
+    check(model.screenDimmed() && model.takeRedraw(),"A reconnect preserves dimming while UI updates continue");
+    draw(model);
+    check(normal>25 && display.brightness==25,"Drawing while dimmed keeps the backlight at ten percent");
+    check(model.handleScreenPower(true,false) && !model.screenDimmed() && !model.takeRedraw() &&
+          model.backlight(model.brightness())>10,"The first local key restores brightness without redrawing");
+    model.handleScreenPower(false,false);
+    setConnected(false);
+    tick(0);
+    tick(Wait);
+    check(model.screenDimmed() && model.handleScreenPower(true,true) && model.screenOff(),
+          "S switches directly from dimmed to off");
+}
+
+void panelAutoDimLayout(int depth) {
+    M5GFX display;
+    PanelRenderer panel(display);
+    alignas(4) uint8_t backing[240*135*2+4]{};
+    check(panel.begin(backing,sizeof(backing),depth),"Auto-dim renderer starts");
+    UsbUiModel usb;
+    panelAutoDim(usb,display,[&](const auto& m){panel.draw(m);},[&](bool connected){
+        usb.data_.storage.usb.connected=connected;
+    });
+    WifiUiModel wifi;
+    wifi.data_.storage.wifi.phase=WifiPhase::Ready;
+    panelAutoDim(wifi,display,[&](const auto& m){panel.draw(m,wifi::QrCode{});},[&](bool connected){
+        wifi.data_.storage.wifi.clients=connected ? 1 : 0;
+    });
+    BleUiModel ble;
+    panelAutoDim(ble,display,[&](const auto& m){panel.draw(m);},[&](bool connected){
+        ble.data_.ble.phase=connected ? ble::BleStack::Phase::Pairing : ble::BleStack::Phase::Advertising;
+    });
+}
+
+void bleLayout(int depth) {
+    M5GFX display;
+    PanelRenderer panel(display);
+    alignas(4) uint8_t backing[240*135*2+4]{};
+    check(panel.begin(backing,sizeof(backing),depth),"BLE renderer starts");
+    BleUiModel ble;
+    ble.data_.clock.phase=StartupPhase::Running;
+    ble.data_.ble.phase=ble::BleStack::Phase::Pairing;
+    ble.data_.ble.gps=GpsReception::Fix;
+    ble.setBattery(72,false,true);
+    panel.draw(ble);
+    checkHeaderDivider(display);
+    for (int x=0;x<240;++x)
+        check(display.pixels[118*240+x]==TFT_DARKGREY,"BLE has the common footer divider");
+    check(display.pixels[5*240+182]==TFT_GREEN,"BLE has the common battery display");
+    check(display.pixels[Y*240+X+3]==TFT_DARKGREY,"BLE shows the common idle SD icon");
+
+    const auto containsColor=[&](int from_x,int to_x,int from_y,int to_y,uint16_t color) {
+        for(int y=from_y;y<to_y;++y)for(int x=from_x;x<to_x;++x)
+            if(display.pixels[y*240+x]==color)return true;
+        return false;
+    };
+    check(containsColor(88,240,47,63,TFT_YELLOW),"BLE pairing status is in the second row");
+    check(containsColor(88,240,67,83,TFT_GREEN),"GPS fix is in the third row");
+    check(containsColor(4,4+escape_icon::Width,121,135,TFT_WHITE),"BLE shows the common ESC keycap");
+    check(containsColor(4+escape_icon::Width,240,121,135,TFT_WHITE),"BLE footer offers the settings shortcut");
+
+    BleUiData data = ble.data();
+    data.choices[0] = static_cast<uint8_t>(UiLanguage::Japanese);
+    ble.update(data,0,ActionResult::None);
+    ble.key(UiKey::OpenSettings);
+    check(ble.page()==BleUiModel::Page::Settings && ble.settingsPage()==SettingsPage::Root && ble.row()==0,
+          "0 opens the shared Settings root");
+    ble.key(UiKey::Down);
+    ble.key(UiKey::Down);
+    check(!ble.rowEnabled(ble.row()),"BLE leaves the Alerts row visible and disabled");
+    ble.key(UiKey::Enter);
+    check(ble.settingsPage()==SettingsPage::Root,"Disabled rows cannot enter a page");
+    ble.key(UiKey::Up);
+    ble.key(UiKey::Up);
+    ble.key(UiKey::Enter);
+    check(ble.settingsPage()==SettingsPage::Operation,"Operation opens at the same location as in GPS");
+    data.ble.passkey = 12345;
+    for (const auto language : {UiLanguage::Japanese, UiLanguage::English}) {
+        data.settings.language = language;
+        ble.update(data,0,ActionResult::None);
+        panel.draw(ble);
+        check(display.pixels[24*240+8] == TFT_WHITE && display.pixels[110*240+231] == TFT_WHITE,
+              "Pairing popup has the shared top and bottom rules");
+        for (int x=48; x<192; x+=24)
+            check(containsColor(x,x+24,53,101,TFT_YELLOW),"All six large PIN digits are visible, including the leading zero");
+        check(!containsColor(0,240,119,135,TFT_WHITE),"The pairing popup owns the keys");
+        ble.key(UiKey::Escape);
+        check(ble.showingPasskey() && ble.settingsPage()==SettingsPage::Operation && !ble.pending(),
+              "ESC does not dismiss the PIN or activate the covered screen");
+        check(!ble.handleScreenPower(true,true) && !ble.screenOff(),"S leaves the pairing PIN visible");
+    }
+    data.settings.language = UiLanguage::Japanese;
+    data.ble.phase = ble::BleStack::Phase::Advertising;
+    data.ble.passkey = ble::NoPasskey;
+    ble.update(data,0,ActionResult::None);
+    panel.draw(ble);
+    check(!ble.showingPasskey() && ble.settingsPage()==SettingsPage::Operation && ble.row()==0,
+          "Disconnect removes the PIN and restores the previous settings row");
+    ble.key(UiKey::Right);
+    check(ble.editing(0) && !ble.pending(),"A changed choice stays local while editing");
+    panel.draw(ble);
+    check(containsColor(124,236,27,43,TFT_YELLOW),"A changed setting is shown in yellow");
+    ble.key(UiKey::Escape);
+    check(ble.page()==BleUiModel::Page::Settings && !ble.editing(0) && !ble.pending(),
+          "ESC discards a changed choice");
+    ble.key(UiKey::Right);
+    ble.key(UiKey::Down);
+    check(ble.action().kind==BleActionKind::SaveSetting && ble.action().setting_row==0 &&
+          ble.action().choice==static_cast<uint8_t>(UiLanguage::English),"Moving down submits the pending choice");
+    ble.update(data,ble.action().id,ActionResult::Rejected);
+    check(ble.resultError() && ble.row()==0 && !ble.pending(),"A failed save retains the previous selection and value");
+    ble.key(UiKey::Other);
+    ble.key(UiKey::Right);
+    ble.key(UiKey::Down);
+    data.settings.language = UiLanguage::English;
+    data.choices[0] = static_cast<uint8_t>(UiLanguage::English);
+    ble.update(data,ble.action().id,ActionResult::Applied);
+    check(ble.row()==1 && !ble.resultError() && ble.choice(0)==data.choices[0],"Successful save moves with no notice");
+    for (unsigned row=1; row<BleClockRow; ++row) ble.key(UiKey::Down);
+    ble.key(UiKey::Enter);
+    check(ble.page()==BleUiModel::Page::Settings,"Manual clock is disabled in automatic mode");
+    data.choices[BleClockRow-1] = static_cast<uint8_t>(SystemClockMode::Manual);
+    for (const auto state : {RecordingState::Starting, RecordingState::Recording, RecordingState::Paused,
+                            RecordingState::Stopped}) {
+        data.recording.state = state;
+        data.recording.can_restart = false;
+        data.recording.stopping = state == RecordingState::Stopped;
+        ble.update(data,0,ActionResult::None);
+        ble.key(UiKey::Enter);
+        check(!ble.rowEnabled(BleClockRow) && ble.page()==BleUiModel::Page::Settings && !ble.pending(),
+              "BLE clock stays disabled until the recording file is closed");
+    }
+    data.recording = {};
+    ble.update(data,0,ActionResult::None);
+    ble.key(UiKey::Enter);
+    check(ble.page()==BleUiModel::Page::Clock,"Manual clock is available in manual mode");
+    ble.key(UiKey::Right);
+    data.recording.state = RecordingState::Starting;
+    data.recording.can_restart = false;
+    ble.update(data,0,ActionResult::None);
+    check(ble.page()==BleUiModel::Page::Settings && !ble.pending() && !ble.rowEnabled(BleClockRow),
+          "Remote start discards an unsaved clock edit");
+    data.recording = {};
+    ble.update(data,0,ActionResult::None);
+    ble.key(UiKey::Enter);
+    ble.key(UiKey::Right);
+    ble.key(UiKey::Escape);
+    check(ble.action().clock.command==ModeClockCommand::SetLocal &&
+          ble.action().clock.offset_hours==data.clock.offset_hours+1,"Leaving manual clock submits the changed time");
+    data.clock.offset_hours = ble.action().clock.offset_hours;
+    ble.update(data,ble.action().id,ActionResult::Applied);
+    check(ble.page()==BleUiModel::Page::Settings && !ble.resultError(),"Manual clock save returns without a notice");
+    ble.key(UiKey::Enter);
+    for (unsigned row=0; row<ClockEditor::GpsRow; ++row) ble.key(UiKey::Down);
+    ble.key(UiKey::Enter);
+    check(ble.action().clock.command==ModeClockCommand::AcquireGps,"Runtime clock requests GPS acquisition");
+    data.clock.acquisition = ClockAcquireState::Waiting;
+    ble.update(data,ble.action().id,ActionResult::Applied);
+    data.recording.state = RecordingState::Starting;
+    data.recording.can_restart = false;
+    data.clock.acquisition = ClockAcquireState::Idle;
+    ble.update(data,0,ActionResult::None);
+    check(ble.page()==BleUiModel::Page::Settings && !ble.pending() && !ble.resultError(),
+          "Remote start closes the clock page even during GPS acquisition");
+    data.recording = {};
+    ble.update(data,0,ActionResult::None);
+    ble.key(UiKey::Enter);
+    for (unsigned row=0; row<ClockEditor::GpsRow; ++row) ble.key(UiKey::Down);
+    ble.key(UiKey::Enter);
+    data.clock.acquisition = ClockAcquireState::Waiting;
+    ble.update(data,ble.action().id,ActionResult::Applied);
+    data.clock.acquisition = ClockAcquireState::Applied;
+    ble.update(data,0,ActionResult::None);
+    check(ble.page()==BleUiModel::Page::Settings && ble.resultTone()==ResultTone::Information,
+          "GPS clock completion returns to settings with an information notice");
+    ble.key(UiKey::Other);
+    ble.key(UiKey::Escape);
+    ble.key(UiKey::Down);
+    ble.key(UiKey::Enter);
+    check(ble.settingsPage()==SettingsPage::System,"BLE uses the System submenu");
+    ble.key(UiKey::Down);
+    ble.key(UiKey::Down);
+    ble.key(UiKey::Enter);
+    check(!ble.confirming(),"Current BLE mode cannot be selected for restart");
+    ble.key(UiKey::Up);
+    ble.key(UiKey::Up);
+    ble.key(UiKey::Left);
+    ble.key(UiKey::Down);
+    ble.key(UiKey::Down);
+    ble.key(UiKey::Enter);
+    check(ble.confirming() && !ble.dialog().selected(),"Restart confirmation defaults to cancel");
+    ble.key(UiKey::Enter);
+    check(!ble.confirming() && !ble.pending(),"Cancelling restart stays in BLE");
+    data.recording.can_restart=false;
+    data.recording.state=RecordingState::Recording;
+    data.recording.session=31;
+    data.recording.actions=(1u << unsigned(LogAction::Stop)) | (1u << unsigned(LogAction::Pause));
+    ble.update(data,0,ActionResult::None);
+    ble.key(UiKey::Enter);
+    check(!ble.confirming(),"Recording disables applying a new boot mode");
+    ble.key(UiKey::GpsControl);
+    check(ble.dialog().kind()==DialogKind::GpsControl && ble.dialog().choice()==1,"G opens the shared log dialog with Pause selected");
+    panel.draw(ble);
+    ble.key(UiKey::Enter);
+    check(ble.action().kind==BleActionKind::Logging && ble.action().log_action==LogAction::Pause &&
+          ble.action().log_session==31,"Local log control carries the session");
+    data.recording={};
+    ble.update(data,ble.action().id,ActionResult::Applied);
+    ble.key(UiKey::Enter);
+    ble.key(UiKey::Right);
+    ble.key(UiKey::Enter);
+    check(ble.action().kind==BleActionKind::Exit && ble.action().mode==BootMode::WifiManagement,
+          "Confirmed restart carries the selected mode");
+    ble.update(data,ble.action().id,ActionResult::Applied);
+    ble.key(UiKey::Escape);
+    ble.key(UiKey::Escape);
+
+    ble.data_.ble.phase=ble::BleStack::Phase::Pairing;
+    ble.data_.ble.passkey=123456;
+    panel.draw(ble);
+    check(ble.showingPasskey() && containsColor(48,192,53,101,TFT_YELLOW),"PIN appears on the BLE status screen");
+    ble.data_.ble.phase=ble::BleStack::Phase::Connected;
+    ble.data_.ble.subscribed=true;
+    ble.data_.ble.passkey=ble::NoPasskey;
+    panel.draw(ble);
+    check(containsColor(88,240,47,63,TFT_GREEN),"LNS notification status is shown");
+    check(!containsColor(48,192,53,101,TFT_YELLOW),"Passkey is cleared after pairing");
+    ble.dialog_.open(DialogKind::ExitBleMode);
+    panel.draw(ble);
+    check(containsColor(4+escape_icon::Width,240,121,135,TFT_WHITE),
+          "BLE exit confirmation replaces the footer with dialog keys");
+}
+
 void wifiWebQrGuidance(bool japanese, int depth) {
     WifiUiData data{};
     data.settings.language=japanese?UiLanguage::Japanese:UiLanguage::English;
@@ -133,6 +428,50 @@ void wifiWebQrGuidance(bool japanese, int depth) {
     expected.pushSprite(0,0);
     for(int y=39;y<118;++y)for(int x=110;x<240;++x)
         check(display.pixels[y*240+x]==reference.pixels[y*240+x],"both Wi-Fi access instructions fit beside the QR");
+}
+
+void startupLayout(int depth) {
+    M5GFX display;
+    GpsUiRenderer renderer(display);
+    alignas(4) uint8_t buffer[240*135*2+4]{};
+    check(renderer.begin(depth,buffer,sizeof(buffer)),"startup renderer starts");
+    const auto textIs = [&](int left,int top,const char* value,uint16_t ink) {
+        for (unsigned n=0;value[n];++n) for (int y=0;y<8;++y) for (int x=0;x<8;++x) {
+            const bool on=font8x8_c64[(value[n]-32)*8+x]&(1u<<y);
+            check(display.pixels[(top+y)*240+left+n*8+x]==(on?ink:TFT_BLACK),"startup text pixels");
+        }
+    };
+    UiData data{};
+    data.settings=defaultSettings();
+    data.boot.clock_waiting=true;
+    data.boot.set(BootItem::GPS,BootCheckState::Passed,"UART OK");
+    GpsUiModel model;
+    check(model.setScreen({ScreenId::Boot,DisplayMode::View,1,data,0,ActionResult::None})==
+          OperationStatus::Ok,"startup opens");
+    StartupDisplay startup;
+    startup.board="CARDPUTER ADV";
+    startup.keyboard_ready=true;
+    renderer.draw(model,startup);
+    textIs(4,4,"CARDPUTER ADV",TFT_CYAN);
+    textIs(156,4,"GPS LOGGER",TFT_LIGHTGREY);
+    textIs(108,70,"WAIT FOR GPS",TFT_CYAN);
+    auto* file=model.beginStartupFile();
+    check(file,"startup uses the existing UI page slot");
+    std::strcpy(file->map,"abcdefghijklmnopqrstuvwx1234.glc");
+    std::strcpy(file->language,"ja");
+    data.boot.file_ready=true;
+    data.boot.clock_waiting=false;
+    data.boot.card(CardState::Mounted);
+    data.boot.dataset(PlaceState::Ready);
+    startup.utc=1704067200000ull;
+    startup.source=ClockSource::Rtc;
+    startup.offset_hours=9;
+    check(model.updateContent({DisplayMode::View,1,data,0,ActionResult::None})==
+          OperationStatus::Ok,"published startup reaches the renderer");
+    renderer.draw(model,startup);
+    textIs(4,4,"CARDPUTER ADV",TFT_CYAN);
+    textIs(156,4,"GPS LOGGER",TFT_LIGHTGREY);
+    textIs(4,100,".glc",TFT_WHITE);
 }
 
 void clockEntryLayout(bool japanese, int depth) {
@@ -325,7 +664,6 @@ Mask render(ScreenId screen,int page,bool active,bool japanese,int depth,bool di
         }
     };
     if(screen==ScreenId::Menu)ascii(4,4,"MENU",TFT_LIGHTGREY);
-    if(screen==ScreenId::Boot)ascii(4,4,"GEOPUTER",TFT_CYAN);
     if(screen==ScreenId::UsbStorage)ascii(4,4,page==static_cast<int>(UsbPage::Menu)?"USB":"EXPORT",TFT_WHITE);
     if(screen==ScreenId::Logs && !loading && !dialog) {
         ascii(20,27,"20261026_120000_0",TFT_CYAN);
@@ -707,11 +1045,22 @@ int main(int argc,char** argv) {
         std::puts("PASS: shared GPS/USB/Wi-Fi manual clock fields in both languages and color depths");
         for(bool ja:{false,true})for(int depth:{4,16})wifiWebQrGuidance(ja,depth);
         std::puts("PASS: Wi-Fi QR instructions and a full IPv4 address fit in both languages and color depths");
-        for(int depth:{4,16})sdAvailability(depth);
+        for(int depth:{4,16}) { sdAvailability(depth); startupLayout(depth); }
+        for(int depth:{4,16})bleLayout(depth);
+        std::puts("PASS: BLE header, status rows, passkey and context-specific footer in both color depths");
+        UsbUiModel usb;
+        WifiUiModel wifi;
+        BleUiModel ble;
+        panelScreenPower(usb);
+        panelScreenPower(wifi);
+        panelScreenPower(ble);
+        std::puts("PASS: manual screen-off and wake-only key handling for USB, Wi-Fi and BLE");
+        for(int depth:{4,16})panelAutoDimLayout(depth);
+        std::puts("PASS: disconnected idle dimming, local recovery and unchanged backlight on reconnect");
         std::puts("PASS: common header divider and SD availability in all modes and color depths");
         unsigned cases=0;
         for(bool ja:{false,true})for(int depth:{4,16})for(bool active:{false,true}) {
-            for(auto screen:{ScreenId::LivePlace,ScreenId::Map,ScreenId::GpsLogger,ScreenId::Logs,ScreenId::LogPoint,ScreenId::LogProperties,ScreenId::LogStatistics,ScreenId::Menu,ScreenId::Boot}) {
+            for(auto screen:{ScreenId::LivePlace,ScreenId::Map,ScreenId::GpsLogger,ScreenId::Logs,ScreenId::LogPoint,ScreenId::LogProperties,ScreenId::LogStatistics,ScreenId::Menu}) {
                 check(render(screen,0,active,ja,depth)==reference,"screen changes the card shape");++cases;
             }
             check(render(ScreenId::LogPoint,-1,active,ja,depth)==reference,"log map changes the card shape");++cases;

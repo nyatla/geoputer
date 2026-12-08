@@ -1,12 +1,13 @@
+#include "SerialUiTest.h"
 #include "../../utils/Console.h"
 #include "GpsUiTask.h"
 #include "../../utils/HeapDiagnostics.h"
-#include <M5Cardputer.h>
+#include <M5Unified.h>
 #include "GpsUiRenderer.h"
 #include "KeyBindings.h"
 #include "../../utils/SyncClient.h"
 #include "../../utils/SystemClock.h"
-#include "../../hardware/AdvKeyboardReader.h"
+#include "../../hardware/SystemResources.h"
 
 namespace geoputer {
 
@@ -28,6 +29,10 @@ void GpsUiTask::handle(const UiRequest& request, bool ready) {
             }
             case MessageKind::UpdateUiContent:
                 result.status = model_.updateContent(request.payload.update);
+                break;
+            case MessageKind::BeginStartupFile:
+                result.startup_file = model_.beginStartupFile();
+                result.status = result.startup_file ? OperationStatus::Ok : OperationStatus::Unavailable;
                 break;
             case MessageKind::BeginDatasetRead:
                 result.status=model_.beginDatasetRead(request.payload.dataset.request,result.map_buffer);break;
@@ -89,41 +94,45 @@ void GpsUiTask::run() {
     auto config = M5.config();
     config.internal_spk = power_manager_.current().audio_available;
     config.internal_mic = false;
-    // Keep the board's automatic keyboard update off: this task owns polling.
-    M5Cardputer.begin(config, false);
+    M5.begin(config);
     audio_.begin(power_manager_.current(),taskTimeMs());
-    if (M5.getBoard() == m5::board_t::board_M5CardputerADV) {
-        auto reader = std::make_unique<AdvKeyboardReader>(M5Cardputer.Keyboard.maxKeys());
-        auto* state = reader.get();
-        M5Cardputer.Keyboard.begin(std::move(reader));
-        Console.println(state->ready() ? "[UI] ADV physical key snapshot ready" : "[UI] ADV keyboard initialization failed");
-    } else M5Cardputer.Keyboard.begin();
-    auto update_board = [] {
-        M5Cardputer.update();
-        M5Cardputer.Keyboard.updateKeyList();
-        M5Cardputer.Keyboard.updateKeysState();
+    const bool keyboard_ready = systemKeyboard.begin();
+    if (M5.getBoard() == m5::board_t::board_M5CardputerADV)
+        Console.println(keyboard_ready ? "[UI] ADV physical key snapshot ready" : "[UI] ADV keyboard initialization failed");
+    auto& keyboard = systemKeyboard.input();
+    auto update_board = [&keyboard] {
+        M5.update();
+        keyboard.updateKeyList();
+        keyboard.updateKeysState();
     };
     // Sample before accepting any App request. A held physical ` must be
     // latched even if it is released while the initial screen is prepared.
     update_board();
     bool startup_escape = false;
-    for (const auto& position : M5Cardputer.Keyboard.keyList())
-        startup_escape |= M5Cardputer.Keyboard.getKeyValue(position).value_first == '`';
+    for (const auto& position : keyboard.keyList())
+        startup_escape |= keyboard.getKeyValue(position).value_first == '`';
     if (startup_escape) {
         model_.keyPressed(UiKey::Escape, taskTimeMs());
         Console.println("[UI] startup ESC held; maintenance latched");
     }
-    GpsUiRenderer renderer(M5Cardputer.Display);
+    GpsUiRenderer renderer(M5.Display);
     const bool ready = renderer.begin(config::UiColorDepth, frame_buffer_.data, sizeof(frame_buffer_.data));
     Console.println(ready ? "[UI] ready (240x135)" : "[UI] initialization failed");
     uint8_t was_viewer=0;
     constexpr auto& viewer_keys=LocalShortcutKeys;
     constexpr unsigned viewer_key_count=LocalShortcutCount;
-    bool was_one = false, was_gps = false, was_logs = false, was_escape = startup_escape || M5Cardputer.Keyboard.keysState().del, was_up = false, was_down = false;
+    bool was_one = false, was_gps = false, was_logs = false, was_escape = startup_escape || keyboard.keysState().del, was_up = false, was_down = false;
     bool was_left = false, was_right = false, was_enter = false, was_any = false, was_tab = false;
     bool was_delete = false, was_map = false, was_settings = false, was_off = false, was_control = false;
     uint32_t repeat_at = 0;
     bool clock_reported = false;
+    bool was_screenshot = false, capture_rendered = false, announce_screenshot = false;
+    SerialUiTest serial;
+    bool have_frame = false;
+    auto& capture = frame_buffer_.screenshot;
+    const auto capture_allowed = [&] {
+        return model_.data().boot.complete && !model_.showingStartup() && model_.mode() == DisplayMode::View;
+    };
     uint32_t battery_at = 0;
     bool battery_sampled = false;
     for (;;) {
@@ -137,7 +146,7 @@ void GpsUiTask::run() {
         power_manager_.configure(model_.data().settings.power_level,power_manager_.mode());
         audio_.setPowerPolicy(power_manager_.current());
         audio_.tick(taskTimeMs());model_.setAudioActive(audio_.active());
-        const auto& keys = M5Cardputer.Keyboard.keysState();
+        const auto& keys = keyboard.keysState();
         // Normalize physical keys before detecting edges; adding/removing Fn
         // while holding a navigation key must not create another press.
         // Del/Backspace is Back/Cancel; only the physical ` selects maintenance.
@@ -145,9 +154,11 @@ void GpsUiTask::run() {
         bool live = false, gps = false, logs = false, escape = false, up = false, down = false;
         bool left = false, right = false;
         uint8_t viewer=0;
+        bool screenshot = false;
         bool delete_log = false, open_map = false, settings = false, off = false, control = false;
-        for (const auto& position : M5Cardputer.Keyboard.keyList()) {
-            const auto value = M5Cardputer.Keyboard.getKeyValue(position).value_first;
+        for (const auto& position : keyboard.keyList()) {
+            const auto value = keyboard.getKeyValue(position).value_first;
+            if (keys.ctrl && value == 'c') { screenshot = true; continue; }
             if(value==KEY_TAB)continue; // HID Tab (0x2b) is not ASCII '+'.
             const auto key = model_.viewingLicenses() ? mapLicenseKey(value, keys.fn, keys.shift) : mapPhysicalKey(value, keys.fn);
             for(unsigned i=0;i<viewer_key_count;++i)if(key==viewer_keys[i])viewer|=1u<<i;
@@ -166,18 +177,26 @@ void GpsUiTask::run() {
             right |= key == UiKey::Right;
         }
         const uint32_t now = taskTimeMs();
+        const auto serial_input = serial.poll(now, have_frame && !model_.showingStartup());
         const bool enter = keys.enter, tab = keys.tab;
         const bool one = live; // Fn changes do not create another physical press edge.
-        const bool any = M5Cardputer.Keyboard.isPressed() || keys.fn || keys.shift || keys.ctrl || keys.alt;
+        const bool any = keyboard.isPressed() || keys.fn || keys.shift || keys.ctrl || keys.alt;
         if (ready) {
             if (!battery_sampled || now - battery_at >= 5000) {
-                const auto charging = M5Cardputer.Power.isCharging();
-                model_.setBattery(M5Cardputer.Power.getBatteryLevel(), charging == m5::Power_Class::is_charging,
+                const auto charging = M5.Power.isCharging();
+                model_.setBattery(M5.Power.getBatteryLevel(), charging == m5::Power_Class::is_charging,
                                   charging != m5::Power_Class::charge_unknown);
                 battery_sampled = true; battery_at = now;
             }
+            if ((screenshot && !was_screenshot) || serial_input.kind == SerialUiInput::Kind::Screenshot) {
+                if (capture_rendered && capture_allowed() && !capture.pending()) {
+                    capture.request();
+                    announce_screenshot = capture.pending();
+                } else if (model_.mode() == DisplayMode::Background) model_.keyPressed(UiKey::Other, now);
+            }
+            was_screenshot = screenshot;
             if (model_.resultNotice()) {
-                if (any && !was_any) model_.keyPressed(UiKey::Other, now);
+                if (any && !was_any && !keys.ctrl) model_.keyPressed(UiKey::Other, now);
                 repeat_at = 0;
             } else {
                 for(unsigned i=0;i<viewer_key_count;++i)if((viewer&(1u<<i)) && !(was_viewer&(1u<<i)))model_.keyPressed(viewer_keys[i],now);
@@ -196,13 +215,15 @@ void GpsUiTask::run() {
                 if (left && !was_left) model_.keyPressed(UiKey::Left, now);
                 if (right && !was_right) model_.keyPressed(UiKey::Right, now);
                 if (enter && !was_enter) model_.keyPressed(UiKey::Enter, now);
-                if (any && !was_any && !viewer && !one && !settings && !off && !control && !gps && !logs && !open_map && !delete_log && !escape && !back && !up && !down && !left && !right && !enter && !tab) model_.keyPressed(UiKey::Other, now);
+                if (any && !was_any && !keys.ctrl && !viewer && !one && !settings && !off && !control && !gps && !logs && !open_map && !delete_log && !escape && !back && !up && !down && !left && !right && !enter && !tab) model_.keyPressed(UiKey::Other, now);
                 if ((up && !was_up) || (down && !was_down)) repeat_at = now + 400;
                 else if ((up || down) && repeat_at && static_cast<int32_t>(now - repeat_at) >= 0) {
                     model_.keyPressed(up ? UiKey::Up : UiKey::Down, now);
                     repeat_at = now + 100;
                 }
             }
+            if (serial_input.kind == SerialUiInput::Kind::Key)
+                model_.keyPressed(serial_input.key, now);
             uint64_t utc_epoch_ms = 0;
             const bool clock_known = systemClockUtcNow(utc_epoch_ms);
             model_.setClockUtc(clock_known, utc_epoch_ms);
@@ -225,9 +246,23 @@ void GpsUiTask::run() {
         was_left = left; was_right = right; was_enter = enter; was_any = any; was_tab=tab;
         if (!up && !down) repeat_at = 0;
         notifyContentChanged();
-        if (ready && model_.takeRedraw()) {
-            renderer.draw(model_);
+        if (announce_screenshot) {
+            AppNotification event{};
+            event.kind = MessageKind::SaveScreenshot;
+            event.source = TaskId::UI;
+            event.sequence = ++sequence_;
+            event.sent_at_ms = now;
+            announce_screenshot = sendSpeculative(notifications_, event) != SpeculativeResult::Queued;
         }
+        if (const auto* error = screenshotError(capture.takeResult(), model_.data().settings.language == UiLanguage::Japanese))
+            model_.showScreenshotError(error);
+        if (ready && !capture.pending() && !serial.holdingFrame() && model_.takeRedraw()) {
+            renderer.draw(model_, model_.showingStartup() ? readStartupDisplay() : StartupDisplay{});
+            capture_rendered = capture_allowed();
+            have_frame |= capture_rendered;
+        }
+        const bool key_pending = serial.waitingForKey() && model_.snapshot().action.kind != ActionKind::None;
+        serial.finish(now, have_frame ? frame_buffer_.data : nullptr, !key_pending);
         // Rendering/SD-driven updates can exceed 10 ms. An absolute deadline
         // would then run catch-up iterations without blocking and starve IDLE.
         // Always yield after a UI iteration, including slow full-screen draws.

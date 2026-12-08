@@ -2,14 +2,11 @@
 #include "AppScreenResources.h"
 #include "alarm/AlarmEngine.h"
 #include "task/storage/PlaceSearchFlow.h"
+#include "apps/common/RecordingSession.h"
 namespace geoputer {
 enum class AppBootStage {NeedSettings,WaitSettings,NeedClock,WaitClock,NeedSdDecision,AwaitSdDecision,WaitSdOperation,SelectMode,NeedDataset,WaitDataset,Complete};
 struct GpsAppState {
-    LogCommand log_pending_record_{};
-    UiAction log_control_{};
-    bool log_pending_ = false, log_accepting_ = false;
-    uint32_t log_seen_seq_ = 0, log_adopt_at_ = 0, log_retry_at_ = 0, log_elapsed_at_ = 0;
-    bool log_adopted_ = false;
+    RecordingSession recorder_;
     AppScreenResources screen_resources_;
     map::Request map_request_{},map_session_{};
     bool map_session_close_=false,map_session_ready_=false;

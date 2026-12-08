@@ -15,6 +15,10 @@ inline const char* wifiErrorName(WifiError error) {
     return "WIFI ERROR";
 }
 enum class WifiPhase : uint8_t {Starting, Ready, Receiving, Saving, Reading, Removing, Stopping, Failed};
+constexpr bool wifiFileOperationActive(WifiPhase phase) {
+    return phase==WifiPhase::Receiving || phase==WifiPhase::Saving ||
+           phase==WifiPhase::Reading || phase==WifiPhase::Removing;
+}
 struct WifiView {
     char ssid[32]{},password[17]{},url[24]{};
     uint32_t transferred=0,total=0,restart_error_revision=0;

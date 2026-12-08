@@ -1047,6 +1047,30 @@ public:
         }
     }
 
+    struct BlockPosition {
+        size_t offset, bytes;
+    };
+
+    // Find one native block in a validated range. Offsets are relative to
+    // source at entry. Stop at this block's byte boundary.
+    static BlockPosition blockPositionFromRange(ByteReader& source, const BlockRange& range,
+                                                size_t block_index) {
+        GaluchatImageDataChunk01Reader decoder(source, range);
+        if (block_index < range.first_block || block_index - range.first_block >= range.block_count) {
+            throw std::runtime_error("GI01 block outside indexed range");
+        }
+        BlockReader block(decoder);
+        block.skipBlock(static_cast<int>(block_index - range.first_block));
+        const auto start = decoder.payload_reader_.pos();
+        block.skipBlock(1);
+        const auto end = decoder.payload_reader_.pos();
+        if (block_index - range.first_block + 1 == range.block_count &&
+            !decoder.payload_reader_.atEnd()) {
+            throw std::runtime_error("GI01 block range has trailing bytes");
+        }
+        return {start, end - start};
+    }
+
     // Optional enumeration for external indexes; existing read APIs are unchanged.
     // Offsets are relative to the first BlockHeader. A block is never split.
     template <class Visitor>

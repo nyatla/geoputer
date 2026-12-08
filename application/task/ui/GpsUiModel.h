@@ -20,6 +20,7 @@ class GpsUiModel {
 public:
     OperationStatus setScreen(const SetUiScreen& command);
     OperationStatus updateContent(const UpdateUiContent& command);
+    StartupFile* beginStartupFile() { return screen_ == ScreenId::Boot ? data_.beginStartupFile() : nullptr; }
     OperationStatus beginDatasetRead(const DatasetRequest&,map::BufferLease&);
     OperationStatus commitDatasetRead(const DatasetCompletion&);
     OperationStatus discardDatasetRead(const DatasetCompletion&);
@@ -77,6 +78,8 @@ public:
         return !data_.settings.dataset && data_.storage.dataset_failure.revision &&
             last_tick_ms_ - dataset_notice_started_ms_ < DatasetNoticeMs;
     }
+    void showScreenshotError(const char* error) { showResult(error); }
+    bool showingStartup() const { return screen_ == ScreenId::Boot; }
     bool viewingLicenses() const { return screen_ == ScreenId::Settings && screen_resources_.settings.page == SettingsPage::Licenses; }
     bool cardInfo() const { return screen_resources_.settings.card_info; }
     const DisplayClock& clock() const { return clock_; }

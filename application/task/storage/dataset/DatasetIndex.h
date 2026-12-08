@@ -52,7 +52,7 @@ public:
     // Verify the selected Wordbook fingerprint, chunk layout and common headers.
     // GW00 metadata is opaque: validate its length, skip it, and return no text.
     void checkWordBook(const DatasetWordBookIndex& index,std::string_view book,
-                              FileIoTiming* timing=nullptr,BorrowedReadBuffer* work=nullptr) const;
+                              FileIoTiming* timing=nullptr,BorrowedReadBuffer* work=nullptr,ReadFileSlot* file_slot=nullptr) const;
     // Candidate validation before an index exists. Retains no chunk array.
     DatasetMapIndex inspectMap(std::string_view map,uint64_t* blocks=nullptr,uint32_t* bytes=nullptr) const;
     uint32_t measureRegions(std::string_view map) const;

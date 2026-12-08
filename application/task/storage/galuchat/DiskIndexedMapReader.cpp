@@ -111,7 +111,8 @@ static_assert(sizeof(Selection::ranges) == 540, "Keep the whole-request stack ca
 // one scan collects the entire request. Oversized/general requests use bounded
 // batches and rescan only when more than 15 selected references really exist.
 [[gnu::noinline]] void collectSelection(const DatasetMapIndex& info, SourceRef index_factory,
-                      const galuchat::Rect& target, uint64_t skip, Selection& selected) {
+                      const galuchat::Rect& target, uint64_t skip, Selection& selected,
+                      uint32_t* selected_chunk = nullptr) {
     auto value = [&](size_t offset) { return index_format::get(info.header.data() + offset); };
     const uint64_t map_end = uint64_t(Header::Bytes) + value(Header::MapIndexBytes);
     check(map_end <= SIZE_MAX);
@@ -147,6 +148,7 @@ static_assert(sizeof(Selection::ranges) == 540, "Keep the whole-request stack ca
                 previous_end = end;
                 continue;
             }
+            if (selected_chunk) *selected_chunk = i;
             auto remember = [&](uint32_t number, uint32_t count, uint32_t offset, uint32_t length) {
                 if (matches++ < skip) return;
                 if (selected.count == selected.ranges.size()) { selected.more = true; return; }
@@ -227,6 +229,34 @@ void readRectangle(const DatasetMapIndex& info, SourceRef map,
 } // namespace
 
 uint32_t DiskIndexedMapReader::value(size_t offset) const { return index_format::get(info_.header.data() + offset); }
+
+DiskIndexedMapReader::BlockStatus DiskIndexedMapReader::locateBlock(int x,int y,Block& out,
+                                                                       BorrowedReadBuffer* work) const {
+    Selection selected;
+    uint32_t chunk_index = 0;
+    collectSelection(info_,index_.borrow(work),{x,y,1,1},0,selected,&chunk_index);
+    if (!selected.count) return BlockStatus::Outside;
+    if (selected.count != 1 || selected.more) return BlockStatus::Ambiguous;
+
+    const auto& r = selected.ranges.front();
+    const uint64_t columns = (uint64_t(r.width) + r.square - 1) / r.square;
+    const uint64_t rows = (uint64_t(r.height) + r.square - 1) / r.square;
+    const size_t block_index = uint64_t(int64_t(y) - r.south) / r.square * columns +
+                               uint64_t(int64_t(x) - r.west) / r.square;
+    const uint32_t offset = r.count ? r.offset : r.number;
+    const size_t bytes = r.count ? r.length : r.length - (r.number - r.offset);
+    const galuchat::GaluchatImageDataChunk01Reader::BlockRange range{
+        int(r.width),int(r.height),int(r.square),r.count ? r.number : 0,
+        r.count ? r.count : static_cast<size_t>(columns * rows),bytes
+    };
+    map_.borrow(work).withRange(offset,bytes,[&](galuchat::ByteReader& reader) {
+        const auto native = galuchat::GaluchatImageDataChunk01Reader::blockPositionFromRange(reader,range,block_index);
+        check(native.bytes && native.offset <= bytes && native.bytes <= bytes - native.offset);
+        out = {chunk_index,static_cast<uint32_t>(block_index),offset + static_cast<uint32_t>(native.offset),
+               static_cast<uint32_t>(native.bytes),r.west,r.south,r.width,r.height,r.square};
+    });
+    return BlockStatus::Found;
+}
 
 void DiskIndexedMapReader::readRect(const galuchat::Rect& target, uint32_t* pixels, BorrowedReadBuffer* work) const {
     if (target.width <= 0 || target.height <= 0 || !pixels ||

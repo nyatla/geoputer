@@ -1,9 +1,10 @@
 #include <Arduino.h>
+#include <HardwareSerial.h>
 #include <M5Unified.h>
 #include <utility/Keyboard/Keyboard.h>
 #include <utility/Keyboard/KeyboardReader/IOMatrix.h>
 #include <utility/Keyboard/KeyboardReader/TCA8418.h>
-#include "hardware/AdvKeyboardReader.h"
+#include "hardware/SystemResources.h"
 #include <cstdlib>
 #include <iostream>
 #include <new>
@@ -19,13 +20,13 @@ void check(bool ok,const char* message) {
 struct NoHeap {
     NoHeap() {allocations=deallocations=0;measuring=true;}
     ~NoHeap() {measuring=false;}
-    void verify() const {check(allocations==0 && deallocations==0,"keyboard polling allocated or freed heap memory");}
+    void verify() const {check(allocations==0 && deallocations==0,"keyboard allocated or freed heap memory");}
 };
 uint8_t event(unsigned x,unsigned y,bool down=true) {
     return static_cast<uint8_t>((down?0x80:0)+x/2*10+y+(x%2?4:0)+1);
 }
 void refresh(Keyboard_Class& keyboard) {keyboard.updateKeyList();keyboard.updateKeysState();}
-bool has(const Keyboard_Class& /*unused*/,const std::vector<Point2D_t>& keys,int x,int y) {
+bool has(const KeyboardReader::Keys& keys,int x,int y) {
     return std::find(keys.begin(),keys.end(),Point2D_t{x,y})!=keys.end();
 }
 void advLimit() {
@@ -46,13 +47,13 @@ void advLimit() {
         check(keyboard.keyList().size()==3 && keyboard.keysState().fn && keyboard.keysState().shift &&
               keyboard.keysState().word.size()==1 && keyboard.keysState().word[0]=='A',"modifier ordering within fixed capacity");
         Chip::fifo={event(6,3),event(2,2)};refresh(keyboard);
-        check(keyboard.keyList().size()==3 && !has(keyboard,keyboard.keyList(),6,3),"excess and duplicate press must be ignored");
+        check(keyboard.keyList().size()==3 && !has(keyboard.keyList(),6,3),"excess and duplicate press must be ignored");
         Chip::fifo={event(2,2,false)};refresh(keyboard);
         check(keyboard.keyList().size()==2 && keyboard.keysState().word.empty(),"release at capacity must work");
         // An ignored press does not appear later just because space became free.
-        refresh(keyboard);check(!has(keyboard,keyboard.keyList(),6,3),"discarded press must not be deferred");
+        refresh(keyboard);check(!has(keyboard.keyList(),6,3),"discarded press must not be deferred");
         Chip::fifo={event(6,3,false),event(6,3)};refresh(keyboard);
-        check(has(keyboard,keyboard.keyList(),6,3),"new press can occupy freed slot");
+        check(has(keyboard.keyList(),6,3),"new press can occupy freed slot");
         for(unsigned i=0;i<200;++i) {
             Chip::fifo={event(6,3,false),event(6,3),event(6,3),event(3,2)};refresh(keyboard);
             check(keyboard.keyList().size()==3,"repeated over-limit input");
@@ -104,13 +105,37 @@ void builtinReaders() {
         Adafruit_TCA8418::fifo={event(2,2),event(3,2),event(4,2),event(2,2)};
         keyboard_irq(keyboard_irq_arg);
         for(unsigned i=0;i<4;++i)refresh(tca);
-        check(tca.keyList().size()==2 && !has(tca,tca.keyList(),4,2),"built-in TCA reader excess/duplicate press");
+        check(tca.keyList().size()==2 && !has(tca.keyList(),4,2),"built-in TCA reader excess/duplicate press");
         Adafruit_TCA8418::fifo={event(2,2,false),event(4,2,false),event(4,2)};
         keyboard_irq(keyboard_irq_arg);
         for(unsigned i=0;i<3;++i)refresh(tca);
-        check(tca.keyList().size()==2 && has(tca,tca.keyList(),4,2),"built-in TCA release and subsequent press");
+        check(tca.keyList().size()==2 && has(tca.keyList(),4,2),"built-in TCA release and subsequent press");
         probe.verify();
     }
+}
+void systemKeyboard() {
+    using Chip = Adafruit_TCA8418;
+    NoHeap probe;
+    for (auto board : {m5::board_M5CardputerADV, m5::board_M5Cardputer}) {
+        M5.board = board;
+        Chip::reset();
+        Chip::physical = 1;
+        keyboard_matrix_held = (uint64_t{1} << 56) - 1;
+        geoputer::SystemKeyboard resources;
+        check(resources.begin(), "system keyboard starts");
+        auto& keyboard = resources.input();
+        if (board == m5::board_M5CardputerADV)
+            check(keyboard.keyList().size() == 1 && keyboard.isKeyPressed('`'),
+                  "ADV captures held Esc at startup before the first poll");
+        refresh(keyboard);
+        if (board == m5::board_M5Cardputer)
+            check(keyboard.keyList().size() == 56, "system matrix keyboard reads all held keys");
+        keyboard_matrix_held = 0;
+        Chip::fifo = {1};
+        refresh(keyboard);
+        check(keyboard.keyList().empty(), "system keyboard accepts releases");
+    }
+    probe.verify();
 }
 void incompatibleReader() {
     Keyboard_Class keyboard(1);
@@ -131,12 +156,21 @@ void operator delete(void* p,std::size_t) noexcept {::operator delete(p);}
 void* operator new[](std::size_t bytes) {return ::operator new(bytes);}
 void operator delete[](void* p) noexcept {::operator delete(p);}
 void operator delete[](void* p,std::size_t) noexcept {::operator delete(p);}
+void systemGpsUart() {
+    auto& uart = geoputer::openSystemGpsUart();
+    check(&uart == &Serial1 && uart.opened && uart.rx_buffer_size == 2048 &&
+          uart.baud_rate == 115200 && uart.config == SERIAL_8N1 &&
+          uart.rx_pin == 15 && uart.tx_pin == 13,
+          "system startup prepares the shared GPS UART and its 2 KiB RX ring");
+    geoputer::openSystemGpsUart();
+    check(uart.begin_calls == 1, "preparing the GPS UART again does not reinstall its driver");
+}
 int main() {
     try {
         advLimit();
         for(size_t limit:{0u,1u,3u,56u,100u})physicalLimit(limit);
-        builtinReaders();incompatibleReader();
+        builtinReaders();incompatibleReader();systemKeyboard();systemGpsUart();
         std::cout<<"PASS: fixed keyboard limits (0/1/3/56/clamp), all 56 held at boot, excess/duplicate/release, "
-                   "Fn/Shift, FIFO recovery, both built-in readers; zero polling allocations and frees\n";
+                   "Fn/Shift, FIFO recovery, both built-in readers; zero system keyboard allocations from construction through polling\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }

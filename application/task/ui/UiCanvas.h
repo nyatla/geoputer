@@ -24,7 +24,7 @@ public:
         setColorDepth(depth);
         if (buffer) setBuffer(buffer, 240, 135, depth);
         else if (!createSprite(240, 135)) return false;
-        return depth != 4 || createPalette(Colors, sizeof(Colors) / sizeof(Colors[0]));
+        return depth != 4 || createPalette(UiPaletteRgb565, sizeof(UiPaletteRgb565) / sizeof(UiPaletteRgb565[0]));
     }
 
     void fillSprite(uint16_t color) { M5Canvas::fillSprite(encoded(color)); }
@@ -45,14 +45,10 @@ private:
     uint16_t encoded(uint16_t color) const {
         if (dimmed_ && color != TFT_BLACK) color = TFT_DARKGREY;
         if (depth_ == 16) return color;
-        for (uint16_t i = 0; i < sizeof(Colors) / sizeof(Colors[0]); ++i)
-            if (Colors[i] == color) return i;
+        for (uint16_t i = 0; i < sizeof(UiPaletteRgb565) / sizeof(UiPaletteRgb565[0]); ++i)
+            if (UiPaletteRgb565[i] == color) return i;
         throw std::invalid_argument("UI color is missing from the palette");
     }
-    inline static constexpr uint16_t Colors[] = {
-        TFT_BLACK, TFT_WHITE, TFT_DARKGREY, TFT_LIGHTGREY, TFT_CYAN,
-        TFT_RED, TFT_GREEN, TFT_BLUE, TFT_YELLOW
-    };
     uint8_t depth_ = 16;
     bool dimmed_ = false;
 };

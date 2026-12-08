@@ -25,7 +25,7 @@ public:
 protected:
     void run() override;
 private:
-    LogSnapshot logSnapshot()const{return resources_.log_writer_.snapshot();}
+    LogSnapshot logSnapshot()const{return resources_.log_.writer().snapshot();}
     void initializeCardHardware();
     void stepMap();
     void completeDatasetJob();

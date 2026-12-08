@@ -96,4 +96,19 @@ void PixelFont::draw(UiCanvas& target, int x, int y, const char* text,
     }
 }
 
+void PixelFont::drawLargeDigits(UiCanvas& target, int x, int y, const char* digits, uint16_t color) {
+    constexpr int Scale = LargeDigitWidth / 8;
+    glyph_.setFont(&fonts::AsciiFont8x16);
+    glyph_.setTextSize(1);
+    for (; *digits; ++digits, x += LargeDigitWidth) {
+        const char digit[] = {*digits, 0};
+        glyph_.fillSprite(TFT_BLACK);
+        glyph_.drawString(digit, 0, 0);
+        for (int row = 0; row < 16; ++row)
+            for (int col = 0; col < 8; ++col)
+                if (glyph_.readPixel(col, row))
+                    target.fillRect(x + col * Scale, y + row * Scale, Scale, Scale, color);
+    }
+}
+
 }  // namespace geoputer

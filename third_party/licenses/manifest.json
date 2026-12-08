@@ -89,5 +89,10 @@
     "name": "QRCode (M5GFX / LovyanGFX)",
     "file": "qrcode.txt",
     "source": "M5GFX 0.2.33 src/lgfx/utility/lgfx_qrcode.c; Richard Moore 2017, LovyanGFX modifications"
+  },
+  {
+    "name": "NimBLE-Arduino 2.5.1",
+    "file": "nimble-arduino.txt",
+    "source": "NimBLE-Arduino 2.5.1 LICENSE, NOTICE, src/nimble/NOTICE and src/nimble/ext/tinycrypt/LICENSE"
   }
 ]

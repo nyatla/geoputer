@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='rgp-status-icons-') as folder:
  work=Path(folder);(work/'M5GFX.h').write_text(ADAPTER+'\n'+'\n'.join(colors));exe=work/'render'
  sanitizer=['-fsanitize=address,undefined','-no-pie'] if os.environ.get('GEOPUTER_LSAN')=='1' else ['-fsanitize=undefined']
  subprocess.run(['g++','-std=c++17','-O1','-Wall','-Wextra','-Werror','-pedantic','-fno-access-control',*sanitizer,'-fno-sanitize-recover=all',
- '-I'+str(work),'-I'+str(r/'application'),'-I'+str(r/'tests/support'),'-I'+str(M5GFX/'Fonts'),str(r/'tests/status_icon_render_tests.cpp'),*map(str,sources),str(r/'application/Settings.cpp'),'-o',str(exe)],check=True,timeout=180)
+ '-I'+str(work),'-I'+str(r/'application'),'-I'+str(r/'tests/support/gps-control'),'-I'+str(r/'tests/support'),'-I'+str(M5GFX/'Fonts'),str(r/'tests/status_icon_render_tests.cpp'),*map(str,sources),str(r/'application/Settings.cpp'),'-o',str(exe)],check=True,timeout=180)
  subprocess.run([str(exe)],check=True,timeout=60)
  if a.output:
   from PIL import Image

@@ -1,23 +1,31 @@
 #pragma once
+
 #include "GpsApplication.h"
+#include "apps/ble/BleApplication.h"
 #include "apps/usb/UsbApplication.h"
 #include "apps/wifi/WifiApplication.h"
 #include "utils/BootModeResources.h"
+
 namespace geoputer {
-using ApplicationMemory=BootModeResources<GpsApplication,UsbApplication,WifiApplication>;
-// Construct exactly one whole application before any of its tasks run.
-// Destruction requires all tasks, callbacks and borrowers already stopped.
+
+using ApplicationMemory = BootModeResources<GpsApplication, UsbApplication, WifiApplication, BleApplication>;
+
 class ApplicationRuntime {
 public:
- bool begin(BootMode mode);
- void runOnce();
+    bool reserve(BootMode mode) { return memory_.reserve(mode); }
+    bool begin(HardwareSerial& gps_uart);
+    void runOnce();
+
+    std::size_t requestedBytes() const { return memory_.requestedBytes(); }
+    std::size_t allocatedBytes() const { return memory_.allocatedBytes(); }
+
 private:
- void registerUnusedHeap(const char* mode);
- ApplicationMemory memory_;
- bool mode_started_=false;
+    ApplicationMemory memory_;
+    bool mode_started_ = false;
 };
+
 #if defined(ARDUINO_ARCH_ESP32)
-// The dataset browser's six full titles and Wordbook type list use 221744 bytes on Cardputer ADV.
-static_assert(sizeof(ApplicationRuntime)<=222000,"Whole application reservation exceeded the dataset browser budget");
+static_assert(sizeof(GpsApplication) <= 222000, "GPS application exceeded its memory budget");
 #endif
-}
+
+} // namespace geoputer

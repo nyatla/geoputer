@@ -38,6 +38,7 @@ public:
     void finishNameInto(PlaceResult& result,BorrowedReadBuffer* work,WordBookWorkspace& scratch);
     void configure(std::string_view id,std::string_view language = ""); // Empty ID disables lookup.
     void setDrive(uint8_t drive) { drive_=drive; }
+    std::string_view mapFilename() const { return selected_.ready() ? selected_.map_name : ""; }
     std::string_view selectedLanguage() const { return selected_.language; }
     void prepareInto(DatasetPreparation& result,BorrowedReadBuffer* work);
     void close(); // Explicit revalidation boundary; clears a latched failure.

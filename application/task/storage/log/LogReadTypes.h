@@ -9,7 +9,7 @@
 
 namespace geoputer {
 constexpr unsigned LogListRows=6, LogReadCount=10;
-enum class LogReadKind : uint8_t { List, Summary, Records, Delete, Statistics };
+enum class LogReadKind : uint8_t { List, Summary, Records, Delete, Statistics, Point };
 enum class LogListDirection : uint8_t { Newest, Older, Newer, FromAnchor };
 enum class LogReadError : uint8_t { None, Io, InvalidName, Header, Unsupported, Corrupt, Range, Changed, Cancelled, NoCard, SaveFailed, Active, Unconfirmed, DeleteFailed, NotFound };
 struct LogSummary {

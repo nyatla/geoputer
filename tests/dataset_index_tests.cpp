@@ -1,7 +1,9 @@
+#include "apps/ble/BleGeo.h"
 #include "support/StorageFixture.h"
 #include <cstring>
 #include "task/storage/dataset/DatasetIndex.h"
 #include "task/storage/ReadFile.h"
+#include "task/storage/galuchat/DiskIndexedMapReader.h"
 #include <array>
 #include <algorithm>
 #include <cerrno>
@@ -12,6 +14,7 @@
 #include <stdexcept>
 #include <vector>
 #include <chrono>
+#include <cmath>
 #include <unistd.h>
 #include <cstdlib>
 #include <new>
@@ -308,6 +311,142 @@ int main(int argc,char** argv) {
     check(apply()==DatasetError::None && commit.calls==1,"initial generation and save");
     const auto good=read(final); check(good.size()>200,"generated index has tables");
     testWordBookIndex(directory.string(),map.string(),book.string());
+    {
+        const auto root=directory.parent_path().string();
+        DatasetId dataset{};
+        check(dataset.assign(directory.filename().string()),"fixture dataset ID");
+        BleGeo geo(root);
+        geo.configure(dataset,"ja");
+        BleGeoReply reply;
+        const auto ini=directory/"dataset.ini";
+        {std::ofstream out(ini);out<<"[dataset]\nversion=1\nmap=map.glc\ndefault_language=ja\n"
+                                   "[ja]\ntitle=Test map\nwordbook=book.giswordbook\n";}
+        BleLogBrowseRequest request;
+        const auto readGeo=[&](BleLogBrowseKind kind,int32_t lat=0,int32_t lon=0) {
+            request.kind=kind;
+            request.latitude=lat;
+            request.longitude=lon;
+            geo.read(reply,request,0,observer);
+        };
+        readGeo(BleLogBrowseKind::GeoDataset);
+        check(reply.error==BleGeoReply::Error::None && reply.dataset==dataset && reply.count==1 &&
+              reply.revision && std::string_view(reply.text)=="Test map","BLE dataset metadata");
+        const auto revision=reply.revision;
+        if (directory.filename()!="real") {
+            bool resolved=false;
+            for (int y=0; y<4 && !resolved; ++y) for (int x=0; x<4 && !resolved; ++x) {
+                readGeo(BleLogBrowseKind::GeoPoint,y*10000000,x*10000000);
+                resolved=reply.error==BleGeoReply::Error::None && reply.code && reply.count &&
+                         (reply.lines[0][0] || reply.lines[1][0]);
+            }
+            check(resolved,"BLE point in synthetic coverage returns names and display text");
+            const BleGeoReply point=reply;
+            request.region={dataset,revision,point.code};
+            readGeo(BleLogBrowseKind::GeoRegion);
+            check(reply.error==BleGeoReply::Error::None && reply.code==point.code && reply.count==point.count &&
+                  std::strcmp(reply.lines[0],point.lines[0])==0 && std::strcmp(reply.lines[1],point.lines[1])==0,
+                  "BLE region and point use the same Wordbook and display formatting");
+        }
+        const auto hidden_map=directory/"hidden.glc";
+        fs::rename(map,hidden_map);
+        request.region={dataset,revision,1};
+        readGeo(BleLogBrowseKind::GeoRegion);
+        check(reply.error==BleGeoReply::Error::None && reply.code==1 && reply.count && reply.revision==revision,
+              "BLE region resolution skips GLC data after preparation");
+        request.region.code=UINT32_MAX;
+        readGeo(BleLogBrowseKind::GeoRegion);
+        check(reply.error==BleGeoReply::Error::NotFound && reply.code==UINT32_MAX && reply.count==0,
+              "BLE region past the Wordbook index has no name");
+        request.region.code=0;
+        readGeo(BleLogBrowseKind::GeoRegion);
+        check(reply.error==BleGeoReply::Error::None && reply.code==0 && reply.count==0,"BLE zero has no region");
+        request.region.revision ^= 1;
+        readGeo(BleLogBrowseKind::GeoRegion);
+        check(reply.error==BleGeoReply::Error::Stale,"BLE code zero still requires the matching dataset revision");
+        fs::rename(hidden_map,map);
+        readGeo(BleLogBrowseKind::GeoPoint,-900000000,-1800000000);
+        check(reply.error==BleGeoReply::Error::None && reply.code==0 && reply.revision==revision,"BLE outside coverage");
+        BleRectBand raster;
+        geo.readRect(raster,{0,0,65,17,16},0,observer);
+        check(raster.available && raster.width==65 && raster.height==1 && raster.rev==revision,"BLE clipped tile geometry");
+        geo.readRect(raster,{-900000000,-1800000000,512,9,0},0,observer);
+        check(raster.available && raster.width==512 && raster.height==4 &&
+              std::all_of(raster.cells.begin(),raster.cells.end(),[](auto code){return code==0;}),
+              "BLE rectangle outside coverage and at world limit");
+        if (directory.filename()=="real") {
+            constexpr unsigned width=512, height=9;
+            constexpr int32_t lat=356812400, lon=139767120; // Tokyo Station.
+            const auto info=index.loadMap(final.string(),map.string());
+            const auto map_path=map.string(), index_path=final.string();
+            const FileReadSource map_source(map_path,&observer,nullptr,{4096,0},0,&files.primary());
+            const FileReadSource index_source(index_path,&observer,nullptr,{4096,0},0,&files.primary());
+            const DiskIndexedMapReader reader(info,map_source,index_source);
+            std::array<uint8_t,4096> bytes;
+            BorrowedReadBuffer work(bytes.data(),bytes.size());
+            std::array<uint32_t,width*height> full;
+            const int west=std::llround(lon*1e-7*reader.unitInvX())-width/2;
+            const int south=std::llround(lat*1e-7*reader.unitInvY())-height/2;
+            reader.readRect({west,south,width,height},full.data(),&work);
+            for (unsigned row=0; row<height;) {
+                geo.readRect(raster,{lat,lon,width,height,static_cast<uint16_t>(row)},0,observer);
+                check(raster.available && raster.width==width && raster.height==std::min(height-row,4u),
+                      "BLE rectangle keeps the requested full width and 8 KiB band limit");
+                for (unsigned y=0; y<raster.height; ++y) {
+                    const auto* expected=full.data()+(height-1-row-y)*width;
+                    check(std::equal(expected,expected+width,raster.cells.data()+y*width),
+                          "BLE bands match the full GLC rectangle in north-to-south order");
+                }
+                row+=raster.height;
+            }
+        }
+        BleBlockInfo block;
+        uint32_t offset=0, bytes=0;
+        check(geo.locateBlock(block,offset,bytes,-900000000,-1800000000,0,observer)==LogReadError::None &&
+              !bytes && block.dataset==dataset && block.rev==revision,"BLE native block outside coverage");
+        const auto label=directory.filename().string();
+        if (label!="real") {
+            if (label=="overlap") {
+                check(geo.locateBlock(block,offset,bytes,0,0,0,observer)==LogReadError::Unsupported && !bytes,
+                      "native block rejects a point covered by two chunks");
+            } else {
+                const auto glc=read(map);
+                const auto first=index_format::get(good.data()+index_format::Header::Bytes+index_format::ChunkRecord::FirstBlockOffset);
+                const auto native=[&](int lat,int lon,uint32_t expected_block,uint32_t expected_offset,
+                                      std::initializer_list<uint8_t> expected) {
+                    check(geo.locateBlock(block,offset,bytes,lat,lon,0,observer)==LogReadError::None &&
+                          block.chunk_index==0 && block.block_index==expected_block && block.square_unit==2 &&
+                          block.longitude_e9==0 && block.latitude_e9==int64_t(block.height-1)*1000000000 &&
+                          offset==expected_offset && bytes==expected.size() &&
+                          std::equal(expected.begin(),expected.end(),glc.begin()+offset),
+                          "BLE native block returns the exact byte span and chunk grid");
+                };
+                if (label=="exact16k") native(0,0,0,first,{0x10,2,0x28,3});
+                else native(0,0,0,first,{0,0x28,3});
+                if (label=="mixed") native(0,20000000,1,first+3,{0x10,2,0x28,3});
+                if (label=="groups64k") {
+                    const auto info=index.loadMap(final.string(),map.string());
+                    const auto map_path=map.string(), index_path=final.string();
+                    const FileReadSource map_source(map_path,&observer,nullptr,{4096,0},0,&files.primary());
+                    const FileReadSource index_source(index_path,&observer,nullptr,{4096,0},0,&files.primary());
+                    const DiskIndexedMapReader reader(info,map_source,index_source);
+                    std::array<uint8_t,4096> work_bytes;
+                    BorrowedReadBuffer work(work_bytes.data(),work_bytes.size());
+                    DiskIndexedMapReader::Block exact;
+                    check(reader.locateBlock(2,200,exact,&work)==DiskIndexedMapReader::BlockStatus::Found &&
+                          exact.block_index==25601 && exact.offset==first+3*25601 && exact.bytes==3,
+                          "native block location starts at the second indexed group");
+                }
+                if (label=="below16k" || label=="above16k") native(30000000,0,1,first+3,{0,0x28,3});
+            }
+        }
+        fs::rename(final,temporary);
+        readGeo(BleLogBrowseKind::GeoPoint);
+        check(reply.error==BleGeoReply::Error::Unavailable,"BLE missing index reports unavailable");
+        readGeo(BleLogBrowseKind::GeoDataset);
+        check(reply.error==BleGeoReply::Error::Unavailable,"BLE dataset endpoint checks its index");
+        fs::rename(temporary,final);
+        fs::remove(ini);
+    }
     const auto loaded=index.loadMap(final.string(),map.string()),original=index.inspectMap(map.string());
     check(loaded.west==original.west && loaded.south==original.south && loaded.width==original.width && loaded.height==original.height,
           "saved metadata matches a source-only scan without retaining a chunk table");

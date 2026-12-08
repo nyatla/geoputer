@@ -36,16 +36,20 @@ public:
   if(page_==UsbPage::Files && !next.browse().loading && selected_>=next.browse().count)selected_=next.browse().count?next.browse().count-1:0;
  }
  UsbPage usbPage()const{return page_;}uint8_t usbFile()const{return file_;}
+ bool canAutoDim() const { return !data_.storage.usb.connected; }
+ uint8_t brightness() const { return data_.settings.brightness; }
  const ClockEntryModel& clockEntry()const{return clock_;}
  void tick(uint32_t now){PanelModel::tick(now);if(clock_.tick(now))changed();}
  struct Snapshot{uint8_t selected_setting;};Snapshot snapshot()const{return {selected_};}
  bool accepting()const{return !pending() && !data_.storage.restart_ready;}
  UiShortcutGuide shortcutGuide()const {
   if(resultError())return {};
+  if(data_.clock.phase==StartupPhase::Hardware)return {};
   if(data_.clock.required)return clock_.guide(accepting());
+  if(data_.clock.phase!=StartupPhase::Running)return {};
   const auto active=accepting();if(confirming())return dialog_.shortcutGuide(active);UiShortcutGuide row;
-  if(page_==UsbPage::Busy||page_==UsbPage::Progress)return row;
-  row.key(UiKey::Escape,active);row.group();const auto& view=data_.browse();
+  if(page_==UsbPage::Busy||page_==UsbPage::Progress){row.key(UiKey::ScreenOff,screenOffAvailable());return row;}
+  row.key(UiKey::Escape,active);row.key(UiKey::ScreenOff,screenOffAvailable());row.group();const auto& view=data_.browse();
   const bool enter=page_==UsbPage::Menu?(selected_||data_.storage.usb.ready):page_==UsbPage::Files?(!view.loading&&selected_<view.count&&view.error==LogReadError::None):true;
   row.key(UiKey::Enter,active&&enter);
   if(page_==UsbPage::Menu){row.key(UiKey::Up,active&&selected_>0);row.key(UiKey::Down,active&&selected_==0);}
@@ -54,11 +58,13 @@ public:
   return row;
  }
  void key(UiKey k){if(dismissResultError())return;if(k==UiKey::Back)k=UiKey::Escape;if(!accepting())return;
+  if(data_.clock.phase==StartupPhase::Hardware)return;
   if(data_.clock.required){
    const auto command=clockKey(clock_,k);
    if(command!=ModeClockCommand::None){beginAction();action_.kind=UsbActionKind::Clock;action_.clock=clock_.action(command);}
    changed();return;
   }
+  if(data_.clock.phase!=StartupPhase::Running)return;
   if(dialog_.active()){const auto kind=dialog_.kind();const auto v=dialog_.keyPressed(k);if(v!=DialogInput::Ignored)changed();if(v==DialogInput::Accepted)emit(kind==DialogKind::DisconnectUsbForExport?UsbActionKind::Begin:UsbActionKind::Exit);return;}
   const auto& view=data_.browse();
   if(page_==UsbPage::Menu){if(k==UiKey::Up){selected_=0;changed();}else if(k==UiKey::Down){selected_=1;changed();}else if(k==UiKey::Escape||(k==UiKey::Enter&&selected_)){dialog_.open(DialogKind::ExitUsbMode);changed();}else if(k==UiKey::Enter&&data_.storage.usb.ready){if(data_.storage.usb.connected&&!data_.storage.usb.ejected){dialog_.open(DialogKind::DisconnectUsbForExport);changed();}else emit(UsbActionKind::Begin);}}

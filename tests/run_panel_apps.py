@@ -12,5 +12,6 @@ with tempfile.TemporaryDirectory(prefix='rgp-panel-apps-') as folder:
  subprocess.run([str(binary)],check=True,timeout=20)
  clock=Path(folder)/'clock_gate'
  subprocess.run([*flags,str(r/'tests/mode_clock_gate_tests.cpp'),str(r/'application/apps/common/ModeClockGate.cpp'),
+  str(r/'application/Settings.cpp'),
   '-o',str(clock)],check=True,timeout=120)
  subprocess.run([str(clock)],check=True,timeout=20)

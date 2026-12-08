@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <vector>
 #include "task/storage/log/LogReader.h"
+#include "apps/ble/BleLogBrowser.h"
 #include "task/ui/GpsUiModel.h"
 #include "task/ui/KeyBindings.h"
 #include "task/ui/LogPresentation.h"
@@ -29,6 +30,140 @@ LogReadReply run(LogReader& reader,LogReadRequest request,LogWriter* writer=null
     check(reader.begin(request),"accept read request");
     for(unsigned n=0;n<1000 && !reader.done();++n) reader.step(writer);
     check(reader.done(),"bounded scan completes"); return reader.result();
+}
+void bleArchiveTests(const std::string& dir) {
+    std::filesystem::create_directory(dir);
+    const char* saved="a.gps.dat";
+    file(dir+"/"+saved,3,100,3);
+    file(dir+"/b.gps.dat",2);
+    std::ofstream(dir+"/0.gps.dat").put('x');
+    LogWriter writer(dir);
+    check(writer.open(654,0)==LogError::None,"open the active BLE log");
+    LogCommand command{};
+    command.session_id=654;command.sample_seq=1;command.fix=fix(0);
+    check(writer.append(command)==LogError::None && writer.flush(1),"create the active file on disk");
+    const auto name=std::filesystem::path(std::string(writer.path().view())).filename().string();
+    const auto exports=dir+"/export";
+    std::filesystem::create_directory(exports);
+    BleLogBrowser browser(0xff,nullptr,dir,exports);
+    const auto browse=[&](const BleLogBrowseRequest& req) {
+        if (browser.begin(req,writer)) {
+            bool done=false;
+            for (unsigned i=0;i<100 && !done;++i) done=browser.step(writer,false);
+            check(done,"BLE reader completes in bounded batches");
+        }
+        return browser.result();
+    };
+    BleLogBrowseRequest request;
+    auto page=browse(request);
+    check(page.error==LogReadError::None && page.count==3 && page.has_older,"paged BLE list reports older files");
+    BleLogFileInfo selected;
+    bool saw_active=false;
+    for (unsigned i=0;i<page.count;++i) {
+        const auto& entry=page.files[i];
+        if (entry.name==name) saw_active=!entry.readable;
+        if (!std::strcmp(entry.name,saved)) selected=entry;
+    }
+    // Undated active files may appear on the second page.
+    std::strcpy(request.name,page.files[page.count-1].name);
+    page=browse(request);
+    check(page.error==LogReadError::None && page.count==1 && !page.has_older,"cursor resumes at the older filename");
+    if (page.files[0].name==name) saw_active=!page.files[0].readable;
+    check(saw_active && selected.readable && selected.size_bytes==611 && selected.modified_utc_ms!=UINT64_MAX,
+          "list returns metadata and marks only the writer-owned log busy");
+    request={};
+    request.kind=BleLogBrowseKind::Point;
+    std::strcpy(request.name,saved);
+    request.version=selected.version;
+    request.index=2;
+    auto point=browse(request);
+    GpsFix actual{};
+    check(point.error==LogReadError::None && decodeLogRecord(point.record,actual) && actual.utc_epoch_ms==fix(2).utc_epoch_ms,
+          "BLE reads the requested point with the other writer still open");
+    request.index=3;
+    check(browse(request).error==LogReadError::Range,"the partial trailing bytes do not form a point");
+    request.index=0;
+    {std::fstream out(dir+"/"+saved,std::ios::binary|std::ios::in|std::ios::out);out.seekp(512+32);out.put('x');}
+    request={}; request.kind=BleLogBrowseKind::List;
+    page=browse(request);
+    for (unsigned i=0;i<page.count;++i) if (!std::strcmp(page.files[i].name,saved)) selected=page.files[i];
+    request.kind=BleLogBrowseKind::Point;
+    std::strcpy(request.name,saved);request.version=selected.version;
+    check(browse(request).error==LogReadError::None,"corruption outside the requested point is ignored");
+    request.index=1;
+    check(browse(request).error==LogReadError::Corrupt,"the requested point is CRC-checked");
+    file(dir+"/"+saved,4,100);
+    check(browse(request).error==LogReadError::Changed,"a changed version requires a new list");
+    std::strcpy(request.name,name.c_str());
+    check(browse(request).error==LogReadError::Active,"the currently retained writer file cannot be read");
+    std::strcpy(request.name,"missing.gps.dat");
+    check(browse(request).error==LogReadError::NotFound,"missing file is distinguished from stale version");
+    std::strcpy(request.name,"../a.gps.dat");
+    check(browse(request).error==LogReadError::InvalidName,"only log names can reach Storage");
+    request={};
+    check(browser.begin(request,writer) && browser.step(writer,true) && browser.result().error==LogReadError::Cancelled &&
+          browse(request).error==LogReadError::None,"cancelled list can be replaced on reconnect");
+
+    std::string contents(9000,'\0');
+    for (size_t n=0;n<contents.size();++n) contents[n]=static_cast<char>(n % 239);
+    { std::ofstream output(exports+"/z.gpx",std::ios::binary); output.write(contents.data(),contents.size()); }
+    std::ofstream(exports+"/y.kml").put('y');
+    std::ofstream(exports+"/a.csv").put('a');
+    std::ofstream(exports+"/.staging.part").put('h');
+    std::filesystem::create_directory(exports+"/zz.gpx");
+    request={};
+    request.exported=true;
+    request.limit=2;
+    page=browse(request);
+    check(page.error==LogReadError::None && page.count==2 && page.has_older &&
+          !std::strcmp(page.files[0].name,"z.gpx") && !std::strcmp(page.files[1].name,"y.kml"),
+          "export list skips directories and hidden files, and sorts before paging");
+    const auto exported=page.files[0];
+    std::strcpy(request.name,page.files[1].name);
+    page=browse(request);
+    check(page.error==LogReadError::None && page.count==1 && !page.has_older &&
+          !std::strcmp(page.files[0].name,"a.csv"),"export list cursor");
+    check(browser.begin(request,writer) && browser.step(writer,true) &&
+          browser.result().error==LogReadError::Cancelled && browse(request).count==1,"cancel and reopen export list");
+
+    BleBulkTransfer transfer;
+    std::array<uint8_t,BleBulkChunkBytes> chunk;
+    request.kind=BleLogBrowseKind::FileRead;
+    request.bulk=&transfer;
+    request.bytes=chunk.data();
+    request.version=exported.version;
+    request.index=50;
+    request.length=UINT32_MAX;
+    std::strcpy(request.name,exported.name);
+    check(browser.openFile(request,writer)==LogReadError::None &&
+          transfer.total_bytes==8950 && transfer.eof,"clip byte range at EOF");
+    size_t received=0;
+    do {
+        check(std::memcmp(chunk.data(),contents.data()+50+received,transfer.chunk_bytes)==0,"export byte contents");
+        received+=transfer.chunk_bytes;
+    } while (received<transfer.total_bytes && browser.readBulk(transfer,chunk.data())==LogReadError::None);
+    check(received==transfer.total_bytes && browser.readBulk(transfer,chunk.data())==LogReadError::Io,
+          "the last chunk releases the Storage file");
+    request.index=9000;
+    check(browser.openFile(request,writer)==LogReadError::None && !transfer.total_bytes && transfer.eof,
+          "EOF has no binary payload");
+    ++request.index;
+    check(browser.openFile(request,writer)==LogReadError::Range,"offset beyond EOF");
+    --request.version;
+    check(browser.openFile(request,writer)==LogReadError::Changed,"resume refuses a stale file version");
+    std::strcpy(request.name,"../a.gps.dat");
+    check(browser.openFile(request,writer)==LogReadError::InvalidName,"export file identifiers stay within the directory");
+    request.exported=false;
+    std::strcpy(request.name,name.c_str());
+    check(browser.openFile(request,writer)==LogReadError::Active,"retained log can't be downloaded");
+    std::strcpy(request.name,saved);
+    request.index=0;
+    request.length=512;
+    page=browse(BleLogBrowseRequest{});
+    for (unsigned i=0;i<page.count;++i)
+        if (!std::strcmp(page.files[i].name,saved)) request.version=page.files[i].version;
+    check(browser.openFile(request,writer)==LogReadError::None && transfer.chunk_bytes==512 &&
+          !transfer.eof,"read an inactive log by byte range");
 }
 void statisticsTests(const std::string& dir) {
     std::filesystem::create_directory(dir);
@@ -329,7 +464,7 @@ void testLogReader() {
     check(oversized.begin(oversized_request) && oversized.done() && oversized.result().error==LogReadError::Range,
           "oversized log directory fails as a bounded request");
     char root[]="/tmp/geoputer-reader-XXXXXX";check(mkdtemp(root)!=nullptr,"temporary read fixtures");
-    try {statisticsUiTests();statisticsTests(std::string(root)+"/statistics");listTests(std::string(root)+"/pages"); sizeOnlyTests(std::string(root)+"/pages"+"-size-only");readTests(std::string(root)+"/read");activeTests(std::string(root)+"/active");deleteTests(std::string(root)+"/delete");uiTests();deleteUiTests();}
+    try {bleArchiveTests(std::string(root)+"/ble");statisticsUiTests();statisticsTests(std::string(root)+"/statistics");listTests(std::string(root)+"/pages"); sizeOnlyTests(std::string(root)+"/pages"+"-size-only");readTests(std::string(root)+"/read");activeTests(std::string(root)+"/active");deleteTests(std::string(root)+"/delete");uiTests();deleteUiTests();}
     catch(...) {std::filesystem::remove_all(root);throw;}
     std::filesystem::remove_all(root);
 }

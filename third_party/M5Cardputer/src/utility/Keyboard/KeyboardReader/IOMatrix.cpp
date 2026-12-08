@@ -6,22 +6,22 @@
 #include "IOMatrix.h"
 #include <Arduino.h>
 
-void IOMatrixKeyboardReader::set_output(const std::vector<int>& pinList, uint8_t output)
+void IOMatrixKeyboardReader::set_output(uint8_t output)
 {
     output = output & 0B00000111;
 
-    digitalWrite(pinList[0], (output & 0B00000001));
-    digitalWrite(pinList[1], (output & 0B00000010));
-    digitalWrite(pinList[2], (output & 0B00000100));
+    digitalWrite(output_list[0], (output & 0B00000001));
+    digitalWrite(output_list[1], (output & 0B00000010));
+    digitalWrite(output_list[2], (output & 0B00000100));
 }
 
-uint8_t IOMatrixKeyboardReader::get_input(const std::vector<int>& pinList)
+uint8_t IOMatrixKeyboardReader::get_input()
 {
     uint8_t buffer    = 0x00;
     uint8_t pin_value = 0x00;
 
     for (int i = 0; i < 7; i++) {
-        pin_value = (digitalRead(pinList[i]) == 1) ? 0x00 : 0x01;
+        pin_value = (digitalRead(input_list[i]) == 1) ? 0x00 : 0x01;
         pin_value = pin_value << i;
         buffer    = buffer | pin_value;
     }
@@ -42,7 +42,7 @@ void IOMatrixKeyboardReader::begin()
         pinMode(i, INPUT_PULLUP);
     }
 
-    set_output(output_list, 0);
+    set_output(0);
 }
 
 void IOMatrixKeyboardReader::update()
@@ -53,8 +53,8 @@ void IOMatrixKeyboardReader::update()
     uint8_t input_value = 0;
 
     for (int i = 0; i < 8; i++) {
-        set_output(output_list, i);
-        input_value = get_input(input_list);
+        set_output(i);
+        input_value = get_input();
         /* If key pressed */
 
         if (input_value) {

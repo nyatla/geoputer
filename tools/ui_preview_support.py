@@ -28,10 +28,11 @@ def ui_cpp_sources():
 
 
 def panel_cpp_sources():
-    """Production renderers for the USB and Wi-Fi panels."""
+    """Production renderers for the USB, Wi-Fi and BLE panels."""
     apps = ROOT / "application/apps"
-    return [apps / name for name in ("common/PanelRenderer.cpp", "usb/UsbScreen.cpp", "wifi/WifiScreen.cpp")] + [
-        ROOT / "application/task/ui/SettingsText.cpp"]
+    return [apps / name for name in ("common/PanelRenderer.cpp", "usb/UsbScreen.cpp", "wifi/WifiScreen.cpp",
+                                    "ble/BleScreen.cpp", "ble/BleUiModel.cpp")] + [
+        ROOT / "application/task/ui/SettingsText.cpp", ROOT / "application/utils/SystemClock.cpp"]
 
 
 def ui_renderer_source():
@@ -63,10 +64,11 @@ inline uint8_t previewColorDepth() {
 class M5GFX {
 public:
     std::vector<uint16_t> pixels = std::vector<uint16_t>(240 * 135);
+    int brightness = 0;
     int width() const { return 240; }
     int height() const { return 135; }
     void setRotation(int) {}
-    void setBrightness(int) {}
+    void setBrightness(int value) { brightness = value; }
 };
 class M5Canvas {
     M5GFX* display_;

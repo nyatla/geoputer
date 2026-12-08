@@ -1,6 +1,8 @@
 #include "task/ui/GpsUiModel.h"
 #include "BootMode.h"
 #include "apps/wifi/WifiUiModel.h"
+#include "apps/ble/LocationPacket.h"
+#include <algorithm>
 #include <Preferences.h>
 #include <stdexcept>
 using namespace geoputer;
@@ -17,6 +19,26 @@ void testWifiMode() {
     check(ui.dialog().kind()==DialogKind::EnterWifiMode && !ui.dialog().selected(),"Wi-Fi restart confirmation defaults to cancel");
     ui.keyPressed(UiKey::Right,8);ui.keyPressed(UiKey::Enter,9);
     check(ui.snapshot().action.storage_operation==StorageOperation::EnterWifiMode && ui.snapshot().action.confirmed,"Wi-Fi mode operation is explicit");
+    GpsUiModel ble;check(ble.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,"BLE mode settings setup");
+    ble.keyPressed(UiKey::Down,1);ble.keyPressed(UiKey::Enter,2);
+    for(unsigned n=3;n<=5;++n)ble.keyPressed(UiKey::Right,n);
+    check(ble.editValue()==3,"fourth system mode is BLE");
+    ble.keyPressed(UiKey::Down,6);ble.keyPressed(UiKey::Down,7);ble.keyPressed(UiKey::Enter,8);
+    check(ble.dialog().kind()==DialogKind::EnterBleMode&&!ble.dialog().selected(),"BLE restart confirmation defaults to cancel");
+    ble.keyPressed(UiKey::Right,9);ble.keyPressed(UiKey::Enter,10);
+    check(ble.snapshot().action.storage_operation==StorageOperation::EnterBleMode&&ble.snapshot().action.confirmed,"BLE mode operation is explicit");
+    GpsSnapshot gps{};
+    gps.reception=GpsReception::Fix;
+    gps.fix.valid=true;
+    gps.fix.latitude=1.0;
+    gps.fix.longitude=-1.0;
+    constexpr uint8_t expected_lns[]{0x84,0,0x80,0x96,0x98,0,0x80,0x69,0x67,0xff};
+    auto packet=geoputer::ble::encodeLocation(gps);
+    check(packet.size==sizeof(expected_lns)&&std::equal(packet.bytes,packet.bytes+packet.size,expected_lns),"LNS packs flags and signed little-endian coordinates");
+    gps.reception=GpsReception::NoFix;
+    packet=geoputer::ble::encodeLocation(gps);
+    check(packet.size==2&&packet.bytes[0]==0&&packet.bytes[1]==0,"LNS suppresses cached coordinates after fix loss");
+
     WifiUiModel wifi;wifi.update(WifiUiData{},0);
     WifiUiData clock_wait{};
     clock_wait.clock.required=true;
@@ -103,8 +125,8 @@ void testWifiMode() {
     brighter.update(ready,0);
     check(brighter.brightness()==60,"QR starts one step below a custom setting");
     const auto previous=Preferences::records;
-    for(auto expected:{BootMode::GpsLogger,BootMode::UsbStorage,BootMode::WifiManagement}){check(saveBootMode(expected),"mode save");BootMode actual;check(loadBootMode(actual)&&actual==expected,"boot mode round trip");}
-    check(!saveBootMode(static_cast<BootMode>(3)),"invalid boot mode rejected");
+    for(auto expected:{BootMode::GpsLogger,BootMode::UsbStorage,BootMode::WifiManagement,BootMode::BleRemote}){check(saveBootMode(expected),"mode save");BootMode actual;check(loadBootMode(actual)&&actual==expected,"boot mode round trip");}
+    check(!saveBootMode(static_cast<BootMode>(4)),"invalid boot mode rejected");
     Preferences::records=previous;
     check(!power::policy(power::Level::Normal,BootMode::WifiManagement).audio_available,"Wi-Fi does not start codec");
 }

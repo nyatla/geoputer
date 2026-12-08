@@ -1,3 +1,4 @@
+#include "ScreenshotFile.h"
 #include "../../utils/Console.h"
 #include "GpsStorageTask.h"
 #include "../../hardware/CardSpi.h"
@@ -51,7 +52,7 @@ LogError GpsStorageTask::tryAppendLog(const LogCommand& command, LogSnapshot& sn
         snapshot = logSnapshot();
         return LogError::Io;
     }
-    const auto error = gpsState().log_writer_.append(command, taskTimeMs());
+    const auto error = gpsState().log_.writer().append(command, taskTimeMs());
     snapshot = logSnapshot();
     return error;
 }
@@ -79,7 +80,7 @@ void GpsStorageTask::mountCard() {
     if (drive_ == 0xFF) { state_.sd_error = state_.error = -10; return; }
     {
         gpsState().place_lookup_.setDrive(drive_);
-        gpsState().log_writer_.setDrive(drive_);
+        gpsState().log_.writer().setDrive(drive_);
         work().setDrive(drive_);
     }
     int mount_result=FR_INT_ERR;
@@ -297,6 +298,25 @@ void GpsStorageTask::handle(const StorageRequest& request) {
             Console.printf("[STORAGE] SD=%s spi_hz=%lu spi_actual_hz=%lu\n",cardStateName(state_.card_state),static_cast<unsigned long>(config::SdSpiHz),static_cast<unsigned long>(spiClockDivToFrequency(spi_.getClockDivider())));
         }
         result.status = initialized_ && clock_ready ? OperationStatus::Ok : OperationStatus::Unavailable;
+    } else if (request.kind == MessageKind::SaveScreenshot) {
+        if (auto* capture = request.payload.screenshot) {
+            if (state_.card_state == CardState::NoCard) capture->result = ScreenshotResult::NoCard;
+            else if (state_.card_state != CardState::Mounted) capture->result = ScreenshotResult::CardUnavailable;
+            else {
+                const SdAccessScope access(this);
+                capture->result = saveScreenshotFile(drive_, capture->pixels);
+            }
+            result.status = OperationStatus::Ok;
+        }
+    } else if (request.kind == MessageKind::ReadStartupFile) {
+        const auto name = gpsState().place_lookup_.mapFilename();
+        if (auto* file = request.payload.startup_file; file && !name.empty()) {
+            std::snprintf(file->map, sizeof(file->map), "%.*s", static_cast<int>(name.size()), name.data());
+            const auto language = gpsState().place_lookup_.selectedLanguage();
+            std::snprintf(file->language, sizeof(file->language), "%.*s",
+                          static_cast<int>(language.size()), language.data());
+            result.status = OperationStatus::Ok;
+        } else result.status = OperationStatus::Unavailable;
     } else if (request.kind == MessageKind::GetStorageStatus) {
         result.status = initialized_ ? OperationStatus::Ok : OperationStatus::Unavailable;
     } else if (request.kind == MessageKind::SaveClockHint) {
@@ -328,7 +348,7 @@ void GpsStorageTask::handle(const StorageRequest& request) {
     } else if(request.kind==MessageKind::StartLogExport) {
         const auto& command=request.payload.export_request;
         if(initialized_ && state_.card_state==CardState::Mounted && !has_read_ && !hasJob() &&
-           !replies_.completionPending() && !work().mapBusy() && !gpsState().log_writer_.hasRetainedSession() &&
+           !replies_.completionPending() && !work().mapBusy() && !gpsState().log_.writer().hasRetainedSession() &&
            validLogName(command.name) && validExportFormat(command.format)) {
             auto* exporter=gpsState().screen_resources_.beginExport(gpsState().code_images_.map,drive_);
             if(exporter && exporter->begin(command.name,command.format)) {
@@ -342,8 +362,8 @@ void GpsStorageTask::handle(const StorageRequest& request) {
         LogError error = LogError::Invalid;
         if (state_.card_state != CardState::Mounted) error = LogError::Io;
         else if (request.kind == MessageKind::OpenLogSession) {
-            error = gpsState().log_writer_.open(command.session_id, command.created_utc_ms, command.utc_offset_hours);
-        } else error = gpsState().log_writer_.requestFlush(command.session_id, command.sample_seq,
+            error = gpsState().log_.writer().open(command.session_id, command.created_utc_ms, command.utc_offset_hours);
+        } else error = gpsState().log_.writer().requestFlush(command.session_id, command.sample_seq,
                                                 request.kind == MessageKind::CloseLogSession);
         state_.log = logSnapshot();
         state_.log_result = error;
@@ -357,9 +377,8 @@ void GpsStorageTask::handle(const StorageRequest& request) {
                                   (command.operation == StorageOperation::Remount || command.operation == StorageOperation::Unmount ||
                                    ((command.operation == StorageOperation::Format || command.operation==StorageOperation::PrepareDirectories) && command.confirmed));
         const bool mode_operation = request.kind == MessageKind::OperateStorage && command.confirmed && nvs_ready_ &&
-            (command.operation == (StorageOperation::EnterUsbMode) ||
-             (command.operation==StorageOperation::EnterWifiMode));
-        if ((saving && nvs_ready_) || ((sd_operation || mode_operation) && !has_read_ && !gpsState().log_writer_.hasRetainedSession())) {
+            entersAlternateMode(command.operation);
+        if ((saving && nvs_ready_) || ((sd_operation || mode_operation) && !has_read_ && !gpsState().log_.writer().hasRetainedSession())) {
             job_ = command; job_request_id_ = request.request_id;
             job_kind_ = JobKind::Operation;
             state_.busy = true; state_.operation = command.operation;
@@ -387,7 +406,7 @@ void GpsStorageTask::completeDatasetJob() {
     const bool applying=datasetExclusive(action);
     gpsState().index_started_at_=taskTimeMs();gpsState().index_progress_={};gpsState().index_progress_.token=gpsState().dataset_request_.token;
     gpsState().index_progress_.verifying=gpsState().dataset_request_.action==DatasetAction::VerifyIndex;
-    if (applying && gpsState().log_writer_.hasRetainedSession()) view.error = DatasetError::NotStopped;
+    if (applying && gpsState().log_.writer().hasRetainedSession()) view.error = DatasetError::NotStopped;
     else if (clearing) {
         clearDatasetSelection(view);
     } else if (maintenance && !gpsState().dataset_request_.id) view.error = DatasetError::Unselected;
@@ -537,8 +556,9 @@ void GpsStorageTask::completeJob() {
             ok = true; break;
         case StorageOperation::Format: ok = formatCard(); break;
         case StorageOperation::PrepareDirectories: ok = prepareDirectories(); break;
-        case StorageOperation::EnterUsbMode: case StorageOperation::EnterWifiMode:
-            ok = saveBootMode(job_.operation==StorageOperation::EnterWifiMode?BootMode::WifiManagement:BootMode::UsbStorage);
+        case StorageOperation::EnterUsbMode: case StorageOperation::EnterWifiMode: case StorageOperation::EnterBleMode:
+            ok = saveBootMode(job_.operation==StorageOperation::EnterBleMode?BootMode::BleRemote:
+                              job_.operation==StorageOperation::EnterWifiMode?BootMode::WifiManagement:BootMode::UsbStorage);
             if (ok) { closeCard(); state_.card_state = CardState::Unmounted; }
             else state_.nvs_error = state_.error = -21;
             break;
@@ -802,13 +822,12 @@ void GpsStorageTask::notifyActivity() {
 void GpsStorageTask::flushLog(bool force) {
     if (!card_activated_.load(std::memory_order_acquire)) return;
     const auto log = logSnapshot();
-    const auto now = taskTimeMs();  // Sample time after the producer-published timestamp.
-    const bool due = log.buffered && now - log.buffer_since_ms >= FlushIntervals[state_.settings.flush_interval] * 1000u;
-    if ((!force && !gpsState().log_writer_.needsFlush() && !due) || static_cast<int32_t>(now - gpsState().next_log_retry_) < 0) return;
-    const bool ok = gpsState().log_writer_.flush(now);
+    const auto now = taskTimeMs();
+    const auto result = gpsState().log_.flush(log, now, FlushIntervals[state_.settings.flush_interval] * 1000u, force);
+    if (result == StorageLogSession::FlushResult::Idle) return;
+    const bool ok = result == StorageLogSession::FlushResult::Saved;
     state_.log = logSnapshot();
     state_.log_result = ok ? LogError::None : state_.log.error;
-    gpsState().next_log_retry_ = ok ? now : now + 5000;
     ++state_.revision;
     auto& completion = replies_.beginCompletion();
     completion.kind = ok ? MessageKind::LogWritten : MessageKind::StorageError;
@@ -827,7 +846,7 @@ void GpsStorageTask::stepLogRead() {
         const auto log=logSnapshot();
         if(state_.card_state!=CardState::Mounted) work().logs().fail(LogReadError::NoCard);
         else if(work().logs().result().request.kind!=LogReadKind::Delete && log.session_id==read_barrier_session_ && log.saved<read_barrier_) {
-            if(log.error!=LogError::None && static_cast<int32_t>(taskTimeMs()-gpsState().next_log_retry_)<0)
+            if(log.error!=LogError::None && !gpsState().log_.retryDue(taskTimeMs()))
                 work().logs().fail(LogReadError::SaveFailed);
             else { flushLog(true); return; }
         } else read_prepared_=true;
@@ -836,7 +855,7 @@ void GpsStorageTask::stepLogRead() {
     const bool statistics=reader.result().request.kind==LogReadKind::Statistics;
     const auto start=monotonicMicros();
     for(unsigned n=0;!reader.done();++n) {
-        reader.step(&gpsState().log_writer_);
+        reader.step(&gpsState().log_.writer());
         if(!statistics || n+1>=config::LogStatisticsStepsPerLoop || monotonicMicros()-start>=config::LogStatisticsBudgetUs)break;
     }
     if(!reader.done()) {

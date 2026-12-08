@@ -606,11 +606,11 @@ DatasetMapIndex DatasetIndex::loadMap(std::string_view path,std::string_view map
         throw std::runtime_error("Stale _mapindex.dat; reapply dataset");
     return info;
 }
-void DatasetIndex::checkWordBook(const DatasetWordBookIndex& info,std::string_view path,FileIoTiming* timing,BorrowedReadBuffer* work) const {
+void DatasetIndex::checkWordBook(const DatasetWordBookIndex& info,std::string_view path,FileIoTiming* timing,BorrowedReadBuffer* work,ReadFileSlot* file_slot) const {
     SdAccessScope access(observer_);
     Stamp stamp;
     { FileIoTime elapsed(timing,&FileIoTiming::stat_us); if(config::DetailedDiagnostics && timing)++timing->stats; stamp=statFile(drive_,path); }
-    Source source(drive_,path,observer_,false,timing,work,available(files_),work_);
+    Source source(drive_,path,observer_,false,timing,work,file_slot?file_slot:available(files_),work_);
     const auto header=WordBookHeaderReader::read(source);
     stamp.header_crc=source.crc(0,header.gw.offset+header.gw.bytes);
     const auto* w=info.header.data();const auto slash=path.find_last_of('/');

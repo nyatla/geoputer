@@ -16,7 +16,7 @@ void WifiScreen::draw(ScreenPainter& painter, const WifiUiModel& model, const wi
         painter.text(4,88,wifi.url,TFT_CYAN);
         char state[40];std::snprintf(state,sizeof(state),"%s / %u CLIENT / %s",wifiPhaseName(wifi.phase),wifi.clients,
             data.storage.card_state==CardState::Mounted?"SD OK":"NO SD");
-        painter.text(4,103,wifi.error!=WifiError::None?wifiErrorName(wifi.error):data.message[0] && wifi.phase!=WifiPhase::Failed?data.message:state,wifi.phase==WifiPhase::Failed?TFT_RED:TFT_LIGHTGREY);
+        painter.text(4,103,wifi.error!=WifiError::None?wifiErrorName(wifi.error):state,wifi.phase==WifiPhase::Failed?TFT_RED:TFT_LIGHTGREY);
         return;
     }
     if(qr.valid()) {

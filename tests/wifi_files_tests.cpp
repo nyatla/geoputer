@@ -1,4 +1,6 @@
 #include "wifi/WifiFiles.h"
+#include "task/storage/ScreenshotFile.h"
+#include "task/ui/UiFrameBuffer.h"
 #include <SD_FatFs.h>
 #include <vector>
 #include <cstring>
@@ -6,6 +8,11 @@
 #include <cstdio>
 #include <string>
 using namespace geoputer::wifi;
+namespace geoputer {
+bool systemClockUtcNow(uint64_t& utc) { utc = 1781654400000ull; return true; }
+int8_t localUtcOffsetHours() { return 9; }
+}
+using geoputer::ScreenshotResult;
 namespace {
 std::vector<uint8_t> disk(64*1024*1024);
 bool fail_sync=false;
@@ -36,6 +43,25 @@ int main(){
  assert(sd_fatfs_f_mkfs("0:",SD_FATFS_FM_FAT32|SD_FATFS_FM_SFD,512,work,sizeof(work))==SD_FATFS_FR_OK);
  SD_FATFS_FATFS fs{};assert(sd_fatfs_f_mount(&fs,"0:",1)==SD_FATFS_FR_OK);
  Files files;files.attach(0);assert(files.recover());
+ {
+  geoputer::UiFrameBuffer screenshot{};
+  screenshot.data[0]=0x56;
+  screenshot.data[240*135/2-1]=0x07;
+  assert(geoputer::saveScreenshotFile(0,screenshot.data)==ScreenshotResult::Saved);
+  assert(sd_fatfs_f_stat("0:/screenshot",nullptr)==SD_FATFS_FR_NO_FILE);
+  const char* first="/geoputer/screenshot/20260617_090000_0.bmp";
+  const auto bitmap=load(files,first);
+  assert(bitmap.size()==16318 && bitmap.compare(0,2,"BM")==0 && uint8_t(bitmap[10])==118);
+  assert(uint8_t(bitmap[118+119])==0x07 && uint8_t(bitmap[118+134*120])==0x56);
+  screenshot.data[0]=0x80;
+  assert(geoputer::saveScreenshotFile(0,screenshot.data)==ScreenshotResult::Saved);
+  assert(load(files,first)==bitmap);
+  assert(uint8_t(load(files,"/geoputer/screenshot/20260617_090000_1.bmp")[118+134*120])==0x80);
+  fail_sync=true;
+  assert(geoputer::saveScreenshotFile(0,screenshot.data)==ScreenshotResult::Failed);
+  fail_sync=false;
+  assert(sd_fatfs_f_stat("0:/geoputer/screenshot/20260617_090000_2.bmp",nullptr)==SD_FATFS_FR_NO_FILE);
+ }
  SD_FATFS_FILINFO hidden{};assert(sd_fatfs_f_stat("0:/geoputer/.rgp-wifi",&hidden)==SD_FATFS_FR_OK);
  if(hidden.altname[0]){const auto alias=std::string("/geoputer/")+hidden.altname;char out[260];assert(!files.native(alias.c_str(),out,sizeof(out)));}
  assert(files.mkdir("/geoputer/dataset"));assert(files.mkdir("/geoputer/dataset/01"));

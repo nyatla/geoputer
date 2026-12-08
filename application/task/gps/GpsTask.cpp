@@ -2,17 +2,21 @@
 #include "GpsTask.h"
 #include "../../utils/SyncClient.h"
 #include "../../utils/SystemClock.h"
+#include <HardwareSerial.h>
 
 namespace geoputer {
 
 void GpsTask::startReceiver() {
     if (ready_) return;
-    // Fixed Mesh Kit wiring. No GNSS configuration/reset commands or LoRa initialization.
-    const bool buffer_ready = serial_.setRxBufferSize(2048) != 0;
-    if (buffer_ready) serial_.begin(115200, SERIAL_8N1, 15, 13);
-    ready_ = buffer_ready && static_cast<bool>(serial_);
-    if (ready_) receiver_.begin(taskTimeMs());
-    Console.printf("[GPS] UART %s RX=15 TX=13 baud=115200\n", ready_ ? "ready" : "failed");
+    ready_ = static_cast<bool>(uart_);
+    if (ready_) {
+        // The UART was opened at boot. Start with fresh NMEA even if the
+        // user waited before requesting a clock sample.
+        uart_.flush(false);
+        receiver_.begin(taskTimeMs());
+    }
+    startup_rx_.store(ready_ ? StartupGps::UartReady : StartupGps::Error, std::memory_order_relaxed);
+    Console.printf("[GPS] UART %s\n", ready_ ? "ready" : "failed");
 }
 
 void GpsTask::handle(const GpsRequest& request) {
@@ -58,6 +62,12 @@ void GpsTask::notify() {
 void GpsTask::run() {
     if (clock_slot_) startReceiver();
     TickType_t wake = xTaskGetTickCount();
+    if (snapshot_slot_ && !ready_) {
+        GpsSnapshot unavailable{};
+        unavailable.reception = GpsReception::Unavailable;
+        snapshot_slot_->publish(unavailable);
+    }
+    uint32_t snapshot_revision = 0;
     uint32_t received_bytes = 0;
     uint32_t diagnostic_at = taskTimeMs();
     for (;;) {
@@ -70,8 +80,8 @@ void GpsTask::run() {
         if (ready_) {
             // Never wait for a fix. Bound UART work to revisit commands and return retries regularly.
             const uint32_t now = taskTimeMs();
-            for (unsigned bytes = 0; bytes < 1024 && serial_.available(); ++bytes) {
-                const int byte = serial_.read();
+            for (unsigned bytes = 0; bytes < 1024 && uart_.available(); ++bytes) {
+                const int byte = uart_.read();
                 if (byte >= 0) {
                     if constexpr (config::DetailedDiagnostics) ++received_bytes;
                     receiver_.feed(static_cast<char>(byte), now);
@@ -79,6 +89,16 @@ void GpsTask::run() {
             }
             receiver_.poll(now);
             const auto& sample = receiver_.snapshot();
+            if (clock_slot_) {
+                const auto reception = sample.reception;
+                const auto startup = reception == GpsReception::NoData ? StartupGps::NoData :
+                    reception == GpsReception::Waiting ? StartupGps::UartReady : StartupGps::Receiving;
+                startup_rx_.store(startup, std::memory_order_relaxed);
+            }
+            if (snapshot_slot_ && sample.revision != snapshot_revision) {
+                snapshot_slot_->publish(sample);
+                snapshot_revision = sample.revision;
+            }
             if (sample.sample_seq != clock_sample_seq_) {
                 clock_sample_seq_ = sample.sample_seq;
                 const auto clock_sample = GpsClockSample::from(sample);

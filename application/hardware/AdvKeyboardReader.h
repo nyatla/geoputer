@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace geoputer {
-// UI-owned adapter. The ADV keypad controller survives an ESP32 reset.
+// System-owned adapter. The ADV keypad controller survives an ESP32 reset.
 class AdvKeyboardReader final : public KeyboardReader {
 public:
     explicit AdvKeyboardReader(std::size_t max_keys = PhysicalKeyCount) : KeyboardReader(max_keys) {}

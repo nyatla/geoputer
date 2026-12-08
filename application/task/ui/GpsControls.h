@@ -1,8 +1,8 @@
 #pragma once
 #include "GpsUiTypes.h"
 namespace geoputer {
-inline unsigned gpsControlChoices(const UiState& data) {
-    return data.recording.state == RecordingState::Stopped ? 1 : 2;
+inline unsigned gpsControlChoices(RecordingState state) {
+    return state == RecordingState::Stopped ? 1 : 2;
 }
 // Start is the sole action when stopped; otherwise Stop precedes Pause/Resume.
 inline unsigned gpsControlDefault(RecordingState state) {

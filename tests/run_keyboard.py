@@ -10,6 +10,7 @@ with tempfile.TemporaryDirectory(prefix='geoputer-keyboard-') as directory:
     for name, extra in [
         ('keyboard_reader_tests', []),
         ('keyboard_capacity_tests', [
+            root/'application/hardware/SystemResources.cpp',
             sources/'utility/Keyboard/Keyboard.cpp',
             sources/'utility/Keyboard/KeyboardReader/IOMatrix.cpp',
             sources/'utility/Keyboard/KeyboardReader/TCA8418.cpp',
@@ -22,7 +23,8 @@ with tempfile.TemporaryDirectory(prefix='geoputer-keyboard-') as directory:
             '-Wno-unused-variable',  # Existing upstream getKey() local; unrelated to capacity.
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-no-pie',
             '-include', str(root/'tests/support/keyboard/utility/Adafruit_TCA8418/Adafruit_TCA8418.h'),
-            '-I', str(root/'tests/support/keyboard'), '-I', str(root/'application'), '-I', str(sources),
+            '-I', str(root/'tests/support/keyboard'), '-I', str(root/'tests/support/gps-control'),
+            '-I', str(root/'application'), '-I', str(sources),
             str(root/'tests'/f'{name}.cpp'), str(root/'application/hardware/AdvKeyboardReader.cpp'),
             *map(str, extra), '-o', str(binary),
         ], check=True, timeout=60)

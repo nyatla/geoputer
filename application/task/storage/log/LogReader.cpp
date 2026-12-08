@@ -137,6 +137,8 @@ void LogReader::deleteTarget(LogWriter* writer) {
 }
 void LogReader::readTarget(LogWriter* writer) {
     const auto& request=result_.request;
+    const bool point=request.kind==LogReadKind::Point;
+    if(point && writer && writer->matches(directory_,request.name,true)) {fail(LogReadError::Active);return;}
     const bool active=writer && writer->matches(directory_,request.name);
     auto& file=file_;
     if(file.opened() && !file.close(true)) { fail(LogReadError::Io); return; }
@@ -152,17 +154,18 @@ void LogReader::readTarget(LogWriter* writer) {
         if(summary.bytes<512 || summary.bytes>UINT32_MAX) { result_.error=LogReadError::Header; break; }
         result_.error=readHeader(active?writer:nullptr,current.session_id,summary);
         if(result_.error!=LogReadError::None)break;
-        if(request.kind==LogReadKind::Records) {
-            if(summary.session_id!=request.session_id || summary.records<request.limit) { result_.error=LogReadError::Changed; break; }
-            if(request.start>request.limit) { result_.error=LogReadError::Range; break; }
-            const auto count=static_cast<uint8_t>(request.limit-request.start<request.count ? request.limit-request.start : request.count);
+        if(point || request.kind==LogReadKind::Records) {
+            if(!point && (summary.session_id!=request.session_id || summary.records<request.limit)) { result_.error=LogReadError::Changed; break; }
+            const auto limit=point?summary.records:request.limit;
+            if(point ? request.start>=limit : request.start>limit) { result_.error=LogReadError::Range; break; }
+            const auto count=point?uint8_t(1):static_cast<uint8_t>(std::min<uint32_t>(limit-request.start,request.count));
             if(count && !read(512ull+32ull*request.start,result_.data.records[0],count*32)) { result_.error=LogReadError::Io; break; }
             for(unsigned n=0;n<count;++n) {
                 GpsFix fix{};
                 if(!decodeLogRecord(result_.data.records[n],fix)) { result_.error=LogReadError::Corrupt; result_.failed_record=request.start+n; break; }
             }
             if(result_.error!=LogReadError::None) break;
-            result_.count=count; result_.eof=request.start+count==request.limit;
+            result_.count=count; result_.eof=request.start+count==limit;
         } else if(summary.records) {
             uint8_t record[32]; GpsFix fix{};
             for(unsigned end=0;end<2;++end) {

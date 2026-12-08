@@ -22,7 +22,7 @@ struct UiSettingsResources {
     UiDatasetResources dataset;
     uint32_t license_offset=0;
     bool editing=false,card_info=false;
-    uint8_t usb_mode=0; // BootMode candidate: 0 GPS, 1 USB, 2 Wi-Fi.
+    uint8_t usb_mode=0; // BootMode candidate: 0 GPS, 1 USB, 2 Wi-Fi, 3 BLE.
     uint8_t edit_value=0,edit_original=0;
     bool leave_after_save=false;
     ClockEditor clock_editor;

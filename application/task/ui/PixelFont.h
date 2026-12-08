@@ -12,6 +12,8 @@ public:
     bool begin();
     static int width(const char* text, TextRole role);
     void draw(UiCanvas& target, int x, int y, const char* text, TextRole role, uint16_t color);
+    void drawLargeDigits(UiCanvas& target, int x, int y, const char* digits, uint16_t color);
+    static constexpr int LargeDigitWidth = 24;
 
 private:
     // One 8x16 monochrome glyph plus M5GFX's trailing guard byte, aligned.

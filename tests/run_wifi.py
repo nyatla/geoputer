@@ -20,5 +20,5 @@ with tempfile.TemporaryDirectory(prefix='rgp-wifi-') as d:
   subprocess.run(['gcc','-std=c99',*flags,'-I'+str(folder/'sd_fatfs'),'-c',str(folder/'sd_fatfs'/name),'-o',str(obj)],check=True,timeout=60)
  binary=d/'files'
  subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-pedantic','-fno-access-control',*flags,'-no-pie',
-  '-I'+str(d),'-I'+str(folder),'-I'+str(r/'application'),str(r/'tests/wifi_files_tests.cpp'),str(r/'application/wifi/WifiFiles.cpp'),*objects,'-o',str(binary)],check=True,timeout=90)
+  '-I'+str(d),'-I'+str(folder),'-I'+str(r/'application'),str(r/'tests/wifi_files_tests.cpp'),str(r/'application/wifi/WifiFiles.cpp'),str(r/'application/task/storage/ScreenshotFile.cpp'),*objects,'-o',str(binary)],check=True,timeout=90)
  subprocess.run([str(binary)],check=True,timeout=20,env=sanitizer_env())

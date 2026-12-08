@@ -22,6 +22,9 @@ public:
   if(next.storage.wifi.phase==WifiPhase::Stopping)dialog_.close();
  }
  WifiPage wifiPage()const{return page_;}
+ bool canAutoDim() const {
+  return data_.storage.wifi.phase==WifiPhase::Ready && data_.storage.wifi.clients==0;
+ }
  uint8_t brightness()const {
   return !data_.clock.required && qrPage()?Brightnesses[qr_brightness_level_]:data_.settings.brightness;
  }
@@ -30,11 +33,14 @@ public:
  bool accepting()const{return !pending() && data_.storage.wifi.phase!=WifiPhase::Stopping;}
  UiShortcutGuide shortcutGuide()const {
   if(resultError())return {};
+  if(data_.clock.phase==StartupPhase::Hardware)return {};
   if(data_.clock.required)return clock_.guide(accepting());
+  if(data_.clock.phase!=StartupPhase::Running)return {};
   const auto active=accepting();
   if(confirming())return dialog_.shortcutGuide(active);
   UiShortcutGuide row;
   row.key(UiKey::Escape,active);
+  row.key(UiKey::ScreenOff,screenOffAvailable());
   row.group();
   row.key(UiKey::Recalculate,active&&data_.storage.wifi.url[0]);
   row.key(UiKey::Left,active);
@@ -46,11 +52,13 @@ public:
   return row;
  }
  void key(UiKey k){if(dismissResultError())return;if(k==UiKey::Back)k=UiKey::Escape;if(!accepting())return;
+  if(data_.clock.phase==StartupPhase::Hardware)return;
   if(data_.clock.required){
    const auto command=clockKey(clock_,k);
    if(command!=ModeClockCommand::None){beginAction();action_.kind=WifiActionKind::Clock;action_.clock=clock_.action(command);}
    changed();return;
   }
+  if(data_.clock.phase!=StartupPhase::Running)return;
   if(dialog_.active()){const auto kind=dialog_.kind();const auto v=dialog_.keyPressed(k);if(v!=DialogInput::Ignored)changed();if(v==DialogInput::Accepted){beginAction();action_.kind=kind==DialogKind::RegenerateWifi?WifiActionKind::Regenerate:WifiActionKind::Exit;}return;}
   if(k==UiKey::Escape){dialog_.open(DialogKind::ExitWifiMode);changed();}
   else if(k==UiKey::Recalculate && data_.storage.wifi.url[0]){dialog_.open(DialogKind::RegenerateWifi);changed();}

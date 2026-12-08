@@ -8,38 +8,36 @@
 
 ## 1. 目的と表示
 
-起動時に各機能の準備状況を表示し、利用できない機能と理由を確認できるようにする。現在の実装段階では6項目を表示する。
-
-データセットが使用できない場合も、以下のチェック一覧で理由を示した後にLive Placeへ進む。通常起動を続けることと、逆ジオコーディングが使用可能であることを区別する。原因・地名欄の文言・再検証条件は[データセット異常時の共通仕様](../../08_データセットメタデータ仕様.md#83-起動時の復元とエラー)を正本とする。
+GPSロガー・USBストレージ・Wi-Fi管理・BLEの起動時に共通のチェック画面を表示する。本体名と起動モードを上端に固定し、確認結果を更新しながら現在の進捗に合わせて一覧を自動スクロールする。
 
 ```text
-GEOPUTER            STARTUP
+CARDPUTER ADV       GPS LOGGER
 ------------------------------
-[+] DISPLAY        240X135
-[+] TASKS/QUEUES    4T/5Q
-[+] NVS SETTINGS    LOADED
-[!] SD CARD         NO CARD
-[+] GPS UART        UART OK
-[!] GALUCHAT DATA   NO SD
-GPS:MESH  DATASET:01
+[+] DISPLAY  240X135
+[+] KEYBOARD READY
+[+] NVS      LOADED
+[+] TASKS/Q  4T/5Q
+[+] GPS      UART READY
+[~] CLOCK    WAIT FOR GPS
+[.] SD       WAIT FOR CLOCK
+[.] DATASET  WAIT
 ------------------------------
-⎋
 ```
 
-文字はタイトルを含め8×8ドット、アンチエイリアスなしとする。タイトル上端はy=4、ヘッダー下の罫線はy=16とする。チェック行はy=29から14px間隔の6行、GPS接続・データセット番号はy=110、フッター上の罫線はy=118とする。項目名と結果は別の列に配置し、結果の略称は9文字までとする。
+| 項目 | 表示内容 |
+|---|---|
+| DISPLAY・KEYBOARD | 描画領域・フォントの準備と、キーボードの初期化結果 |
+| NVS・TASKS/Q | 保存設定の読出し結果と、モードに必要なタスク・キューの準備 |
+| GPS | UART初期化、NMEA受信、データなし、異常または未使用 |
+| CLOCK・SOURCE | 時刻待ち、または確定したローカル日時・時刻源・UTCオフセット |
+| SD | 時刻確定後の媒体確認。USBは生セクタの利用可否、Wi-FiはFAT32、GPSロガーはFAT32と基本ディレクトリを確認する。BLEは未使用 |
+| DATASET・MAPSET・WORDBOOK・GLC | GPSロガーでのみ、地図データの確認結果と今回使うセットの識別名、辞書ID、GLCファイル名を表示する |
 
-| 項目 | 確認内容 | 主な結果 |
-|---|---|---|
-| DISPLAY | UIの240×135描画領域とフォントの準備 | 240X135 |
-| TASKS/QUEUES | App・UI・GPS・Storageの4タスクと5キューの準備 | 4T/5Q、TASK ERR |
-| NVS SETTINGS | 保存領域の準備、設定レコードの読込み・形式・検査値 | LOADED、DEFAULT、INVALID、NVS ERROR |
-| SD CARD | カードの認識、FAT32判定、Geoputerの基本ディレクトリ確認 | FAT32、NO CARD、NOT FAT32、NO SETUP、SD ERROR |
-| GPS UART | Mesh KitのUART受信準備 | UART OK、UART ERR |
-| GALUCHAT DATA | 保存済み番号・言語のファイル検出、Reader生成、ヘッダー・辞書形式・文字コード確認 | OPEN OK、NO SD、MISSING、CONFIG、VERSION、ENCODING、DATA ERR、TOO LARGE、NO MEMORY |
+時刻を引き継げた場合はそのままチェックを続ける。手動モードで時刻が無効なら直ちに入力を開く。自動モードで時刻が無効なら、Enterまたは10秒の経過で手動時刻設定を開く。時刻確定後はいずれもチェック画面で結果を表示して続行する。GPSロガーでデータセットが使用できない場合は理由を表示して通常起動を続ける。
 
 Galuchatの確認はGPS Fixを要求しない。データをRAMへ全展開せず、検索用のReaderを準備する。OPEN OKは起動時に必要な読出し準備の成功を表し、地図・辞書の全領域の走査や全地名の復号を完了した意味ではない。実検索中の読込異常はLive Placeへ別途表示する。
 
-GPS UARTの成功は受信設定の準備までであり、GPS機器からのNMEA受信や測位成功を意味しない。GPS MODEはチェック行にせず、現段階の固定値MESHを補助表示する。GPS待機操作は起動チェックの対象にせず、通常起動では受信を開始する。GPSログはSTOPPEDのまま開始する。
+GPS行ではUARTの初期化とNMEAを確認できた状態を区別する。測位Fixを起動条件にしない。GPS待機操作は起動チェックの対象にせず、通常起動では受信を開始する。GPSログはSTOPPEDのまま開始する。
 
 SDがない場合はNO CARDを表示して起動を続ける。SDを認識できてもFAT32としてマウントできない場合は、カード全体のフォーマットを確認する。確認ではM5Launcherのファイルを含む全データが消去されることを示し、取消を初期選択とする。承諾時はMBR付きFAT32でフォーマットし、`/geoputer`、`/geoputer/dataset`、`/geoputer/logs`、`/geoputer/export`を作ってから一度再起動する。取消時はNOT FAT32の警告を残して起動を続ける。
 
