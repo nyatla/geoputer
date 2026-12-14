@@ -22,9 +22,6 @@ public:
   if(next.storage.wifi.phase==WifiPhase::Stopping)dialog_.close();
  }
  WifiPage wifiPage()const{return page_;}
- bool canAutoDim() const {
-  return data_.storage.wifi.phase==WifiPhase::Ready && data_.storage.wifi.clients==0;
- }
  uint8_t brightness()const {
   return !data_.clock.required && qrPage()?Brightnesses[qr_brightness_level_]:data_.settings.brightness;
  }
@@ -37,7 +34,7 @@ public:
   if(data_.clock.required)return clock_.guide(accepting());
   if(data_.clock.phase!=StartupPhase::Running)return {};
   const auto active=accepting();
-  if(confirming())return dialog_.shortcutGuide(active);
+  if(confirming())return dialog_.shortcutGuide(active,screenOffAvailable());
   UiShortcutGuide row;
   row.key(UiKey::Escape,active);
   row.key(UiKey::ScreenOff,screenOffAvailable());

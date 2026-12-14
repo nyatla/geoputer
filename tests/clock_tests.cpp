@@ -33,16 +33,27 @@ void testClock() {
           "invalid GPS sample cannot discard an established clock");
     check(system.synchronize(utc_start + 10000, 5000000) && system.now(6000000, utc) && utc == utc_start + 11000,
           "later GPS time corrects the clock");
-    SystemClockSnapshot retained{utc_start, 1200,
-                              SystemClockSnapshot::checksumFor(utc_start, 1200),
-                              SystemClockSnapshot::Magic};
-    check(retained.validAt(1400), "RTC snapshot survives a forward-running counter");
+    auto retained = SystemClockSnapshot::make(utc_start, 1200, true);
+    check(retained.validAt(1400) && retained.gpsSynchronized(),
+          "RTC retains GPS provenance with a forward-running counter");
+    check(system.restore(utc_start, 3000000, retained.gpsSynchronized()) &&
+          system.source() == ClockSource::Rtc && system.gpsSynchronized(), "GPS time remains verified across RTC restore");
     check(!retained.validAt(1199), "reset RTC counter rejects the old snapshot");
     retained.utc_epoch_ms++;
     check(!retained.validAt(1400), "damaged RTC snapshot is rejected");
     retained.utc_epoch_ms--;
     retained.magic = 0;
     check(!retained.validAt(1400), "incomplete RTC snapshot is rejected");
+    const auto manual_snapshot = SystemClockSnapshot::make(utc_start, 1200, false);
+    check(manual_snapshot.validAt(1400) && !manual_snapshot.gpsSynchronized() &&
+          system.restore(utc_start, 3000000, manual_snapshot.gpsSynchronized()) && !system.gpsSynchronized(),
+          "restoring a manually entered RTC clock keeps it unverified");
+    auto damaged_origin = manual_snapshot;
+    damaged_origin.magic = SystemClockSnapshot::GpsMagic;
+    check(!damaged_origin.validAt(1400), "provenance is covered by the RTC checksum");
+    constexpr auto old_marker = SystemClockSnapshot::LegacyMagic;
+    const SystemClockSnapshot legacy{utc_start, 1200, SystemClockSnapshot::checksumFor(utc_start, 1200, old_marker), old_marker};
+    check(legacy.validAt(1400) && !legacy.gpsSynchronized(), "legacy RTC time is usable with unknown provenance");
 
     LocalDateTime manual{2026,11,26,10,45,52};
     uint64_t manual_utc=0;
@@ -61,6 +72,13 @@ void testClock() {
     clock.setUtc(true, 0);
     text(clock, "09:00:00");
     clock.setUtc(true, 1000); text(clock, "09:00:01");
+    clock.setUtc(true, 1000, false);
+    check(clock.showSyncWarning(), "a valid unverified clock displays a warning");
+    text(clock, "09:00:01");
+    clock.setUtc(true, 1000, true);
+    check(!clock.showSyncWarning(), "GPS adoption clears the warning");
+    clock.setUtc(false, 0, false);
+    check(!clock.showSyncWarning(), "an unset clock displays only the time placeholder");
     clock.setUtc(true, 50000); text(clock, "09:00:50");
     clock.setOffsetHours(-5);text(clock,"19:00:50");
     clock.setOffsetHours(14);text(clock,"14:00:50");

@@ -25,12 +25,13 @@ SystemClockSnapshot readRetainedClock() {
             retained_clock.checksum, retained_clock.magic};
 }
 
-void saveRetainedClock(uint64_t utc_epoch_ms, uint64_t rtc_ticks) {
+void saveRetainedClock(uint64_t utc_epoch_ms, uint64_t rtc_ticks, bool gps_synchronized) {
+    const auto snapshot = SystemClockSnapshot::make(utc_epoch_ms, rtc_ticks, gps_synchronized);
     retained_clock.magic = 0;
-    retained_clock.utc_epoch_ms = utc_epoch_ms;
-    retained_clock.rtc_ticks = rtc_ticks;
-    retained_clock.checksum = SystemClockSnapshot::checksumFor(utc_epoch_ms, rtc_ticks);
-    retained_clock.magic = SystemClockSnapshot::Magic;
+    retained_clock.utc_epoch_ms = snapshot.utc_epoch_ms;
+    retained_clock.rtc_ticks = snapshot.rtc_ticks;
+    retained_clock.checksum = snapshot.checksum;
+    retained_clock.magic = snapshot.magic;
 }
 
 bool rtcKeptRunning(esp_reset_reason_t reason) {
@@ -66,14 +67,14 @@ void initializeSystemClock() {
             if (elapsed_ms < UINT64_MAX - snapshot.utc_epoch_ms) {
                 restored_utc = snapshot.utc_epoch_ms + elapsed_ms;
                 restored_ticks = ticks;
-                restored.synchronize(restored_utc, monotonicMicros(), ClockSource::Rtc);
+                restored.restore(restored_utc, monotonicMicros(), snapshot.gpsSynchronized());
             }
         }
     }
     // A power-on/brownout boot must also invalidate the old no-init contents
     // before a later software reboot can consider them.
     retained_clock.magic = 0;
-    if (restored.known()) saveRetainedClock(restored_utc, restored_ticks);
+    if (restored.known()) saveRetainedClock(restored_utc, restored_ticks, restored.gpsSynchronized());
     ShortLock::Guard guard(clock_lock);
     state = restored;
 #endif
@@ -88,7 +89,7 @@ bool applyUtc(uint64_t utc_epoch_ms, SystemClockMode expected_mode, ClockSource 
     if (clock_mode.load(std::memory_order_relaxed) != expected_mode) return false;
     state = updated;
 #ifdef ARDUINO_ARCH_ESP32
-    saveRetainedClock(utc_epoch_ms, rtc_time_get());
+    saveRetainedClock(utc_epoch_ms, rtc_time_get(), updated.gpsSynchronized());
 #endif
     return true;
 }
@@ -121,16 +122,20 @@ bool setManualClockFromGps(uint64_t utc_epoch_ms) {
     return applyUtc(utc_epoch_ms,SystemClockMode::Manual,ClockSource::Gps);
 }
 
-ClockSource systemClockSource() {
-    ShortLock::Guard guard(clock_lock);
-    return state.source();
+SystemClockReading readSystemClock() {
+    SystemClockState current;
+    { ShortLock::Guard guard(clock_lock); current = state; }
+    // UTC and its origin must refer to the same anchor, even across a GPS update.
+    uint64_t utc = 0;
+    if (!current.now(monotonicMicros(), utc)) return {};
+    return {utc, current.source(), current.gpsSynchronized()};
 }
 
 bool systemClockUtcNow(uint64_t& utc_epoch_ms) {
-    SystemClockState current;
-    { ShortLock::Guard guard(clock_lock); current = state; }
-    // A concurrent GPS update may publish an anchor newer than an earlier timer read.
-    return current.now(monotonicMicros(), utc_epoch_ms);
+    const auto reading = readSystemClock();
+    if (!reading.known()) return false;
+    utc_epoch_ms = reading.utc_epoch_ms;
+    return true;
 }
 
 void setLocalUtcOffsetHours(int8_t hours) {

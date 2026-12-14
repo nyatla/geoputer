@@ -215,40 +215,57 @@ void renderPlaceLines(char (&lines)[2][LineBytes],const PlaceDisplayFormat& form
         }
     }
 }
-} // namespace
 
-void formatIndexedPlaceNames(const char* names,unsigned depth,char (&lines)[2][config::PlaceCachedLineBytes],
-                             const PlaceDisplayFormat& format,PlaceTextMode mode) {
+template<size_t LineBytes>
+void formatNames(WordBookNames names,char (&lines)[2][LineBytes],
+                 const PlaceDisplayFormat& format,PlaceTextMode mode) {
     std::array<std::string_view,config::IndexMaxDepth> components;
-    check(depth<=components.size());
-    for(unsigned i=0;i<depth;++i) {
-        components[i]=names;
-        names+=components[i].size()+1;
+    check(names.depth<=components.size());
+    for (unsigned i=0; i<names.depth; ++i) {
+        const auto end = names.text.find('\0');
+        check(end!=std::string_view::npos);
+        components[i] = names.text.substr(0,end);
+        names.text.remove_prefix(end+1);
     }
-    renderPlaceLines(lines,format,mode,depth,[&](size_t i,PlaceLineOutput& row,bool separator) {
+    check(names.text.empty());
+    std::memset(lines,0,sizeof(lines));
+    renderPlaceLines(lines,format,mode,names.depth,[&](size_t i,PlaceLineOutput& row,bool separator) {
         if(components[i].empty())return false;
         if(separator)row.append(" ");
         row.append(components[i]);
         return true;
     });
 }
+} // namespace
+
+void formatIndexedPlaceNames(WordBookNames names,char (&lines)[2][config::PlaceCachedLineBytes],
+                             const PlaceDisplayFormat& format,PlaceTextMode mode) {
+    formatNames(names,lines,format,mode);
+}
+
+void formatIndexedPlaceNames(WordBookNames names,char (&lines)[2][config::PlaceResultLineBytes],
+                             const PlaceDisplayFormat& format,PlaceTextMode mode) {
+    formatNames(names,lines,format,mode);
+}
 
 unsigned DiskIndexedWordBookReader::pathDepth()const {return get16(info_.header.data()+Wordbook::Depth);}
 uint32_t DiskIndexedWordBookReader::recordCount()const {return get(info_.header.data()+Wordbook::RecordCount);}
-unsigned DiskIndexedWordBookReader::readNames(uint32_t code,char* output,size_t capacity,
+WordBookNames DiskIndexedWordBookReader::readNames(uint32_t code,char* output,size_t capacity,
         WordBookWorkspace& scratch,BorrowedReadBuffer* work) const {
     check(code && code<=recordCount());
+    const auto* const begin = output;
     const auto book=book_.borrow(work),index=index_.borrow(work);
     std::array<uint32_t,config::IndexMaxDepth> codes;
     const auto depth=readPath(info_,index,book,codes,code);
     for(size_t i=0;i<depth;++i) {
-        if(!capacity)throw std::length_error("place names exceed reply capacity");
+        if (!capacity) return {};
         PlaceLineOutput name(output,capacity,PlaceTextMode::Ascii8x16,0,false);
         emitComponent(info_,index,book,scratch,readComponentTokens(info_,index,book,codes[i],scratch),name);
+        if (name.full()) return {};
         const auto bytes=std::strlen(output)+1;
         output+=bytes;capacity-=bytes;
     }
-    return depth;
+    return {{begin,static_cast<size_t>(output-begin)},static_cast<unsigned>(depth)};
 }
 bool DiskIndexedWordBookReader::readPlaceLinesByCode(int64_t code,
     char (&lines)[2][config::PlaceResultLineBytes],const PlaceDisplayFormat& format,

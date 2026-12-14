@@ -35,7 +35,7 @@ public:
     const map::MapFrameReceiver& mapFrame() const { return screen_resources_.map.frame; }
     const map::CursorOffset& mapCursor() const { return screen_resources_.map.cursor; }
     void keyPressed(UiKey key, uint32_t now_ms);
-    void tick(uint32_t now_ms);
+    void tick(uint32_t now_ms, bool key_held = false);
     UiSnapshot snapshot() const;
     const UiData& data() const { return data_; }
     DisplayMode mode() const { return mode_; }
@@ -51,7 +51,10 @@ public:
     bool alarmRinging()const {return audio_active_ && !audio_preview_;}
     bool notificationPending() const { return notification_pending_; }
     void notificationSent() { notification_pending_ = false; }
-    uint8_t systemUsbMode() const { return screen_resources_.settings.usb_mode; }
+    uint8_t systemSettingValue(unsigned row) const {
+        if (selection_ == row && editing()) return editValue();
+        return row == SystemBootModeRow ? static_cast<uint8_t>(data_.boot_mode) : static_cast<uint8_t>(data_.ble_phy);
+    }
     bool editing() const { return screen_resources_.settings.editing; }
     bool editDirty() const;
     uint8_t editValue() const { return screen_resources_.settings.edit_value; }
@@ -83,7 +86,7 @@ public:
     bool viewingLicenses() const { return screen_ == ScreenId::Settings && screen_resources_.settings.page == SettingsPage::Licenses; }
     bool cardInfo() const { return screen_resources_.settings.card_info; }
     const DisplayClock& clock() const { return clock_; }
-    void setClockUtc(bool known, uint64_t utc_epoch_ms);
+    void setClockUtc(bool known, uint64_t utc_epoch_ms, bool gps_synchronized = true);
     static constexpr uint32_t AccessLampMinMs = 150;
     bool sdAccessLit() const {
         return sd_seen_ && (data_.storage.sd.active || last_tick_ms_ - access_started_ms_ < AccessLampMinMs);
@@ -146,6 +149,7 @@ private:
         redraw_ = true;
     }
     void updateMapCursor();
+    bool screenOffAvailable() const;
     bool acceptsMap(const map::Request& request) const;
     bool acceptsMap(const map::FrameInfo& info) const;
     ScreenId screen_ = ScreenId::LivePlace;

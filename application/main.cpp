@@ -63,7 +63,7 @@ void setup() {
         geoputer::Console.begin(115200);
         if (!usb_mode) geoputer::SerialUiTest::listen();
         console_started=true;
-        USB.productName(usb_mode ? "Geoputer SD" : "Geoputer");
+        USB.productName(usb_mode ? "Geoputer SD" : "Geoputer (USB)");
         // MSC initially reports no medium; Storage publishes it once SD is ready.
         if (usb_mode) {
             geoputer::UsbStorage::registerInterface();
@@ -77,7 +77,7 @@ void setup() {
         USB.begin();
         if (usb_mode) tud_disconnect();
     }
-    ready = reserved && application.begin(gps_uart);
+    ready = reserved && application.begin(gps_uart, start_usb);
     // USB mode enumerates from UsbApplication after the clock gate and SD setup.
     if (!valid_mode) geoputer::Console.println("[BOOT] invalid mode flag; using GPS logger");
     geoputer::Console.println(ready ? "[APP] selected boot mode started" : "[APP] initialization failed");

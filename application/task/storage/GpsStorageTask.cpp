@@ -16,7 +16,6 @@
 #include <cstring>
 #include <algorithm>
 #include "../../utils/SyncClient.h"
-#include "../../BootMode.h"
 #include "../../hardware/LoraSafety.h"
 
 namespace geoputer {
@@ -375,10 +374,9 @@ void GpsStorageTask::handle(const StorageRequest& request) {
                             command.operation == StorageOperation::SaveSettings && validSettings(command.settings);
         const bool sd_operation = request.kind == MessageKind::OperateStorage &&
                                   (command.operation == StorageOperation::Remount || command.operation == StorageOperation::Unmount ||
-                                   ((command.operation == StorageOperation::Format || command.operation==StorageOperation::PrepareDirectories) && command.confirmed));
-        const bool mode_operation = request.kind == MessageKind::OperateStorage && command.confirmed && nvs_ready_ &&
-            entersAlternateMode(command.operation);
-        if ((saving && nvs_ready_) || ((sd_operation || mode_operation) && !has_read_ && !gpsState().log_.writer().hasRetainedSession())) {
+                                   ((command.operation == StorageOperation::Format || command.operation == StorageOperation::PrepareDirectories ||
+                                     command.operation == StorageOperation::PrepareRestart) && command.confirmed));
+        if ((saving && nvs_ready_) || (sd_operation && !has_read_ && !gpsState().log_.writer().hasRetainedSession())) {
             job_ = command; job_request_id_ = request.request_id;
             job_kind_ = JobKind::Operation;
             state_.busy = true; state_.operation = command.operation;
@@ -549,19 +547,13 @@ void GpsStorageTask::completeJob() {
     switch (job_.operation) {
         case StorageOperation::SaveSettings: ok = saveSettings(job_.settings); break;
         case StorageOperation::Remount: mountCard(); ok = state_.card_state == CardState::Mounted; break;
-        case StorageOperation::Unmount:
+        case StorageOperation::Unmount: case StorageOperation::PrepareRestart:
             closeCard(); state_.card_state = CardState::Unmounted;
             state_.card_bytes = state_.total_bytes = state_.free_bytes = 0; state_.fat_type = 0;
             state_.sd_error = 0;
             ok = true; break;
         case StorageOperation::Format: ok = formatCard(); break;
         case StorageOperation::PrepareDirectories: ok = prepareDirectories(); break;
-        case StorageOperation::EnterUsbMode: case StorageOperation::EnterWifiMode: case StorageOperation::EnterBleMode:
-            ok = saveBootMode(job_.operation==StorageOperation::EnterBleMode?BootMode::BleRemote:
-                              job_.operation==StorageOperation::EnterWifiMode?BootMode::WifiManagement:BootMode::UsbStorage);
-            if (ok) { closeCard(); state_.card_state = CardState::Unmounted; }
-            else state_.nvs_error = state_.error = -21;
-            break;
         default: break;
     }
     publishJobCompletion(StorageReadKind::None,ok);
@@ -707,8 +699,9 @@ void GpsStorageTask::reportPlaceJob(const PlaceCompletion& place,const char* det
                        static_cast<unsigned long>(cache.misses),static_cast<unsigned long>(cache.fills),cache.valid,
                        cache.bounds.x,cache.bounds.y,CachedMapReader::Side,CachedMapReader::Side,
                        static_cast<unsigned long long>(time.map_us));
-        Console.printf("[WORDBOOK] %s entries=%u/%u hit=%lu miss=%lu\n",
-                       cacheLookupName(time.wordbook_cache),static_cast<unsigned>(wordbook.entries),static_cast<unsigned>(WordBookCache::Capacity),
+        Console.printf("[WORDBOOK] %s entries=%u bytes=%u/%u hit=%lu miss=%lu\n",
+                       cacheLookupName(time.wordbook_cache),static_cast<unsigned>(wordbook.entries),
+                       static_cast<unsigned>(wordbook.bytes),static_cast<unsigned>(WordBookCache<config::GpsWordBookCacheBytes>::DataCapacity),
                        static_cast<unsigned long>(wordbook.hits),static_cast<unsigned long>(wordbook.misses));
         if (mounted_ && state_.card_state == CardState::Mounted) {
             Console.printf("[READ-TIME] total_us=%llu open_us=%llu map_us=%llu rect_us=%llu wordbook_us=%llu\n",

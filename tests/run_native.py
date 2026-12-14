@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix="geoputer-native-") as directory:
     setup_body = (root/'application/main.cpp').read_text().split('void setup() {', 1)[1].lstrip()
     assert setup_body.startswith('geoputer::holdUnusedLoraInReset();'), "Guard must precede mode selection and peripheral initialization"
     assert (setup_body.index('application.reserve(mode)') < setup_body.index('openSystemGpsUart()') <
-            setup_body.index('USB.begin()') < setup_body.index('application.begin(gps_uart)')), (
+            setup_body.index('USB.begin()') < setup_body.index('application.begin(gps_uart, start_usb)')), (
         "GPS UART must reserve its RX ring after the mode block and before USB or application tasks"
     )
     subprocess.run([sys.executable, str(root/'tests/run_keyboard.py')], check=True, timeout=180)

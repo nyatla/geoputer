@@ -279,8 +279,9 @@ void navigationAndGate() {
     check(model.snapshot().action.dataset_action==DatasetAction::Apply &&
           !std::strcmp(model.snapshot().action.settings.wordbook_language,"en"),
           "Apply sends the staged Wordbook");
-    data.editDatasets().loading=data.editDatasets().applying=true;publish();model.keyPressed(UiKey::Escape,45);model.tick(100000);
-    check(model.snapshot().page==SettingsPage::DatasetChoice && model.snapshot().action.kind==ActionKind::None,"committed apply cannot be cancelled or put to sleep");
+    data.editDatasets().loading=data.editDatasets().applying=true;publish();model.keyPressed(UiKey::Escape,45);
+    check(model.snapshot().page==SettingsPage::DatasetChoice && model.snapshot().action.kind==ActionKind::None,
+          "navigation cannot cancel a committed apply");
     for (const auto error : {DatasetError::IndexFailed,DatasetError::IndexRestoreFailed,DatasetError::SaveFailed}) {
         data.editDatasets().loading=data.editDatasets().applying=false;data.editDatasets().error=error;publish();
         model.keyPressed(UiKey::Enter,100001);
@@ -429,8 +430,17 @@ void cacheFlow(DatasetPurpose purpose) {
         action.dataset_purpose==purpose && action.dataset_id.view()=="jp-good",
         "confirmed maintenance carries the selected dataset ID for map and all languages");
     data.editDatasets().applying=data.editDatasets().loading=true;data.editDatasets().id.assign("jp-good");data.editDatasets().progress.phase=IndexPhase::TT;publish();
-    key(UiKey::Escape);model.tick(1000000);
-    check(model.snapshot().page==SettingsPage::DatasetIndex && model.snapshot().action.kind==ActionKind::None,"maintenance progress owns input and prevents sleep");
+    key(UiKey::Escape);
+    check(model.snapshot().action.kind==ActionKind::None,"maintenance progress owns navigation input");
+    now=1000000;model.tick(now);
+    const auto sleep=model.snapshot().action;
+    check(model.snapshot().page==SettingsPage::DatasetIndex && sleep.kind==ActionKind::Sleep,
+          "maintenance progress follows the inactivity timeout");
+    model.updateContent({DisplayMode::Background,1,data,sleep.action_id,ActionResult::Applied});
+    key(UiKey::Escape);
+    const auto wake=model.snapshot().action;
+    check(wake.kind==ActionKind::Wake && model.data().datasets().applying,"waking preserves the running cache job");
+    model.updateContent({DisplayMode::View,1,data,wake.action_id,ActionResult::Applied});
     data.editDatasets().applying=data.editDatasets().loading=false;data.editDatasets().error=DatasetError::IndexMismatch;data.editDatasets().progress.phase=IndexPhase::Failed;publish();
     check(model.snapshot().page==SettingsPage::DatasetIndex && !model.data().settings.dataset,"result does not select the maintenance target");
     key(UiKey::Enter);

@@ -104,7 +104,7 @@ int main(int argc,char**argv){try{
     const auto edge=borrowed.cacheStats();
     check(edge.valid && edge.bounds.x+edge.bounds.width-1==center_x,"warm cache ends on the next center cell");
     center.neighborhood=true;
-    WordBookWorkspace words;
+    GpsWordBookWorkspace words;
     check(borrowed.searchRegionInto(center,output,&display_work) && output.state==PlaceState::Ready &&
           output.alarm.center==output.region_code && !output.lines[0][0] && !display_work.inUse() && !files.inUse(),
           "the region becomes available before the Wordbook is read");

@@ -49,7 +49,11 @@ public:
     }
 private:
     void clip() {
-        if(!display_)throw std::length_error("place names exceed reply capacity");
+        if (!display_) {
+            data_[bytes_] = '\0';
+            clipped_ = true;
+            return;
+        }
         bytes_=short_bytes_;std::memcpy(data_+bytes_,EllipsisUtf8,EllipsisBytes);bytes_+=EllipsisBytes;
         std::memset(data_+bytes_,0,capacity_-bytes_);clipped_=true;
     }

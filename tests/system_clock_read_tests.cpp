@@ -28,5 +28,20 @@ int main() {
     correct_on_read = true;
     if (!systemClockUtcNow(utc) || !corrected || utc != InitialUtc) return 2;
     if (!systemClockUtcNow(utc) || utc != CorrectedUtc) return 3;
-    std::puts("PASS: UTC remains available across a concurrent GPS correction");
+    setSystemClockMode(SystemClockMode::Manual);
+    const LocalDateTime local{2026, 12, 13, 9, 30, 0};
+    if (!setManualClockLocal(local)) return 4;
+    auto reading = readSystemClock();
+    if (!reading.known() || reading.gps_synchronized || reading.source != ClockSource::Manual) return 5;
+    if (synchronizeGpsClock(CorrectedUtc) || readSystemClock().gps_synchronized) return 6;
+    if (!setManualClockFromGps(CorrectedUtc)) return 7;
+    reading = readSystemClock();
+    if (!reading.gps_synchronized || reading.source != ClockSource::Gps ||
+        systemClockMode() != SystemClockMode::Manual) return 8;
+    setSystemClockMode(SystemClockMode::Gps);
+    if (!setGpsModeClockLocalFallback(local)) return 9;
+    correct_on_read = true;
+    reading = readSystemClock();
+    if (reading.source != ClockSource::Manual || reading.gps_synchronized || !readSystemClock().gps_synchronized) return 10;
+    std::puts("PASS: UTC and provenance stay consistent across GPS correction and manual clock adoption");
 }

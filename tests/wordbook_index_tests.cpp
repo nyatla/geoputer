@@ -53,17 +53,25 @@ void testWordBookIndex(const std::string& dir,const std::string& map,const std::
         check(query(reader,point+1,actual),"indexed lookup false for a valid code");
         check(actual==expectedRows(point),"indexed Wordbook differs from sequential Reader");
         char packed[1024];
-        const auto depth=reader.readNames(point+1,packed,sizeof(packed),scratch,&work);
+        const auto names=reader.readNames(point+1,packed,sizeof(packed),scratch,&work);
         const auto expected=legacy.readStringSet(point);
-        check(depth==expected.size(),"wrong raw name depth");
+        check(names.depth==expected.size(),"wrong raw name depth");
         const char* next=packed;
         for (const auto& component:expected) {
             check(component==next,"wrong raw hierarchy name");
             next+=std::strlen(next)+1;
         }
-        char display[2][config::PlaceCachedLineBytes];
-        formatIndexedPlaceNames(packed,depth,display,{},PlaceTextMode::Japanese16);
-        check(actual==std::vector<std::string>{display[0],display[1]},"raw names change display formatting");
+        check(names.text == std::string_view(packed,next-packed),"packed hierarchy includes exactly its terminating NULs");
+        if (point==0 && names.text.size()>1) {
+            char short_output[1];
+            check(!reader.readNames(point+1,short_output,sizeof(short_output),scratch,&work) &&
+                  !work.inUse(),"an oversized complete path returns no partial name and releases its loan");
+        }
+        char display[2][config::PlaceCachedLineBytes],gps[2][config::PlaceResultLineBytes];
+        formatIndexedPlaceNames(names,display,{},PlaceTextMode::Japanese16);
+        formatIndexedPlaceNames(names,gps,{},PlaceTextMode::Japanese16);
+        check(actual==std::vector<std::string>{display[0],display[1]} &&
+              actual==std::vector<std::string>{gps[0],gps[1]},"both modes retain the existing display formatting");
     }
     source_io={};index_io={};
     std::vector<std::string> actual;

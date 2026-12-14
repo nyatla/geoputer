@@ -4,7 +4,7 @@
 
 namespace geoputer {
 
-enum class DialogKind : uint8_t { None, DeleteLog, FormatSd, ResetSettings, EnterUsbMode, ExitUsbMode, RestartLogger, RebuildIndex, VerifyIndex, ClearDataset, GpsControl, EnterWifiMode, ExitWifiMode, RegenerateWifi, BootFormat, BootDirectories, DisconnectUsbForExport, DiscardDatasetEdits, EnterBleMode, ExitBleMode };
+enum class DialogKind : uint8_t { None, DeleteLog, FormatSd, ResetSettings, RestartSystem, ExitUsbMode, RestartLogger, RebuildIndex, VerifyIndex, ClearDataset, GpsControl, ExitWifiMode, RegenerateWifi, BootFormat, BootDirectories, DisconnectUsbForExport, DiscardDatasetEdits, ExitBleMode, ForgetBlePeer };
 enum class DialogInput : uint8_t { Ignored, Changed, Cancelled, Accepted };
 
 // Confirmation dialogs select Cancel initially. Action menus omit that item and
@@ -39,9 +39,10 @@ public:
         enabled_mask_ = enabled ? ((1u << choices_) - (cancel_choice_ ? 2 : 1)) : 0;
         selectEnabled();
     }
-    UiShortcutGuide shortcutGuide(bool accepting) const {
+    UiShortcutGuide shortcutGuide(bool accepting, bool screen_off = false) const {
         UiShortcutGuide guide;
         guide.key(UiKey::Escape, accepting);
+        if (screen_off) guide.key(UiKey::ScreenOff);
         guide.group();
         guide.key(UiKey::Enter, accepting && choiceEnabled(selected_));
         guide.key(UiKey::Left, accepting && adjacentChoice(-1) != selected_);

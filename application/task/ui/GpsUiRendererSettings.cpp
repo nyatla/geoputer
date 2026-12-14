@@ -83,11 +83,12 @@ void DatasetSettingsScreen::draw(ScreenPainter& painter, const GpsUiModel& model
             const auto candidate=model.datasetWordbookIndex();
             const bool wordbook_editable=datasetWordbookEditable(data);
             const bool changed=datasetWordbookChanged(data,candidate);
+            constexpr auto role=TextRole::Ascii8x16;
             auto row=[&](DatasetChoiceRow entry,const char* name,bool enabled,bool child,bool dirty=false) {
                 const int y=SettingsLayout::FirstRowY+SettingsLayout::RowStep*entry;
                 const auto color=!enabled?TFT_DARKGREY:selected==entry?(dirty?TFT_YELLOW:TFT_CYAN):TFT_WHITE;
-                if(selected==entry)item(4,y,">",color);
-                item(SettingsLayout::LabelX,y,name,color);
+                if(selected==entry)painter.drawText(4,y,">",role,color);
+                painter.drawText(SettingsLayout::LabelX,y,name,role,color);
                 if(child)painter.childMarker(y,color);
             };
             row(DatasetInformation,japanese?"データ情報":"Data info",true,true);
@@ -96,7 +97,6 @@ void DatasetSettingsScreen::draw(ScreenPainter& painter, const GpsUiModel& model
             row(DatasetApply,japanese?"適用する":"Apply",datasetChoiceCanApply(data,candidate),false);
 
             const auto* type=datasetInUse(data,view.id)?datasetWordbookType(view,candidate):view.info.language;
-            constexpr auto role=TextRole::Ascii8x16;
             constexpr int right=SettingsLayout::ValueRight;
             constexpr int y=SettingsLayout::FirstRowY+SettingsLayout::RowStep*DatasetWordbook;
             datasetSingleLine(type[0]?type:"--",false,line,sizeof(line),136);
@@ -140,8 +140,8 @@ void DatasetSettingsScreen::draw(ScreenPainter& painter, const GpsUiModel& model
             const bool selected=row==content.selected_setting;
             const auto color=!enabled?TFT_DARKGREY:selected?TFT_CYAN:TFT_WHITE;
             const int y=SettingsLayout::FirstRowY+row*SettingsLayout::RowStep;
-            if(selected)item(4,y,">",color);
-            item(20,y,datasetCacheLabel(row,japanese),color);
+            if(selected)painter.drawText(4,y,">",TextRole::Ascii8x16,color);
+            painter.drawText(20,y,datasetCacheLabel(row,japanese),TextRole::Ascii8x16,color);
         }
     } else if (content.page == SettingsPage::DatasetIndex) {
         const auto& view=data.datasets();const auto& progress=view.progress;
@@ -176,7 +176,8 @@ void SettingsScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const
     const auto& data = model.data();
     const auto language = settings.language;
     const bool japanese = language == UiLanguage::Japanese;
-    const auto item_role = japanese ? TextRole::UiLarge : TextRole::Ascii8x16;
+    const auto information_role = japanese ? TextRole::UiLarge : TextRole::Ascii8x16;
+    const auto item_role = model.cardInfo() ? information_role : TextRole::Ascii8x16;
     auto item = [&](int x,int y,const char* value,uint16_t color=TFT_WHITE) {
         painter.drawText(x,y,value,item_role,color);
     };
@@ -229,17 +230,17 @@ void SettingsScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const
     } else if (content.page == SettingsPage::Root || content.page == SettingsPage::System ||
                content.page == SettingsPage::Operation) {
         const auto enabled = [&](unsigned row) {
-            if (content.page == SettingsPage::System) return systemSettingEnabled(data,model.systemUsbMode(),row);
+            if (content.page == SettingsPage::System) return systemSettingEnabled(data,row);
             if (content.page == SettingsPage::Operation) return operationSettingEnabled(data,row);
             return row != settingsRootIndex(SettingsRootItem::Dataset) ||
                    (!data.storage.busy && !data.datasets().applying);
         };
         const auto value = [&](unsigned row) {
+            if (content.page == SettingsPage::System) return model.systemSettingValue(row);
             return row == content.selected_setting && model.editing() ? model.editValue() :
                    settingValue(settings,operationSettingIndex(row));
         };
-        const auto mode = model.editing() ? model.editValue() : model.systemUsbMode();
-        drawCommonSettingsRows(painter,content.page,language,content.selected_setting,mode,model.editDirty(),enabled,value);
+        drawCommonSettingsRows(painter,content.page,language,content.selected_setting,model.editDirty(),enabled,value);
     } else if (content.page == SettingsPage::Clock) {
         GpsClockScreen::draw(painter, model, content, settings);
     } else if (content.page == SettingsPage::Storage) {
@@ -255,8 +256,8 @@ void SettingsScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const
     } else if (content.page == SettingsPage::Reset) {
         item(4, 27, ">", TFT_CYAN);
         item(20, 27, label(SettingsLabel::ResetAction), TFT_CYAN);
-        item(4, 57, label(SettingsLabel::ResetScope), TFT_LIGHTGREY);
-        item(4, 87, label(SettingsLabel::KeepSd), TFT_LIGHTGREY);
+        painter.drawText(4,57,label(SettingsLabel::ResetScope),information_role,TFT_LIGHTGREY);
+        painter.drawText(4,87,label(SettingsLabel::KeepSd),information_role,TFT_LIGHTGREY);
     } else {
         drawSettingsLicenses(painter,model.licenseOffset());
     }

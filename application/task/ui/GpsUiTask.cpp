@@ -196,7 +196,8 @@ void GpsUiTask::run() {
             }
             was_screenshot = screenshot;
             if (model_.resultNotice()) {
-                if (any && !was_any && !keys.ctrl) model_.keyPressed(UiKey::Other, now);
+                if (off && !was_off) model_.keyPressed(UiKey::ScreenOff, now);
+                else if (any && !was_any && !keys.ctrl) model_.keyPressed(UiKey::Other, now);
                 repeat_at = 0;
             } else {
                 for(unsigned i=0;i<viewer_key_count;++i)if((viewer&(1u<<i)) && !(was_viewer&(1u<<i)))model_.keyPressed(viewer_keys[i],now);
@@ -224,10 +225,9 @@ void GpsUiTask::run() {
             }
             if (serial_input.kind == SerialUiInput::Kind::Key)
                 model_.keyPressed(serial_input.key, now);
-            uint64_t utc_epoch_ms = 0;
-            const bool clock_known = systemClockUtcNow(utc_epoch_ms);
-            model_.setClockUtc(clock_known, utc_epoch_ms);
-            model_.tick(now);
+            const auto clock = readSystemClock();
+            model_.setClockUtc(clock.known(), clock.utc_epoch_ms, clock.gps_synchronized);
+            model_.tick(now,any);
             if (!clock_reported && model_.clock().known()) {
                 char clock_text[9];
                 model_.clock().format(clock_text, sizeof(clock_text));

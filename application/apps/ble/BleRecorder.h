@@ -11,6 +11,8 @@
 
 namespace geoputer {
 
+namespace ble { class BleStack; class NusService; }
+
 struct BleLogWork {
     LogAction action = LogAction::Start;
     LogCommand command{};
@@ -18,7 +20,7 @@ struct BleLogWork {
 
 class BleLogStorage final : public Task<BleLogWork,1>, private StorageObserver {
 public:
-    bool begin(const DatasetId& dataset, std::string_view language);
+    bool begin(const DatasetId& dataset, std::string_view language, ble::BleStack& stack, ble::NusService& nus);
     CardState card() const { return card_.load(); }
     SdAccessSnapshot activity();
     LogSnapshot snapshot() const { return session_.writer().snapshot(); }
@@ -39,6 +41,8 @@ private:
     void sdEnd() override;
     void cacheState(RgCacheState, bool) override {}
 
+    ble::BleStack* stack_ = nullptr;
+    ble::NusService* nus_ = nullptr;
     BleGeo geo_;
     SPIClass spi_{FSPI};
     StorageLogSession session_{this};
@@ -56,7 +60,7 @@ private:
 
 class BleRecorder {
 public:
-    void begin(unsigned flush_seconds, bool gps_available, const DatasetId& dataset, std::string_view language);
+    void begin(unsigned flush_seconds, bool gps_available, const DatasetId& dataset, std::string_view language, ble::BleStack& stack, ble::NusService& nus);
     void tick(const GpsSnapshot& gps, const Settings& settings, uint32_t now);
     bool local(LogAction action, uint32_t target_session, bool clock_available);
     LogControlResult setTarget(LogTarget target, uint32_t session, bool supplied, bool clock_available);

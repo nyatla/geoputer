@@ -9,6 +9,7 @@ namespace geoputer {
 
 bool BleApplication::beginClock() {
     if (!clock_.begin()) return false;
+    data_.phy = data_.active_phy = loadBlePhy();
     updateSettingsView();
     if (!events_.initialize() || !results_.initialize() || !ui_.initialize() || !ui_.start("BleUI",8192,1)) return false;
     gps_started_ = clock_.startLiveReception(gps_);
@@ -64,13 +65,19 @@ bool BleApplication::beginMode() {
     vTaskDelay(pdMS_TO_TICKS(BootStatus::NormalHoldMs));
     data_.clock.phase = StartupPhase::Running;
     clock_only_ = false;
-    recorder_.begin(FlushIntervals[clock_.settings().flush_interval],gps_started_,clock_.dataset(),clock_.settings().wordbook_language);
-    const auto before = ESP.getFreeHeap();
-    const bool started = stack_.begin({&location_, &nus_});
+    recorder_.begin(FlushIntervals[clock_.settings().flush_interval],gps_started_,clock_.dataset(),clock_.settings().wordbook_language,stack_,nus_);
+    battery_.publish(ui_.batterySample().percent);
+    const auto before = config::DetailedDiagnostics ? ESP.getFreeHeap() : 0;
+    const bool started = stack_.begin({&location_, &nus_, &file_service_, &battery_},data_.active_phy);
     data_.ble.phase = stack_.phase();
+    data_.bonds = stack_.bonds();
     dirty_ = true;
-    Console.printf("[BLE] init=%s heap_before=%u heap=%u min=%u largest=%u\n",
-                   started ? "OK" : "ERROR", before, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+    if constexpr (config::DetailedDiagnostics) {
+        Console.printf("[BLE] init=%s heap_before=%u heap=%u min=%u largest=%u\n",
+                       started ? "OK" : "ERROR", before, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+    } else if (!started) {
+        Console.println("[BLE] init=ERROR");
+    }
     // Keep the local UI usable if BLE fails, including the operation to exit the mode.
     return true;
 }
@@ -129,11 +136,30 @@ ActionResult BleApplication::execute(const BleAction& action) {
                 return ActionResult::Rejected;
             restart_ = true;
             return ActionResult::Applied;
+        case BleActionKind::Restart:
+            if (restart_ || !recorder_.view().stopped()) return ActionResult::Rejected;
+            restart_ = true;
+            return ActionResult::Applied;
+        case BleActionKind::SaveBootMode:
+            if (action.mode == data_.boot_mode) return ActionResult::Applied;
+            if (!saveBootMode(action.mode)) return ActionResult::Rejected;
+            data_.boot_mode = action.mode;
+            return ActionResult::Applied;
+        case BleActionKind::SavePhy:
+            if (action.phy == data_.phy) return ActionResult::Applied;
+            if (!saveBlePhy(action.phy)) return ActionResult::Rejected;
+            data_.phy = action.phy;
+            return ActionResult::Applied;
         case BleActionKind::Logging: {
             if (restart_ || !recorder_.local(action.log_action,action.log_session,clock_.ready()))
                 return ActionResult::Rejected;
             updateRecordingView();
             return ActionResult::Applied;
+        }
+        case BleActionKind::ForgetPeer: {
+            const bool removed = stack_.forget(action.peer);
+            data_.bonds = stack_.bonds();
+            return removed ? ActionResult::Applied : ActionResult::Rejected;
         }
         case BleActionKind::None:
             return ActionResult::Rejected;
@@ -190,18 +216,26 @@ void BleApplication::runOnce() {
     auto& state = data_.ble;
     const auto reception = gps.reception;
     const bool subscribed = connection.authenticated && location_.subscribed();
-    if (state.phase != stack_.phase() || state.gps != reception ||
-        state.passkey != connection.passkey || state.subscribed != subscribed) {
-        state = {stack_.phase(), reception, connection.passkey, subscribed};
+    const bool connected = connection.handle != ble::NoConnection && !connection.disconnecting;
+    const bool peer_changed = state.connected != connected || state.peer != connection.peer || state.phase != stack_.phase();
+    if (peer_changed || state.gps != reception || state.passkey != connection.passkey || state.subscribed != subscribed) {
+        state = {stack_.phase(), reception, connection.passkey, subscribed, connected, connection.peer};
+        if (peer_changed) data_.bonds = stack_.bonds();
         dirty_ = true;
-        Console.printf("[BLE] phase=%u subscribed=%u gps=%s heap=%u min=%u largest=%u\n",
-                       static_cast<unsigned>(state.phase), subscribed, gpsReceptionName(reception),
-                       ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+        if constexpr (config::DetailedDiagnostics) {
+            Console.printf("[BLE] phase=%u subscribed=%u gps=%s heap=%u min=%u largest=%u\n",
+                           static_cast<unsigned>(state.phase), subscribed, gpsReceptionName(reception),
+                           ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+        }
     }
     if (subscribed) location_.publish(gps, connection, now);
     uint64_t utc = UINT64_MAX;
     if (connection.authenticated) systemClockUtcNow(utc);
-    requests_.poll(nus_, {clock_.settings(),gps,ui_.batterySample(),utc,taskTimeMs(),clock_revision_,&recorder_.view(),this,
+    file_transfer_.poll(file_service_,recorder_,requests_.transferBytes(),requests_.storageBusy(),
+                        clock_.settings().utc_offset_hours,now);
+    const auto battery = ui_.batterySample();
+    battery_.publish(battery.percent);
+    requests_.poll(nus_, {clock_.settings(),gps,battery,utc,taskTimeMs(),clock_revision_,&recorder_.view(),this,
         [](void* owner, LogTarget target, uint32_t id, bool supplied, bool clock_valid) {
             auto& self = *static_cast<BleApplication*>(owner);
             if (self.restart_) return LogControlResult{LogControlError::Busy,0};
@@ -210,7 +244,13 @@ void BleApplication::runOnce() {
             return result;
         },
         [](void* owner, const BleLogBrowseRequest& request) {
-            return static_cast<BleApplication*>(owner)->recorder_.browse(request);
+            auto& self = *static_cast<BleApplication*>(owner);
+            const auto connection = self.stack_.state();
+            if (self.file_transfer_.storageBusy() || !connection.authenticated ||
+                self.nus_.session() != request.session) return false;
+            auto work = request;
+            work.connection = connection.generation;
+            return self.recorder_.browse(work);
         },
         [](void* owner, BleLogBrowseReply& reply) {
             return static_cast<BleApplication*>(owner)->recorder_.browseResult(reply);
@@ -225,7 +265,8 @@ void BleApplication::runOnce() {
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
         }, recorder_.available()});
-    serviceUi(requests_.transferring() ? 1 : pdMS_TO_TICKS(25));
+    const bool transferring = requests_.transferring() || file_transfer_.storageBusy() || file_transfer_.sending();
+    serviceUi(transferring ? 1 : pdMS_TO_TICKS(25));
     if (restart_) {
         stack_.stop();
         vTaskDelay(pdMS_TO_TICKS(100));

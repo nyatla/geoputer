@@ -508,6 +508,7 @@ void NusRequests::execute(NusService& service, Result result, const NusState& st
             bulk_kind_ = BulkKind::File;
             return;
         }
+        work.session = session_;
         if (browse_session_ || !state.browse(state.log_owner,work)) return error(-32010,"busy","busy");
         browse_session_ = session_;
         browse_kind_ = Browse::Log;
@@ -616,6 +617,7 @@ void NusRequests::nextRect(NusService& service,const NusState& state) {
     BleLogBrowseRequest work;
     work.band = &rect_band_;
     work.rect = rect_;
+    work.session = session_;
     if (!state.browse(state.log_owner,work)) return failRect(service,"busy");
     browse_session_ = session_;
     browse_kind_ = Browse::Rect;
@@ -699,6 +701,7 @@ bool NusRequests::requestBulk(const NusState& state,BleLogBrowseRequest& work) {
     if (browse_session_) return false;
     work.bulk = &bulk_;
     work.bytes = rect_band_.bytes();
+    work.session = session_;
     if (!state.browse(state.log_owner,work)) return false;
     browse_session_ = session_;
     browse_kind_ = Browse::Bulk;
@@ -799,6 +802,7 @@ bool NusRequests::beginGeo(const NusState& state,BleLogBrowseRequest& work) {
     if (browse_session_) return false;
     work.geo = &geo_reply_;
     work.title_language = state.settings.language;
+    work.session = session_;
     if (!state.browse(state.log_owner,work)) return false;
     browse_session_ = session_;
     return true;
@@ -833,7 +837,7 @@ void NusRequests::pollPlace(const NusState& state,bool schedule) {
     const auto lat = std::llround(state.gps.fix.latitude*1e7);
     const auto lon = std::llround(state.gps.fix.longitude*1e7);
     if (lat < -900000000 || lat > 900000000 || lon < -1800000000 || lon > 1800000000) return;
-    if (beginGeo(state,BleLogBrowseKind::GeoPoint,lat,lon)) {
+    if (beginGeo(state,BleLogBrowseKind::GeoLivePoint,lat,lon)) {
         browse_kind_ = Browse::Live;
         lookup_fix_ = state.gps.sample_seq;
         place_attempt_ms_ = state.now;
@@ -1155,6 +1159,10 @@ void NusRequests::writeInfo(NusJsonWriter& json) const {
         json.field("period",uint32_t(link.interval) * 1250);
         json.field("latency",link.latency);
         json.field("timeout",uint32_t(link.timeout) * 10);
+        if (link.tx_phy && link.rx_phy) {
+            json.field("txphy",link.tx_phy);
+            json.field("rxphy",link.rx_phy);
+        }
         json.end();
     }
     json.key("capabilities");

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { LNS, LN_FEATURE, LOCATION_AND_SPEED, LnsClient } from "./lns.mjs";
 import { NusClient, NUS, RX, TX } from "./nus.mjs";
 
-function setup(events = {}, readFeature) {
+function setup(events = {}, readFeature, onWrite) {
   const operations = [];
   const chooserOptions = [];
   const device = new EventTarget();
@@ -12,12 +12,16 @@ function setup(events = {}, readFeature) {
   const tx = new EventTarget();
   tx.properties = { notify: true };
   tx.startNotifications = async () => { operations.push("subscribe"); };
+  tx.stopNotifications = async () => { operations.push("unsubscribe"); };
   const writes = [];
   const service = {
     async getCharacteristic(uuid) {
       if (uuid === TX) return tx;
       assert.equal(uuid, RX);
-      return { properties: { write: true }, async writeValueWithResponse(data) { writes.push(data); } };
+      return { properties: { write: true }, async writeValueWithResponse(data) {
+        writes.push(data);
+        await onWrite?.(data);
+      } };
     },
   };
   device.gatt = {
@@ -201,6 +205,123 @@ test("can retry a denied sys.info write on the existing NUS session", async () =
   receive('{"jsonrpc":"2.0","id":null,"result":{"ok":true}}\n');
   assert.equal((await pending).result.ok, true);
   assert.deepEqual(operations, ["connect", "nus", "subscribe"]);
+  client.disconnect();
+});
+
+test("waits for the protected LN Feature before opening NUS on the same connection", async () => {
+  let authenticated = false;
+  const { client, device, operations, chooserOptions, writes, receive } = setup({}, async () => {
+    if (!authenticated) throw new DOMException("GATT operation not authorized", "SecurityError");
+    return new DataView(Uint8Array.of(4, 0, 0, 0).buffer);
+  });
+  const getService = device.gatt.getPrimaryService.bind(device.gatt);
+  let first = true;
+  device.gatt.getPrimaryService = async uuid => {
+    if (uuid === LNS && first) {
+      first = false;
+      operations.push("lns denied");
+      throw new DOMException("GATT operation not authorized", "NetworkError");
+    }
+    return getService(uuid);
+  };
+
+  const pair = () => client.connect({ lnsFirst: true, waitForPin: true });
+  await pair();
+  assert.deepEqual(operations, ["connect"]);
+  assert.deepEqual(chooserOptions[0].filters, [{ services: [LNS] }, { name: "Geoputer" }]);
+  assert.deepEqual(chooserOptions[0].optionalServices, [LNS, NUS]);
+  let retries = 0;
+  const feature = await client.confirmAuthentication({ retryMs: 1, onRetry() {
+    assert.equal(device.gatt.connected, true);
+    assert.equal(operations.includes("nus"), false);
+    if (++retries === 2) authenticated = true;
+  } });
+  assert.equal(feature.getUint32(0, true), 4);
+  assert.equal(retries, 2);
+  assert.equal(client.ready, false);
+  assert.deepEqual(operations, ["connect", "lns denied", "lns", "readFeature", "readFeature"]);
+  assert.deepEqual(writes, []);
+  await client.openServices();
+  assert.deepEqual(operations.slice(-2), ["nus", "subscribe"]);
+  const pending = client.exchange("/sys.info");
+  receive('{"jsonrpc":"2.0","id":null,"result":{"major":4}}\n');
+  assert.equal((await pending).result.major, 4);
+  assert.deepEqual(writes.map(bytes => new TextDecoder().decode(bytes)), ["/sys.info\n"]);
+  client.disconnect();
+
+  operations.length = 0;
+  await pair();
+  await client.confirmAuthentication({ onRetry: assert.fail });
+  await client.openServices();
+  assert.deepEqual(operations, ["connect", "lns", "readFeature", "nus", "subscribe"]);
+  client.disconnect();
+});
+
+test("confirms direct NUS authentication on the same GATT connection", async () => {
+  let authenticated = false;
+  const { client, device, operations, writes, receive } = setup({}, undefined, () => {
+    if (!authenticated) throw new DOMException("GATT operation not authorized", "SecurityError");
+    receive('{"jsonrpc":"2.0","id":null,"result":{"major":4}}\n');
+  });
+  const getService = device.gatt.getPrimaryService.bind(device.gatt);
+  let first = true;
+  device.gatt.getPrimaryService = async uuid => {
+    assert.equal(uuid, NUS);
+    if (first) {
+      first = false;
+      operations.push("nus denied");
+      throw new DOMException("GATT operation not authorized", "NetworkError");
+    }
+    return getService(uuid);
+  };
+
+  await client.connect({ firstService: NUS, waitForPin: true });
+  assert.deepEqual(operations, ["connect"]);
+  const retries = [];
+  const reply = await client.confirmNusAuthentication({ retryMs: 1, onRetry(error) {
+    assert.equal(device.gatt.connected, true);
+    retries.push(error.name);
+    if (error.name === "SecurityError") authenticated = true;
+  } });
+  assert.equal(reply.result.major, 4);
+  assert.deepEqual(retries, ["NetworkError", "SecurityError"]);
+  assert.deepEqual(operations, ["connect", "nus denied", "nus", "subscribe"]);
+  assert.deepEqual(writes.map(bytes => new TextDecoder().decode(bytes)), ["/sys.info\n", "/sys.info\n"]);
+  client.disconnect();
+});
+
+test("cancelling LN Feature authentication prevents another attempt", async () => {
+  const { client, operations } = setup({}, async () => {
+    throw new DOMException("Denied", "SecurityError");
+  });
+  await client.connect({ lnsFirst: true, waitForPin: true });
+  await assert.rejects(client.confirmAuthentication({ retryMs: 1, onRetry: () => client.disconnect() }),
+    { name: "AbortError" });
+  assert.deepEqual(operations, ["connect", "lns", "readFeature"]);
+});
+
+test("link loss stops an outstanding LN Feature read before NUS access", async () => {
+  let start;
+  const reading = new Promise(resolve => { start = resolve; });
+  const { client, device, operations } = setup({}, () => {
+    start();
+    return new Promise(() => {});
+  });
+  await client.connect({ lnsFirst: true, waitForPin: true });
+  const pending = client.confirmAuthentication({ onRetry: assert.fail });
+  await reading;
+  device.gatt.disconnect();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(operations, ["connect", "lns", "readFeature"]);
+});
+
+test("LN Feature authentication wait is bounded even when GATT remains connected", async () => {
+  const { client, operations } = setup({}, async () => {
+    throw new DOMException("Denied", "SecurityError");
+  });
+  await client.connect({ lnsFirst: true, waitForPin: true });
+  await assert.rejects(client.confirmAuthentication({ retryMs: 100, windowMs: 25 }), { name: "TimeoutError" });
+  assert.deepEqual(operations, ["connect", "lns", "readFeature"]);
   client.disconnect();
 });
 

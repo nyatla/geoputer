@@ -7,6 +7,7 @@
 #include <vector>
 #include "task/storage/log/LogReader.h"
 #include "apps/ble/BleLogBrowser.h"
+#include "apps/ble/FileTransferProtocol.h"
 #include "task/ui/GpsUiModel.h"
 #include "task/ui/KeyBindings.h"
 #include "task/ui/LogPresentation.h"
@@ -31,6 +32,49 @@ LogReadReply run(LogReader& reader,LogReadRequest request,LogWriter* writer=null
     for(unsigned n=0;n<1000 && !reader.done();++n) reader.step(writer);
     check(reader.done(),"bounded scan completes"); return reader.result();
 }
+void fileTransferProtocolTests() {
+    using namespace geoputer::ble::file_transfer;
+    Receiver receiver;
+    Command command;
+    const std::string_view path = "/export/date.csv";
+    uint8_t read[]{0x10,0,0,0,1,2,3,4,0xea,1,0,0};
+    writeLe(read+2,path.size(),2);
+    const auto* text = reinterpret_cast<const uint8_t*>(path.data());
+    check(receiver.append(read,sizeof(read)) && !receiver.take(command) &&
+          receiver.append(text,9) && !receiver.take(command) &&
+          receiver.append(text+9,path.size()-9) && receiver.take(command),
+          "assemble Adafruit path across writes");
+    const auto parsed = parsePath(command);
+    check(parsed.kind==Path::Kind::File && parsed.exported && parsed.name=="date.csv" &&
+          command.offset==0x04030201 && command.length==490,"parse Adafruit read fields");
+    const std::string_view invalid = "/logs/../a.gps.dat";
+    std::memcpy(command.path.data(),invalid.data(),invalid.size());
+    command.path_size=invalid.size();
+    check(parsePath(command).kind==Path::Kind::Invalid,"reject paths outside the virtual root");
+
+    uint8_t frame[ListHeaderBytes+BleFileNameBytes];
+    check(listEntry(frame,Status::Ok,1,3,"a.csv",false,1001,8193)==33 &&
+          frame[0]==0x51 && frame[1]==1 && readLe(frame+2,2)==5 &&
+          readLe(frame+4,4)==1 && readLe(frame+8,4)==3 && readLe(frame+12,4)==0 &&
+          readLe(frame+16,4)==1'001'000'000 && readLe(frame+20,4)==0 &&
+          readLe(frame+24,4)==8193 && std::memcmp(frame+28,"a.csv",5)==0,"list layout and timestamp units");
+    check(listEntry(frame,Status::Ok,3,3)==28 && readLe(frame+2,2)==0 &&
+          readLe(frame+4,4)==3 && readLe(frame+8,4)==3,"list terminator");
+    readHeader(frame,Status::Ok,490,8193,490);
+    check(frame[0]==0x11 && frame[1]==1 && readLe(frame+4,4)==490 &&
+          readLe(frame+8,4)==8193 && readLe(frame+12,4)==490,"read reply layout");
+
+    const uint8_t next[]{0x12,1,0,0,0xea,1,0,0,0xea,1,0,0};
+    check(receiver.append(read,sizeof(read)) && !receiver.take(command),"receive a partial request");
+    receiver.reset();
+    check(receiver.append(next,sizeof(next)) && receiver.take(command) && command.op==Op::ReadNext &&
+          command.offset==490 && command.length==490,"disconnect drops an incomplete packet");
+    const uint8_t write[]{0x20,0,1,0,4,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,'/'};
+    check(receiver.append(write,sizeof(write)) && receiver.take(command) && readOnlyReply(frame,command)==20 &&
+          frame[0]==0x21 && frame[1]==5 && readLe(frame+4,4)==4 && readLe(frame+16,4)==0,
+          "read-only write response grants no credit");
+}
+
 void bleArchiveTests(const std::string& dir) {
     std::filesystem::create_directory(dir);
     const char* saved="a.gps.dat";
@@ -164,6 +208,51 @@ void bleArchiveTests(const std::string& dir) {
         if (!std::strcmp(page.files[i].name,saved)) request.version=page.files[i].version;
     check(browser.openFile(request,writer)==LogReadError::None && transfer.chunk_bytes==512 &&
           !transfer.eof,"read an inactive log by byte range");
+
+    request={};
+    request.kind=BleLogBrowseKind::TransferList;
+    for (unsigned i=0;i<12;++i) std::ofstream(dir+"/ignore"+std::to_string(i)+".txt").put('i');
+    auto entry=browse(request);
+    check(entry.error==LogReadError::None && entry.total==2 && entry.count==1 && browser.hasStream(),
+          "Adafruit counts valid entries and excludes the active and incomplete logs");
+    const std::string first=entry.files[0].name;
+    request.kind=BleLogBrowseKind::TransferListNext;
+    entry=browse(request);
+    check(entry.error==LogReadError::None && entry.total==2 && entry.count==1 && !browser.hasStream() &&
+          first!=entry.files[0].name,"last entry closes the directory iterator");
+    request.kind=BleLogBrowseKind::TransferList;
+    request.exported=true;
+    std::ofstream(exports+"/ignore.txt").put('i');
+    entry=browse(request);
+    check(entry.error==LogReadError::None && entry.total==3 && entry.count==1 && browser.hasStream(),
+          "Adafruit lists only GPX, KML and CSV exports");
+    request.kind=BleLogBrowseKind::TransferListNext;
+    check(browser.begin(request,writer) && browser.step(writer,true) &&
+          browser.result().error==LogReadError::Cancelled && !browser.hasStream(),
+          "Adafruit cancellation releases the directory iterator");
+
+    request.kind=BleLogBrowseKind::FileStream;
+    request.bulk=&transfer;
+    request.bytes=chunk.data();
+    request.length=UINT32_MAX;
+    request.index=50;
+    std::strcpy(request.name,"z.gpx");
+    check(browser.openFile(request,writer)==LogReadError::None && transfer.total_bytes==9000 &&
+          transfer.chunk_bytes==BleBulkChunkBytes && browser.hasStream() &&
+          std::memcmp(chunk.data(),contents.data()+50,transfer.chunk_bytes)==0,
+          "Adafruit reports full size and reads into the borrowed buffer");
+    check(browser.readBulk(transfer,chunk.data())==LogReadError::None && transfer.chunk_bytes==758 &&
+          !browser.hasStream() && std::memcmp(chunk.data(),contents.data()+50+BleBulkChunkBytes,758)==0,
+          "Adafruit refill returns the remaining bytes and closes the file");
+    request.index=9000;
+    check(browser.openFile(request,writer)==LogReadError::None && transfer.total_bytes==9000 && !transfer.chunk_bytes,
+          "Adafruit EOF preserves full size");
+    std::strcpy(request.name,"ignore.txt");
+    check(browser.openFile(request,writer)==LogReadError::InvalidName,"Adafruit direct reads use the export filter");
+    request.exported=false;
+    std::strcpy(request.name,name.c_str());
+    check(browser.openFile(request,writer)==LogReadError::Active,"Adafruit direct reads reject the active log");
+
 }
 void statisticsTests(const std::string& dir) {
     std::filesystem::create_directory(dir);
@@ -215,10 +304,15 @@ void statisticsUiTests() {
     busy.keyPressed(UiKey::Recalculate,1);check(busy.snapshot().action.kind==ActionKind::None,"R cannot overlap a running scan");
     busy.keyPressed(UiKey::Escape,2);check(busy.snapshot().action.target==ScreenId::LogPoint,"statistics Esc returns to caller while scan cancels");
     data.settings.screen_timeout=0;GpsUiModel timer;timer.setScreen({ScreenId::LogStatistics,DisplayMode::View,1,data,0,ActionResult::None});
-    timer.tick(10);timer.tick(60010);check(timer.snapshot().action.kind==ActionKind::None,"progress stays visible through the inactivity timeout");
-    view.loading=false;timer.updateContent({DisplayMode::View,1,data,0,ActionResult::None});
-    timer.tick(65009);check(timer.snapshot().action.kind==ActionKind::None,"full inactivity interval remains after statistics completes");
-    timer.tick(65010);check(timer.snapshot().action.kind==ActionKind::Sleep,"automatic sleep resumes after completion");
+    timer.tick(10);timer.tick(5009);
+    check(timer.snapshot().action.kind==ActionKind::None,"statistics stays visible until the idle deadline");
+    timer.tick(5010);
+    const auto sleep=timer.snapshot().action;
+    check(sleep.kind==ActionKind::Sleep,"a running statistics job follows the normal timeout");
+    timer.updateContent({DisplayMode::Background,1,data,sleep.action_id,ActionResult::Applied});
+    timer.keyPressed(UiKey::Escape,5011);
+    const auto wake=timer.snapshot().action;
+    check(wake.kind==ActionKind::Wake && timer.data().browse().loading,"the wake key leaves the statistics job in place");
 }
 void listTests(const std::string& dir) {
     std::filesystem::create_directory(dir);
@@ -442,8 +536,10 @@ void deleteUiTests() {
     data.editBrowse().loading=data.editBrowse().deleting=true;
     ui.updateContent({DisplayMode::View,1,data,action.action_id,ActionResult::Applied});
     for(auto key:{UiKey::Escape,UiKey::DeleteLog,UiKey::Enter,UiKey::OpenGpsLogger,UiKey::OpenSettings,UiKey::OpenLogs})ui.keyPressed(key,20);
-    ui.tick(100);ui.tick(100000);
-    check(ui.snapshot().action.kind==ActionKind::None,"accepted deletion cannot be abandoned by navigation, duplicate D or sleep");
+    check(ui.snapshot().action.kind==ActionKind::None,"accepted deletion blocks navigation and duplicate D");
+    ui.tick(100000);
+    check(ui.snapshot().action.kind==ActionKind::Sleep && ui.data().browse().deleting,
+          "the normal inactivity timeout leaves a deletion running");
     data.editBrowse().loading=data.editBrowse().deleting=false;data.editBrowse().active_mask=2;
     GpsUiModel active;active.setScreen({ScreenId::Logs,DisplayMode::View,1,data,0,ActionResult::None});
     active.keyPressed(UiKey::DeleteLog,10);active.keyPressed(UiKey::Right,11);active.keyPressed(UiKey::Enter,12);
@@ -464,7 +560,7 @@ void testLogReader() {
     check(oversized.begin(oversized_request) && oversized.done() && oversized.result().error==LogReadError::Range,
           "oversized log directory fails as a bounded request");
     char root[]="/tmp/geoputer-reader-XXXXXX";check(mkdtemp(root)!=nullptr,"temporary read fixtures");
-    try {bleArchiveTests(std::string(root)+"/ble");statisticsUiTests();statisticsTests(std::string(root)+"/statistics");listTests(std::string(root)+"/pages"); sizeOnlyTests(std::string(root)+"/pages"+"-size-only");readTests(std::string(root)+"/read");activeTests(std::string(root)+"/active");deleteTests(std::string(root)+"/delete");uiTests();deleteUiTests();}
+    try {fileTransferProtocolTests();bleArchiveTests(std::string(root)+"/ble");statisticsUiTests();statisticsTests(std::string(root)+"/statistics");listTests(std::string(root)+"/pages"); sizeOnlyTests(std::string(root)+"/pages"+"-size-only");readTests(std::string(root)+"/read");activeTests(std::string(root)+"/active");deleteTests(std::string(root)+"/delete");uiTests();deleteUiTests();}
     catch(...) {std::filesystem::remove_all(root);throw;}
     std::filesystem::remove_all(root);
 }

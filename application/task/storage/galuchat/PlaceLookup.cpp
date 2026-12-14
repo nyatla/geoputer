@@ -173,8 +173,9 @@ bool PlaceLookup::searchRegionInto(const PlaceRequest& request,PlaceResult& resu
         }
         result.region_code = code;
         if (!request.include_name) return false;
-        const bool cached = wordbook_cache_.find(code,result.lines);
+        const auto cached = wordbook_cache_.find(code);
         if constexpr (config::DetailedDiagnostics) timing_.wordbook_cache = cached ? CacheLookup::Hit : CacheLookup::Miss;
+        if (cached) formatIndexedPlaceNames(cached,result.lines,selected_.display,selected_.info.place_text_mode);
         return !cached;
     } catch (const std::bad_alloc&) {
         result.state = PlaceState::OutOfMemory;
@@ -186,14 +187,24 @@ bool PlaceLookup::searchRegionInto(const PlaceRequest& request,PlaceResult& resu
     return false;
 }
 
-void PlaceLookup::finishNameInto(PlaceResult& result,BorrowedReadBuffer* work,WordBookWorkspace& scratch) {
+void PlaceLookup::finishNameInto(PlaceResult& result,BorrowedReadBuffer* work,GpsWordBookWorkspace& scratch) {
     {
         ElapsedTime elapsed(timing_.wordbook_us);
         const auto code=static_cast<uint32_t>(result.region_code);
         try {
-            if(!wordbook_->readPlaceLinesByCode(code,result.lines,selected_.display,scratch,work,selected_.info.place_text_mode))
+            WordBookNames names;
+            try {
+                names = wordbook_->readNames(code,scratch.names.data(),scratch.names.size(),scratch.tokens,work);
+            } catch (const PlaceEncodingError&) {
+                // The display reader only decodes components used by the format.
+            }
+            if (names) {
+                formatIndexedPlaceNames(names,result.lines,selected_.display,selected_.info.place_text_mode);
+                wordbook_cache_.remember(code,names);
+            } else if (!wordbook_->readPlaceLinesByCode(code,result.lines,selected_.display,scratch.tokens,work,
+                                                       selected_.info.place_text_mode)) {
                 throw std::runtime_error("invalid region code");
-            wordbook_cache_.remember(code,result.lines);
+            }
         } catch(const std::bad_alloc&) {
             result.state=PlaceState::OutOfMemory;
         } catch(const PlaceEncodingError& error) {

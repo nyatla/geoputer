@@ -36,7 +36,6 @@ public:
   if(page_==UsbPage::Files && !next.browse().loading && selected_>=next.browse().count)selected_=next.browse().count?next.browse().count-1:0;
  }
  UsbPage usbPage()const{return page_;}uint8_t usbFile()const{return file_;}
- bool canAutoDim() const { return !data_.storage.usb.connected; }
  uint8_t brightness() const { return data_.settings.brightness; }
  const ClockEntryModel& clockEntry()const{return clock_;}
  void tick(uint32_t now){PanelModel::tick(now);if(clock_.tick(now))changed();}
@@ -47,7 +46,7 @@ public:
   if(data_.clock.phase==StartupPhase::Hardware)return {};
   if(data_.clock.required)return clock_.guide(accepting());
   if(data_.clock.phase!=StartupPhase::Running)return {};
-  const auto active=accepting();if(confirming())return dialog_.shortcutGuide(active);UiShortcutGuide row;
+  const auto active=accepting();if(confirming())return dialog_.shortcutGuide(active,screenOffAvailable());UiShortcutGuide row;
   if(page_==UsbPage::Busy||page_==UsbPage::Progress){row.key(UiKey::ScreenOff,screenOffAvailable());return row;}
   row.key(UiKey::Escape,active);row.key(UiKey::ScreenOff,screenOffAvailable());row.group();const auto& view=data_.browse();
   const bool enter=page_==UsbPage::Menu?(selected_||data_.storage.usb.ready):page_==UsbPage::Files?(!view.loading&&selected_<view.count&&view.error==LogReadError::None):true;

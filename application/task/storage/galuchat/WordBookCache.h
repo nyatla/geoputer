@@ -1,78 +1,99 @@
 #pragma once
 
-#include <cstddef>
+#include <array>
 #include <cstdint>
 #include <cstring>
-#include "../../../Config.h"
+#include "WordBookWorkspace.h"
 
 namespace geoputer {
 
 struct WordBookCacheStats {
     uint32_t hits = 0, misses = 0;
-    uint8_t entries = 0;
+    uint16_t entries = 0, bytes = 0;
 };
 
-// Storage-owned, dataset-local cache of two bounded UTF-8 logical rows. Requests
-// and coordinates never enter the cache. order_[0] is most recently used.
+// Storage owns the cache for the selected dataset and Wordbook. The headers
+// and names stay contiguous. Eviction advances the head without moving data.
+template<size_t Bytes>
 class WordBookCache {
+    struct Header {
+        uint32_t code;
+        uint16_t bytes;
+        uint8_t depth;
+        uint8_t reserved = 0;
+    };
+    static_assert(sizeof(Header)==8,"Wordbook cache record header layout");
+    struct State {
+        uint32_t hits = 0, misses = 0;
+        uint16_t head = 0, tail = 0, entries = 0;
+    };
+
 public:
-    static constexpr size_t Capacity = config::WordBookCacheEntries;
+    static_assert(Bytes > sizeof(State)+sizeof(Header) && Bytes <= UINT16_MAX &&
+                  Bytes % alignof(State) == 0,"Wordbook cache must fit its fixed byte budget");
+    static constexpr size_t DataCapacity = Bytes - sizeof(State);
 
-    template<size_t N>
-    bool find(uint32_t code, char (&lines)[2][N]) {
-        static_assert(N>=config::PlaceCachedLineBytes,"Cache copies the logical row prefix");
-        if (!code) return false;
-        for (unsigned position = 0; position < count_; ++position) {
-            const auto slot = order_[position];
-            if (entries_[slot].code != code) continue;
-            for(unsigned row=0;row<2;++row) {
-                std::memset(lines[row],0,N);
-                std::memcpy(lines[row],entries_[slot].lines[row],config::PlaceCachedLineBytes);
+    // A returned view remains valid until the next insertion or clear.
+    WordBookNames find(uint32_t code) {
+        if (!code) return {};
+        for (size_t offset=state_.head; offset<state_.tail;) {
+            const auto header = readHeader(offset);
+            offset += sizeof(Header);
+            if (header.code == code) {
+                ++state_.hits;
+                return {{records_.data()+offset,header.bytes},header.depth};
             }
-            promote(position);
-            ++hits_;
-            return true;
+            offset += header.bytes;
         }
-        ++misses_;
-        return false;
+        ++state_.misses;
+        return {};
     }
 
-    template<size_t N>
-    void remember(uint32_t code, const char (&lines)[2][N]) {
-        static_assert(N>=config::PlaceCachedLineBytes,"Cache stores the logical row prefix");
-        if (!code) return;
-        unsigned position = 0;
-        for (; position < count_; ++position)
-            if (entries_[order_[position]].code == code) break;
-        if (position == count_) {
-            if (count_ < Capacity) {
-                order_[count_] = count_;
-                ++count_;
-            } else position = count_ - 1;
+    // Insert a successfully decoded name after a cache miss.
+    void remember(uint32_t code,WordBookNames names) {
+        const auto bytes = names.text.size();
+        const auto length = sizeof(Header)+bytes;
+        if (!code || !names || names.depth > config::IndexMaxDepth ||
+            bytes > config::WordBookHierarchyBytes || length > DataCapacity) return;
+
+        while (length > DataCapacity-used()) {
+            const auto oldest = readHeader(state_.head);
+            state_.head += sizeof(Header)+oldest.bytes;
+            --state_.entries;
         }
-        auto& entry = entries_[order_[position]];
-        entry.code = code;
-        for(unsigned row=0;row<2;++row) {
-            std::memcpy(entry.lines[row],lines[row],config::PlaceCachedLineBytes);
-            entry.lines[row][config::PlaceCachedLineBytes-1]='\0';
+        if (length > DataCapacity-state_.tail) {
+            const auto remaining = used();
+            if (remaining) std::memmove(records_.data(),records_.data()+state_.head,remaining);
+            state_.head = 0;
+            state_.tail = static_cast<uint16_t>(remaining);
         }
-        promote(position);
+
+        const Header header{code,static_cast<uint16_t>(bytes),static_cast<uint8_t>(names.depth)};
+        std::memcpy(records_.data()+state_.tail,&header,sizeof(header));
+        std::memcpy(records_.data()+state_.tail+sizeof(header),names.text.data(),bytes);
+        state_.tail += length;
+        ++state_.entries;
     }
 
-    void clear() { count_ = 0; hits_ = misses_ = 0; }
-    WordBookCacheStats stats() const { return {hits_, misses_, count_}; }
+    void clear() { state_ = {}; }
+    WordBookCacheStats stats() const {
+        return {state_.hits,state_.misses,state_.entries,static_cast<uint16_t>(used())};
+    }
 
 private:
-    void promote(unsigned position) {
-        const auto slot = order_[position];
-        for (; position; --position) order_[position] = order_[position - 1];
-        order_[0] = slot;
+    size_t used() const { return state_.tail-state_.head; }
+
+    Header readHeader(size_t offset) const {
+        Header header;
+        std::memcpy(&header,records_.data()+offset,sizeof(header));
+        return header;
     }
 
-    struct Entry { uint32_t code; char lines[2][config::PlaceCachedLineBytes]; } entries_[Capacity]{};
-    uint8_t order_[Capacity]{};
-    uint8_t count_ = 0;
-    uint32_t hits_ = 0, misses_ = 0;
+    State state_;
+    std::array<char,DataCapacity> records_;
 };
+
+static_assert(sizeof(WordBookCache<config::GpsWordBookCacheBytes>)==config::GpsWordBookCacheBytes);
+static_assert(sizeof(WordBookCache<config::BleWordBookCacheBytes>)==config::BleWordBookCacheBytes);
 
 }  // namespace geoputer

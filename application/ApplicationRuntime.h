@@ -13,7 +13,7 @@ using ApplicationMemory = BootModeResources<GpsApplication, UsbApplication, Wifi
 class ApplicationRuntime {
 public:
     bool reserve(BootMode mode) { return memory_.reserve(mode); }
-    bool begin(HardwareSerial& gps_uart);
+    bool begin(HardwareSerial& gps_uart, bool usb_started);
     void runOnce();
 
     std::size_t requestedBytes() const { return memory_.requestedBytes(); }

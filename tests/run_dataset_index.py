@@ -191,6 +191,7 @@ with tempfile.TemporaryDirectory(prefix='geoputer-index-') as tmp:
                     str(root/'tests/wordbook_header_tests.cpp'),
                     str(root/'application/task/storage/galuchat/DiskIndexedWordBookReader.cpp'),
                     str(root/'application/task/storage/galuchat/DiskIndexedMapReader.cpp'),
+                    str(root/'application/task/storage/galuchat/CachedMapReader.cpp'),
                     str(root/'application/apps/ble/BleGeo.cpp'),
                     str(root/'application/task/storage/dataset/DatasetIndex.cpp'),
                     str(root/'application/task/storage/dataset/DatasetMetadata.cpp'),

@@ -111,90 +111,91 @@ void panelScreenPower(Model& model) {
         return false;
     };
     model.data_.clock.phase=StartupPhase::Hardware;
-    check(!hasOffKey() && !model.handleScreenPower(true,true),"Boot stays visible");
+    check(!hasOffKey() && !model.handleScreenPower(0,true,true),"Boot stays visible");
     model.data_.clock.phase=StartupPhase::Clock;
     model.data_.clock.required=true;
-    check(!model.handleScreenPower(true,true),"Required clock entry stays visible");
+    check(!model.handleScreenPower(1,true,true),"Required clock entry stays visible");
     model.data_.clock.phase=StartupPhase::Running;
     model.data_.clock.required=false;
     model.dialog_.open(DialogKind::ExitBleMode);
-    check(!hasOffKey() && !model.handleScreenPower(true,true),"A confirmation remains in control");
-    model.dialog_.close();
 
-    check(hasOffKey(),"The running panel shows the S shortcut");
+    check(hasOffKey(),"A runtime confirmation shows the S shortcut");
     const auto revision=model.revision();
     model.takeRedraw();
-    check(model.handleScreenPower(true,true) && model.screenOff(),"S blanks the running panel");
-    check(model.handleScreenPower(true,false) && model.screenOff(),"Holding S leaves the panel blank");
-    check(model.handleScreenPower(false,false) && model.screenOff(),"Releasing S allows a fresh wake press");
-    check(model.handleScreenPower(true,false) && !model.screenOff() && model.takeRedraw(),"Any fresh press wakes and redraws");
-    check(model.handleScreenPower(true,true),"Keys paired with a held wake key are swallowed");
-    check(model.handleScreenPower(false,false),"Wake release ends the blocked input sequence");
-    check(!model.handleScreenPower(true,false),"The following press reaches the panel");
-    check(revision==model.revision() && !model.pending(),"Screen power creates no application action");
+    check(model.handleScreenPower(2,true,true) && model.screenOff(),"S blanks the running panel");
+    check(model.handleScreenPower(3,true,false) && model.screenOff(),"Holding S leaves the panel blank");
+    check(model.handleScreenPower(4,false,false) && model.screenOff(),"Releasing S allows a fresh wake press");
+    check(model.handleScreenPower(5,true,false) && !model.screenOff() && model.takeRedraw(),"Any fresh press wakes and redraws");
+    check(model.handleScreenPower(6,true,true),"Keys paired with a held wake key are swallowed");
+    check(model.handleScreenPower(7,false,false),"Wake release ends the blocked input sequence");
+    check(!model.handleScreenPower(8,true,false),"The following press reaches the panel");
+    check(revision==model.revision() && !model.pending() && model.confirming(),
+          "Screen power preserves the confirmation and creates no App action");
 }
 
-template<class Model, class Draw, class Connection>
-void panelAutoDim(Model& model, M5GFX& display, Draw draw, Connection setConnected) {
+template<class Model, class Connection>
+void panelAutoOff(Model& model, Connection setConnected) {
     constexpr uint32_t Start=UINT32_MAX-2000, Wait=5000;
     model.data_.settings.idle_seconds=5;
     model.data_.clock.phase=StartupPhase::Hardware;
-    setConnected(false);
-    const auto tick=[&](uint32_t now, bool held=false) { model.updateAutoDim(now,held,model.canAutoDim()); };
+    const auto tick=[&](uint32_t now, bool held=false) { model.handleScreenPower(now,held,false,model.keepScreenOn()); };
     tick(0);
     tick(Wait);
-    check(!model.screenDimmed(),"Hardware checks remain at normal brightness");
+    check(!model.screenOff(),"Hardware checks remain visible");
     model.data_.clock.phase=StartupPhase::Running;
-    setConnected(true);
-    tick(0);
-    tick(Wait);
-    check(!model.screenDimmed(),"A connection prevents automatic dimming");
     setConnected(false);
     tick(Start);
-    tick(Start+Wait-1);
-    check(!model.screenDimmed(),"Disconnect starts a full timeout");
-    tick(Start+Wait-1,true);
-    tick(Start+Wait);
-    draw(model);
-    const auto normal=display.brightness;
-    model.takeRedraw();
-    tick(Start+2*Wait);
-    check(model.screenDimmed() && !model.screenOff() && !model.takeRedraw(),
-          "Auto dim uses only the backlight and does not request a redraw");
     setConnected(true);
-    model.setBattery(64,false,true);
-    tick(Start+3*Wait);
-    check(model.screenDimmed() && model.takeRedraw(),"A reconnect preserves dimming while UI updates continue");
-    draw(model);
-    check(normal>25 && display.brightness==25,"Drawing while dimmed keeps the backlight at ten percent");
-    check(model.handleScreenPower(true,false) && !model.screenDimmed() && !model.takeRedraw() &&
-          model.backlight(model.brightness())>10,"The first local key restores brightness without redrawing");
-    model.handleScreenPower(false,false);
+    tick(Start+Wait-1);
+    check(!model.screenOff(),"The inactivity interval survives a connection and tick wraparound");
+    tick(Start+Wait);
+    check(model.screenOff() && model.backlight(model.brightness())==0,"The timeout fully blanks a connected panel");
     setConnected(false);
-    tick(0);
-    tick(Wait);
-    check(model.screenDimmed() && model.handleScreenPower(true,true) && model.screenOff(),
-          "S switches directly from dimmed to off");
+    tick(Start+Wait+1);
+    setConnected(true);
+    tick(Start+Wait+2);
+    check(model.screenOff(),"Connection changes keep a blank panel off");
+    tick(Start+Wait+3,true);
+    check(!model.screenOff() && model.takeRedraw() && model.backlight(model.brightness())==model.brightness(),
+          "The first key restores normal display brightness and requests a redraw");
+    tick(Start+Wait+4);
+    model.data_.settings.idle_seconds=0;
+    tick(Start+Wait+5);
+    tick(Start+2*Wait+5);
+    check(!model.screenOff(),"Never disables automatic screen off");
 }
 
-void panelAutoDimLayout(int depth) {
-    M5GFX display;
-    PanelRenderer panel(display);
-    alignas(4) uint8_t backing[240*135*2+4]{};
-    check(panel.begin(backing,sizeof(backing),depth),"Auto-dim renderer starts");
+void panelAutoOffScenarios() {
     UsbUiModel usb;
-    panelAutoDim(usb,display,[&](const auto& m){panel.draw(m);},[&](bool connected){
-        usb.data_.storage.usb.connected=connected;
-    });
+    panelAutoOff(usb,[&](bool connected){ usb.data_.storage.usb.connected=connected; });
     WifiUiModel wifi;
     wifi.data_.storage.wifi.phase=WifiPhase::Ready;
-    panelAutoDim(wifi,display,[&](const auto& m){panel.draw(m,wifi::QrCode{});},[&](bool connected){
-        wifi.data_.storage.wifi.clients=connected ? 1 : 0;
-    });
+    panelAutoOff(wifi,[&](bool connected){ wifi.data_.storage.wifi.clients=connected ? 1 : 0; });
     BleUiModel ble;
-    panelAutoDim(ble,display,[&](const auto& m){panel.draw(m);},[&](bool connected){
+    panelAutoOff(ble,[&](bool connected){
         ble.data_.ble.phase=connected ? ble::BleStack::Phase::Pairing : ble::BleStack::Phase::Advertising;
     });
+
+    BleUiModel pairing;
+    pairing.data_.clock.phase=StartupPhase::Running;
+    pairing.data_.settings.idle_seconds=5;
+    pairing.handleScreenPower(0,false,false);
+    pairing.handleScreenPower(5000,false,false);
+    check(pairing.screenOff(),"BLE may blank while waiting for a connection");
+    pairing.data_.ble.phase=ble::BleStack::Phase::Pairing;
+    pairing.data_.ble.passkey=12345;
+    pairing.handleScreenPower(6000,false,false,pairing.keepScreenOn());
+    check(!pairing.screenOff() && pairing.takeRedraw(),"A PIN wakes the screen and is redrawn");
+    pairing.handleScreenPower(12000,false,false,pairing.keepScreenOn());
+    pairing.handleScreenPower(12001,true,true,pairing.keepScreenOn());
+    check(!pairing.screenOff(),"The PIN inhibits both automatic and manual screen off");
+    pairing.data_.ble.phase=ble::BleStack::Phase::Connected;
+    pairing.data_.ble.passkey=ble::NoPasskey;
+    pairing.handleScreenPower(12002,false,false,pairing.keepScreenOn());
+    pairing.handleScreenPower(17001,false,false,pairing.keepScreenOn());
+    check(!pairing.screenOff(),"A fresh idle interval starts when the PIN is cleared");
+    pairing.handleScreenPower(17002,false,false,pairing.keepScreenOn());
+    check(pairing.screenOff(),"A connected BLE panel times out after the PIN is cleared");
 }
 
 void bleLayout(int depth) {
@@ -232,11 +233,13 @@ void bleLayout(int depth) {
           "0 opens the shared Settings root");
     ble.key(UiKey::Down);
     ble.key(UiKey::Down);
+    check(ble.row()==BluetoothRootRow && ble.rowEnabled(ble.row()),"Bluetooth is available in the BLE settings");
+    ble.key(UiKey::Down);
     check(!ble.rowEnabled(ble.row()),"BLE leaves the Alerts row visible and disabled");
     ble.key(UiKey::Enter);
-    check(ble.settingsPage()==SettingsPage::Root,"Disabled rows cannot enter a page");
-    ble.key(UiKey::Up);
-    ble.key(UiKey::Up);
+    check(ble.page()==BleUiModel::Page::Settings && ble.settingsPage()==SettingsPage::Root,
+          "Disabled rows cannot enter a page");
+    while (ble.row() > 0) ble.key(UiKey::Up);
     ble.key(UiKey::Enter);
     check(ble.settingsPage()==SettingsPage::Operation,"Operation opens at the same location as in GPS");
     data.ble.passkey = 12345;
@@ -252,7 +255,7 @@ void bleLayout(int depth) {
         ble.key(UiKey::Escape);
         check(ble.showingPasskey() && ble.settingsPage()==SettingsPage::Operation && !ble.pending(),
               "ESC does not dismiss the PIN or activate the covered screen");
-        check(!ble.handleScreenPower(true,true) && !ble.screenOff(),"S leaves the pairing PIN visible");
+        check(!ble.handleScreenPower(0,true,true,ble.keepScreenOn()) && !ble.screenOff(),"S leaves the pairing PIN visible");
     }
     data.settings.language = UiLanguage::Japanese;
     data.ble.phase = ble::BleStack::Phase::Advertising;
@@ -343,17 +346,10 @@ void bleLayout(int depth) {
     ble.key(UiKey::Down);
     ble.key(UiKey::Enter);
     check(ble.settingsPage()==SettingsPage::System,"BLE uses the System submenu");
-    ble.key(UiKey::Down);
-    ble.key(UiKey::Down);
+    for (unsigned row=0; row<SystemRestartRow; ++row) ble.key(UiKey::Down);
     ble.key(UiKey::Enter);
-    check(!ble.confirming(),"Current BLE mode cannot be selected for restart");
-    ble.key(UiKey::Up);
-    ble.key(UiKey::Up);
-    ble.key(UiKey::Left);
-    ble.key(UiKey::Down);
-    ble.key(UiKey::Down);
-    ble.key(UiKey::Enter);
-    check(ble.confirming() && !ble.dialog().selected(),"Restart confirmation defaults to cancel");
+    check(ble.dialog().kind()==DialogKind::RestartSystem && !ble.dialog().selected(),
+          "Restart confirmation is available without a mode change and defaults to Cancel");
     ble.key(UiKey::Enter);
     check(!ble.confirming() && !ble.pending(),"Cancelling restart stays in BLE");
     data.recording.can_restart=false;
@@ -374,8 +370,8 @@ void bleLayout(int depth) {
     ble.key(UiKey::Enter);
     ble.key(UiKey::Right);
     ble.key(UiKey::Enter);
-    check(ble.action().kind==BleActionKind::Exit && ble.action().mode==BootMode::WifiManagement,
-          "Confirmed restart carries the selected mode");
+    check(ble.action().kind==BleActionKind::Restart,
+          "Confirmed restart uses already-saved startup settings");
     ble.update(data,ble.action().id,ActionResult::Applied);
     ble.key(UiKey::Escape);
     ble.key(UiKey::Escape);
@@ -932,6 +928,38 @@ void mapFailureLayout(bool log, bool japanese, int depth) {
     checkMessage(japanese?"データセット":"DATASET",japanese?"未選択":"UNSELECTED");
 }
 
+void clockSyncWarning(int depth) {
+    M5GFX display;
+    GpsUiRenderer renderer(display);
+    alignas(4) uint8_t backing[240*135*2+4]{};
+    check(renderer.begin(depth,backing,sizeof(backing)), "clock warning renderer starts");
+    UiData data{};
+    data.settings = defaultSettings();
+    GpsUiModel model;
+    check(model.setScreen({ScreenId::LivePlace,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,
+          "live clock warning fixture");
+    model.tick(1200);
+    model.setClockUtc(true,1000,true);
+    renderer.draw(model);
+    const auto verified = display.pixels;
+    model.takeRedraw();
+    model.setClockUtc(true,1000,false);
+    check(model.takeRedraw(), "a provenance change within one second requests redraw");
+    renderer.draw(model);
+    bool warning_visible = false;
+    for (unsigned y=0; y<16; ++y) for (unsigned x=0; x<240; ++x) {
+        const auto pixel = y*240+x;
+        if (x>=gps_header::ClockWarningX && x<gps_header::ClockWarningX+8)
+            warning_visible |= display.pixels[pixel]==TFT_YELLOW;
+        else check(display.pixels[pixel]==verified[pixel], "warning leaves the header time and icons in place");
+    }
+    check(warning_visible, "the unverified clock has a yellow warning beside it");
+    model.setClockUtc(true,1000,true);
+    renderer.draw(model);
+    for (unsigned i=0;i<16*240;++i)
+        check(display.pixels[i]==verified[i], "GPS synchronization removes the warning");
+}
+
 void datasetHeaderPositions(bool japanese, int depth) {
     UiData data{};
     data.settings=defaultSettings();
@@ -1055,8 +1083,8 @@ int main(int argc,char** argv) {
         panelScreenPower(wifi);
         panelScreenPower(ble);
         std::puts("PASS: manual screen-off and wake-only key handling for USB, Wi-Fi and BLE");
-        for(int depth:{4,16})panelAutoDimLayout(depth);
-        std::puts("PASS: disconnected idle dimming, local recovery and unchanged backlight on reconnect");
+        panelAutoOffScenarios();
+        std::puts("PASS: panel auto-off during connections, PIN wake and local recovery");
         std::puts("PASS: common header divider and SD availability in all modes and color depths");
         unsigned cases=0;
         for(bool ja:{false,true})for(int depth:{4,16})for(bool active:{false,true}) {
@@ -1096,6 +1124,8 @@ int main(int argc,char** argv) {
         std::puts("PASS: 16 header-only overlay cases; body/footer and status icons remain pixel-identical across expiry");
         for(bool map_mode:{false,true})for(bool ja:{false,true})for(int depth:{4,16})replayLabelContinuity(map_mode,ja,depth);
         std::puts("PASS: 8 log label continuity cases; Ready/Waiting/Searching pixel identity and completed replacement, text/map, both languages and color depths");
+        for (int depth : {4,16}) clockSyncWarning(depth);
+        std::puts("PASS: unverified clock warning appears and clears in both color depths");
         for (bool ja : {false,true})for (int depth : {4,16})datasetHeaderPositions(ja,depth);
         std::puts("PASS: dataset row and page positions are in the header and footer contains only keys");
         for (bool ja : {false,true})for (int depth : {4,16})resultDialog(ja,depth);

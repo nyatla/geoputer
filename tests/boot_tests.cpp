@@ -163,7 +163,14 @@ void testBoot() {
         check(recovery.setScreen(command)==OperationStatus::Ok,
               "maintenance menus remain accessible even with an unusable dataset");
         recovery.tick(500000);recovery.tick(600000);
-        check(recovery.snapshot().action.kind==ActionKind::None,"maintenance never sleeps or enters Live Place automatically");
+        const auto sleep=recovery.snapshot().action;
+        check(sleep.kind==ActionKind::Sleep && recovery.snapshot().screen==ScreenId::Settings,
+              "maintenance follows the inactivity timeout on the Settings screen");
+        recovery.updateContent({DisplayMode::Background,2,screen_data,sleep.action_id,ActionResult::Applied});
+        recovery.keyPressed(UiKey::Other,600000);
+        const auto wake=recovery.snapshot().action;
+        check(wake.kind==ActionKind::Wake,"the first maintenance key only wakes the screen");
+        recovery.updateContent({DisplayMode::View,2,screen_data,wake.action_id,ActionResult::Applied});
         recovery.keyPressed(UiKey::Enter,600001);
         check(recovery.snapshot().page==SettingsPage::Operation,"maintenance reuses operation settings");
         recovery.keyPressed(UiKey::Escape,600002);

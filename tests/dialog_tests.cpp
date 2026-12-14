@@ -8,7 +8,7 @@ static void check(bool value, const char* message) {
 
 void testDialogs() {
     for (auto kind : {DialogKind::DeleteLog,
-                      DialogKind::FormatSd, DialogKind::ResetSettings, DialogKind::EnterUsbMode, DialogKind::ExitUsbMode, DialogKind::RestartLogger}) {
+                      DialogKind::FormatSd, DialogKind::ResetSettings, DialogKind::RestartSystem, DialogKind::ExitUsbMode, DialogKind::RestartLogger}) {
         ChoiceDialog dialog;
         dialog.open(kind);
         check(dialog.active() && !dialog.selected(), "all dialogs default to Cancel");

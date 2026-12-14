@@ -59,6 +59,8 @@ export class NusClient {
     this.#events = events;
   }
 
+  get deviceId() { return this.#session?.device.id ?? null; }
+  get idle() { return this.ready && !this.#session.pending; }
   get ready() { return Boolean(this.#session?.ready && this.#session.device.gatt.connected); }
   get waitingForServices() { return Boolean(this.#session?.gatt?.connected && !this.#session.ready); }
 
@@ -96,7 +98,7 @@ export class NusClient {
   async #start(device, { firstService = NUS, readLnFeature = false, waitForPin = false } = {}) {
     const session = {
       device, controller: new AbortController(), decoder: new TextDecoder("utf-8", { fatal: true }),
-      buffer: "", ready: false, pending: null, firstService, readLnFeature,
+      buffer: "", ready: false, pending: null, firstService, readLnFeature, lnFeatureRead: false,
       onPacket: event => {
         if (this.#session === session) this.#receive(session, event.target.value);
       },
@@ -123,33 +125,50 @@ export class NusClient {
     return device.name || "BLE端末";
   }
 
-  async openServices({ keepConnectionOnError = false } = {}) {
+  async #openLns(session, wait) {
+    if (!session.lns) {
+      this.#events.onStep?.("LNSサービス取得");
+      session.lns = await wait(() => session.gatt.getPrimaryService(LNS));
+      this.#events.onStep?.("LNSサービス取得完了");
+    }
+    return session.lns;
+  }
+
+  async #readLnFeature(session, wait) {
+    const lns = await this.#openLns(session, wait);
+    session.lnFeature ??= await wait(() => lns.getCharacteristic(LN_FEATURE));
+    this.#events.onStep?.("LN Feature 読出し");
+    const value = await wait(() => session.lnFeature.readValue());
+    session.controller.signal.throwIfAborted();
+    session.lnFeatureRead = true;
+    this.#events.onStep?.(`LN Feature 応答 ${hex(value)}`);
+    return value;
+  }
+
+  async openServices({ keepConnectionOnError = false, timeoutMs } = {}) {
     if (!this.waitingForServices) throw new Error("BLE接続がサービスを取得できる状態ではありません");
     const session = this.#session;
     const { gatt, firstService, readLnFeature } = session;
-    const wait = promise => waitForGatt(promise, session.controller.signal);
+    const signal = session.controller.signal;
+    const wait = operation => {
+      signal.throwIfAborted();
+      return waitForGatt(operation(), signal, timeoutMs);
+    };
     try {
-      if (firstService === LNS) {
-        this.#events.onStep?.("LNSサービス取得");
-        const lns = await wait(gatt.getPrimaryService(LNS));
-        this.#events.onStep?.("LNSサービス取得完了");
-        if (readLnFeature) {
-          const feature = await wait(lns.getCharacteristic(LN_FEATURE));
-          this.#events.onStep?.("LN Feature 読出し");
-          const value = await wait(feature.readValue());
-          this.#events.onStep?.(`LN Feature 応答 ${hex(value)}`);
-        }
+      if (firstService === LNS && !session.lnFeatureRead) {
+        if (readLnFeature) await this.#readLnFeature(session, wait);
+        else await this.#openLns(session, wait);
       }
       this.#events.onStep?.("NUSサービス取得");
-      const service = await wait(gatt.getPrimaryService(NUS));
+      const service = await wait(() => gatt.getPrimaryService(NUS));
       this.#events.onStep?.("NUSの送受信特性を取得");
-      session.rx = await wait(service.getCharacteristic(RX));
-      session.tx = await wait(service.getCharacteristic(TX));
+      session.rx = await wait(() => service.getCharacteristic(RX));
+      session.tx = await wait(() => service.getCharacteristic(TX));
       if (!session.rx.properties.write || !session.tx.properties.notify)
         throw new Error("NUSの書き込みまたは通知に対応していません");
       session.tx.addEventListener("characteristicvaluechanged", session.onPacket);
       this.#events.onStep?.("NUS通知を購読");
-      await wait(session.tx.startNotifications());
+      await wait(() => session.tx.startNotifications());
       session.ready = true;
     } catch (error) {
       if (this.#session === session) {
@@ -165,7 +184,7 @@ export class NusClient {
     }
   }
 
-  async exchange(line, { keepConnectionOnError = false, onRectRow, onBinaryChunk, onIntermediate, timeoutMs } = {}) {
+  async exchange(line, { keepConnectionOnError = false, onRectRow, onBinaryChunk, onIntermediate, timeoutMs, writeTimeoutMs } = {}) {
     const session = this.#session;
     if (!this.ready || session.pending) throw new Error("NUSへ送信できません");
     if (!line.trim() || /[\r\n]/.test(line)) throw new Error("電文は1行で入力してください");
@@ -180,7 +199,7 @@ export class NusClient {
     const signal = session.controller.signal;
     try {
       for (let offset = 0; offset < bytes.length; offset += packetSize)
-        await waitForGatt(session.rx.writeValueWithResponse(bytes.subarray(offset, offset + packetSize)), signal);
+        await waitForGatt(session.rx.writeValueWithResponse(bytes.subarray(offset, offset + packetSize)), signal, writeTimeoutMs);
       return await waitForGatt(response, signal, timeoutMs);
     } catch (error) {
       if (this.#session === session && !keepConnectionOnError) this.disconnect();
@@ -188,6 +207,60 @@ export class NusClient {
     } finally {
       session.pending = null;
     }
+  }
+
+  confirmAuthentication(options) {
+    return this.#awaitAuthentication((session, timeout) =>
+      this.#readLnFeature(session, operation => {
+        const signal = session.controller.signal;
+        signal.throwIfAborted();
+        const limit = timeout();
+        return waitForGatt(operation(), signal, limit);
+      }), options);
+  }
+
+  confirmNusAuthentication(options) {
+    return this.#awaitAuthentication(async (_session, timeout) => {
+      if (!this.ready) await this.openServices({ keepConnectionOnError: true, timeoutMs: timeout() });
+      const timeoutMs = timeout();
+      this.#events.onStep?.("NUSで /sys.info を確認");
+      return this.exchange("/sys.info", { keepConnectionOnError: true, timeoutMs, writeTimeoutMs: timeoutMs });
+    }, options);
+  }
+
+  async #awaitAuthentication(attempt, { retryMs = 1000, windowMs = 60000, onRetry } = {}) {
+    const session = this.#session;
+    if (!session?.gatt?.connected) throw new Error("BLE接続がすでに終了しています");
+    const signal = session.controller.signal;
+    const deadline = performance.now() + windowMs;
+    const timeout = () => {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw new DOMException("BLE authentication timed out", "TimeoutError");
+      return Math.min(remaining, 45000);
+    };
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        return await attempt(session, timeout);
+      } catch (error) {
+        if (signal.aborted || !session.gatt.connected ||
+            (error.name !== "SecurityError" && error.name !== "NetworkError")) throw error;
+        onRetry?.(error);
+        signal.throwIfAborted();
+        let timer;
+        try {
+          const limit = timeout();
+          await waitForGatt(new Promise(resolve => { timer = setTimeout(resolve, retryMs); }), signal, limit);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+  }
+
+  async stopNotifications() {
+    const session = this.#session;
+    if (this.idle) await waitForGatt(session.tx.stopNotifications(), session.controller.signal);
   }
 
   #receive(session, view) {

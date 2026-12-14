@@ -18,40 +18,40 @@ public:
  bool sdAccessLit()const{return data_.storage.sd.active || (sd_seen_ && now_-sd_at_<150);}
  void tick(uint32_t now){const bool lit=sdAccessLit();now_=now;if(lit!=sdAccessLit())redraw_=true;}
  bool pending()const{return action_.id!=0;}
+ bool keepScreenOn() const { return false; }
  bool screenOffAvailable() const {
-  return data_.clock.phase==StartupPhase::Running && !data_.clock.required &&
-         data_.clock.acquisition!=ClockAcquireState::Waiting && !pending() && !confirming() && !resultError();
+  return data_.clock.phase==StartupPhase::Running && !data_.clock.required;
  }
  bool screenOff() const {
   return display_==DisplayState::BeforeWake || display_==DisplayState::Off;
  }
- bool screenDimmed() const { return display_==DisplayState::Dimmed; }
- uint8_t backlight(uint8_t normal) const { return screenOff() ? 0 : screenDimmed() ? 10 : normal; }
- void updateAutoDim(uint32_t now, bool key_held, bool eligible) {
-  const uint32_t timeout=uint32_t(data_.settings.idle_seconds)*1000;
-  if(display_!=DisplayState::On || !timeout || key_held || !eligible || !screenOffAvailable()) {
-   dim_timing_=false;
-   return;
+ uint8_t backlight(uint8_t normal) const { return screenOff() ? 0 : normal; }
+ bool handleScreenPower(uint32_t now, bool any_key, bool screen_off_pressed, bool keep_on=false) {
+  const bool available=screenOffAvailable() && !keep_on;
+  if(keep_on && screenOff()) {
+   display_=any_key ? DisplayState::AfterWake : DisplayState::On;
+   requestRedraw();
   }
-  if(!dim_timing_) {
-   dim_timing_=true;
-   dim_started_=now;
-  } else if(now-dim_started_>=timeout) {
-   display_=DisplayState::Dimmed;
-  }
- }
- bool handleScreenPower(bool any_key, bool screen_off_pressed) {
-  if((display_==DisplayState::On || display_==DisplayState::Dimmed) && screen_off_pressed && screenOffAvailable()) {
-   display_=DisplayState::BeforeWake;
-   return true;
-  }
+  if(!available || any_key || display_!=DisplayState::On) idle_timing_=false;
   switch(display_) {
-   case DisplayState::On:
+   case DisplayState::On: {
+    if(!available) return false;
+    if(screen_off_pressed) {
+     display_=any_key ? DisplayState::BeforeWake : DisplayState::Off;
+     return true;
+    }
+    const uint32_t timeout=uint32_t(data_.settings.idle_seconds)*1000;
+    if(!timeout || any_key) { idle_timing_=false; return false; }
+    if(!idle_timing_) {
+     idle_timing_=true;
+     idle_started_=now;
+    } else if(now-idle_started_>=timeout) {
+     idle_timing_=false;
+     display_=DisplayState::Off;
+     return true;
+    }
     return false;
-   case DisplayState::Dimmed:
-    if(!any_key)return false;
-    display_=DisplayState::AfterWake;
-    break;
+   }
    case DisplayState::BeforeWake:
     if(!any_key)display_=DisplayState::Off;
     break;
@@ -107,11 +107,11 @@ protected:
  void beginAction(){action_={};if(!++id_)++id_;action_.id=id_;changed();}
  View data_{};Action action_{};ChoiceDialog dialog_;
 private:
- enum class DisplayState : uint8_t { On, Dimmed, BeforeWake, Off, AfterWake };
+ enum class DisplayState : uint8_t { On, BeforeWake, Off, AfterWake };
  const char* result_error_=nullptr;
  BatteryStatus battery_{};uint32_t revision_=1,id_=0,now_=0,sd_at_=0;bool redraw_=true,sd_seen_=false;ResultTone result_tone_=ResultTone::Error;
  DisplayState display_=DisplayState::On;
- uint32_t dim_started_=0;
- bool dim_timing_=false;
+ uint32_t idle_started_=0;
+ bool idle_timing_=false;
 };
 }

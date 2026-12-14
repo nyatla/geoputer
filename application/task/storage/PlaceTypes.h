@@ -71,7 +71,7 @@ struct PlaceResult {
 struct PlaceReadWorkspace {
     PlaceResult result{};
     ReaderWorkspaceBytes reader;
-    WordBookWorkspace wordbook;
+    GpsWordBookWorkspace wordbook;
 };
 inline bool validPlaceMemory(const PlaceRequest& request) {
     return request.token && map::validBuffer(request.buffer) && request.work_bytes==sizeof(ReaderWorkspaceBytes) &&
@@ -89,7 +89,7 @@ inline PlaceResult* placeResultMemory(const PlaceRequest& request) {
 inline ReaderWorkspaceBytes& placeReaderMemory(const PlaceRequest& request) {
     return BorrowedLayout<PlaceReadWorkspace>::get(request.buffer.data,request.buffer.capacity)->reader;
 }
-inline WordBookWorkspace& placeWordBookMemory(const PlaceRequest& request) {
+inline GpsWordBookWorkspace& placeWordBookMemory(const PlaceRequest& request) {
     return BorrowedLayout<PlaceReadWorkspace>::get(request.buffer.data,request.buffer.capacity)->wordbook;
 }
 static_assert(offsetof(PlaceReadWorkspace,result)==0,"Reply must start at the UI loan address");

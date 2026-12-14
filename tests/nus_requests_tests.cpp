@@ -23,6 +23,7 @@ namespace geoputer::ble {
 void BleStack::onConnect(NimBLEServer*, NimBLEConnInfo&) {}
 void BleStack::onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) {}
 void BleStack::onAuthenticationComplete(NimBLEConnInfo&) {}
+void BleStack::onPhyUpdate(NimBLEConnInfo&, uint8_t, uint8_t) {}
 uint32_t BleStack::onPassKeyDisplay() { return 0; }
 bool NusService::install(NimBLEServer&) { return true; }
 void NusService::disconnected(uint16_t) {}
@@ -70,7 +71,7 @@ int main() {
     };
 
     check("info", "/sys.info\r\n");
-    link = {247,24,0,400,244};
+    link = {247,24,0,400,244,2,1};
     check("large_mtu", "/sys.info\n");
     link = {23,18,2,300,20};
     check("default_mtu", R"({"jsonrpc":"2.0","id":8,"method":"sys.info"})" "\n");
@@ -276,7 +277,8 @@ int main() {
     check("geo_dataset");
     check("bad_coordinates",R"({"jsonrpc":"2.0","id":31,"method":"geo.lookup","params":{"lat":900000001,"lon":0}})" "\n");
     check("geo_lookup_pending",R"({"jsonrpc":"2.0","id":32,"method":"geo.lookup","params":{"lon":123,"lat":-456}})" "\n");
-    if (browser.request.latitude!=-456 || browser.request.longitude!=123) return 1;
+    if (browser.request.kind!=BleLogBrowseKind::GeoPoint ||
+        browser.request.latitude!=-456 || browser.request.longitude!=123) return 1;
     completeGeo(25);
     check("geo_lookup");
 
@@ -299,7 +301,8 @@ int main() {
     check("geo_batch_pending",R"({"jsonrpc":"2.0","id":33,"method":"geo.batch","params":{"points":[{"lat":0,"lon":0},{"lon":1800000000,"lat":-900000000}]}})" "\n");
     completeGeo(0);
     check("geo_batch_first");
-    if (browser.request.latitude!=-900000000 || browser.request.longitude!=1800000000) return 1;
+    if (browser.request.kind!=BleLogBrowseKind::GeoPoint ||
+        browser.request.latitude!=-900000000 || browser.request.longitude!=1800000000) return 1;
     completeGeo(25);
     check("geo_batch_last");
     check("geo_batch_dictionary_pending",R"({"jsonrpc":"2.0","id":40,"method":"geo.batch","params":{"points":[{"lat":0,"lon":0},{"lat":0,"lon":0}]}})" "\n");
@@ -374,6 +377,7 @@ int main() {
 
     gps.reception=GpsReception::Fix;
     check("place_subscribe",R"({"jsonrpc":"2.0","id":34,"method":"live.sub","params":{"topics":["place"]}})" "\n");
+    if (browser.request.kind!=BleLogBrowseKind::GeoLivePoint) return 1;
     completeGeo(25);
     check("place_notification");
     input += R"({"jsonrpc":"2.0","id":42,"method":"live.get","params":{"topics":["system","place"]}})" "\n";
@@ -442,15 +446,28 @@ int main() {
     wire("rect_cut_wire");
     connection=8;
     check("rect_reconnect","/sys.info\n");
+    // The Storage loan survives until the old band replies. A new GATT
+    // connection must neither reuse it nor schedule another band for it.
+    check("rect_disconnect_pending", R"({"jsonrpc":"2.0","id":49,"method":"geo.rect","params":{"lat":0,"lon":0,"width":512,"height":5}})" "\n");
+    if (!browser.requested || browser.request.session != connection) return 1;
+    browser.cancelled = false;
+    connection = 0;
+    check("rect_disconnected");
+    if (!browser.cancelled || !browser.requested) return 1;
+    connection = 9;
+    check("rect_connect_while_draining","/sys.info\n");
+    band(0,512,4,7);
+    if (browser.requested || !output.empty()) return 1;
+
     state.geo=false; // Keep background place lookups out of the transfer fixture.
     write_limit=17;
     link={23,18,2,300,20};
-    const auto file_read=R"({"jsonrpc":"2.0","id":50,"method":"fs.read","params":{"file":"export/track.gpx","version":"0000200000000000","offset":2,"length":8190}})" "\n";
+    const auto file_read=R"({"jsonrpc":"2.0","id":50,"method":"fs.read","params":{"file":"export/track.gpx","version":"0000200000000000","offset":2,"length":16382}})" "\n";
     check("file_pending",file_read);
     if (!browser.requested || browser.request.kind!=BleLogBrowseKind::FileRead ||
         !browser.request.exported || std::strcmp(browser.request.name,"track.gpx") ||
-        browser.request.index!=2 || browser.request.length!=8190) return 1;
-    browser.request.bulk->total_bytes=8190;
+        browser.request.index!=2 || browser.request.length!=16382) return 1;
+    browser.request.bulk->total_bytes=16382;
     browser.request.bulk->eof=true;
     const auto fill = [&](uint16_t count,uint8_t byte) {
         browser.request.bulk->chunk_bytes=count;
@@ -461,7 +478,7 @@ int main() {
     };
     fill(BleBulkChunkBytes,0x0a);
     if (!browser.requested || browser.request.kind!=BleLogBrowseKind::BulkNext) return 1;
-    fill(8190-BleBulkChunkBytes,0x23);
+    fill(16382-BleBulkChunkBytes,0x23);
     wire("file_wire");
 
     check("file_eof_pending",file_read);
@@ -498,7 +515,7 @@ int main() {
     check("block_overlap");
 
     check("file_break_pending",file_read);
-    bulk.total_bytes=8190;
+    bulk.total_bytes=16382;
     fill(BleBulkChunkBytes,0x0a);
     if (!browser.requested || browser.request.kind!=BleLogBrowseKind::BulkNext) return 1;
     browser.cancelled=false;

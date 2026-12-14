@@ -14,7 +14,9 @@
 
 namespace geoputer {
 
-bool GpsApplication::beginClock() {
+bool GpsApplication::beginClock(bool usb_started) {
+    usb_started_ = usb_started;
+    data_.ble_phy = loadBlePhy();
     if (!notifications_.initialize() || !results_.initialize() || !ui_.initialize()) return false;
     ui_.setPowerMode(BootMode::GpsLogger);
     if (!ui_.start("UI", 8192, 1)) return false;
@@ -338,9 +340,11 @@ void GpsApplication::handleNotification(const AppNotification& event) {
         const bool requested=completed.operation_id && completed.operation_id==storage_operation_id_;
         const bool boot_setup=gpsState().boot_stage_==BootStage::WaitSdOperation && requested;
         const bool quiet_save=requested && quiet_settings_save_;
+        const bool usb_restart_notice=requested && usb_restart_notice_;
         if (requested) {
             storage_operation_id_ = 0;
             quiet_settings_save_ = false;
+            usb_restart_notice_ = false;
         }
         if(boot_setup) {
             if(completed.snapshot.operation_ok && completed.snapshot.card_state==CardState::Mounted)restart_pending_=true;
@@ -354,16 +358,22 @@ void GpsApplication::handleNotification(const AppNotification& event) {
             }
             return;
         }
+        if (requested && completed.snapshot.operation == StorageOperation::PrepareRestart) {
+            if (completed.snapshot.operation_ok) restart_pending_ = true;
+            else {
+                data_.restarting = false;
+                notifyError("SD OPERATION FAILED");
+            }
+            return;
+        }
         if (!completed.snapshot.operation_ok) {
-            const char* text=entersAlternateMode(completed.snapshot.operation) ? "MODE SWITCH FAILED" :
-                completed.snapshot.operation==StorageOperation::SaveSettings || completed.operation_id==0
+            const char* text = completed.snapshot.operation==StorageOperation::SaveSettings || completed.operation_id==0
                     ? "SETTINGS ERROR" : "SD OPERATION FAILED";
             if (requested) notifyError(text);
             else if (!completed.operation_id) message(text);
-        } else if (entersAlternateMode(completed.snapshot.operation)) {
-            restart_pending_ = true;
         } else if (completed.snapshot.operation == StorageOperation::SaveSettings) {
-            if (requested && !quiet_save) notifyResult("SETTINGS SAVED",ResultTone::Information);
+            if (usb_restart_notice) notifyResult("USB serial changes\ntake effect after restart",ResultTone::Information);
+            else if (requested && !quiet_save) notifyResult("SETTINGS SAVED",ResultTone::Information);
         } else if (completed.snapshot.operation == StorageOperation::Unmount) {
             if (requested) notifyResult("SAFE TO REMOVE SD",ResultTone::Information);
         } else if (completed.snapshot.operation == StorageOperation::Format) restart_pending_ = true;
@@ -579,16 +589,33 @@ void GpsApplication::readUiContent() {
         return;
     }
 
-    if (action.kind == ActionKind::Sleep && !data_.boot.maintenance && mode_ == DisplayMode::View) {
+    if (action.kind == ActionKind::Sleep && mode_ == DisplayMode::View) {
         setDisplayMode(DisplayMode::Background);
         if(viewingLogPoint(screen_)) {data_.editBrowse().playing=false;++data_.revision;}
         finishUiAction(action.action_id,true);
         return;
     }
-    if (action.kind == ActionKind::Storage && mode_ == DisplayMode::View && screen_ == ScreenId::Settings && content.page == SettingsPage::System && content.selected_setting == 2 && entersAlternateMode(action.storage_operation)) {
-        const bool accepted = operateBootMode(action);
-        finishUiAction(action.action_id,accepted);
-        return;
+    if (mode_ == DisplayMode::View && screen_ == ScreenId::Settings && content.page == SettingsPage::System) {
+        if (action.kind == ActionKind::SaveBootMode || action.kind == ActionKind::SaveBlePhy) {
+            finishUiAction(action.action_id,saveStartupSetting(action));
+            return;
+        }
+        if (action.kind == ActionKind::RestartSystem && action.confirmed) {
+            const bool log_stopped = datasetChangeReady();
+            bool ready = systemRestartAllowed(data_) && log_stopped &&
+                         !storage_operation_id_ && !gpsState().dataset_waiting_;
+            if (ready) {
+                data_.restarting = true;
+                if (data_.storage.card_state == CardState::Mounted) {
+                    auto prepare = action;
+                    prepare.storage_operation = StorageOperation::PrepareRestart;
+                    ready = operateStorage(prepare);
+                    if (!ready) data_.restarting = false;
+                } else restart_pending_ = true;
+            } else notifyError(log_stopped ? "STORAGE BUSY" : "STOP LOGGER FIRST");
+            finishUiAction(action.action_id,ready);
+            return;
+        }
     }
     if (screen_ == ScreenId::Settings && mode_ == DisplayMode::View && ((action.kind == ActionKind::SaveSettings && (content.page == SettingsPage::Operation || content.page == SettingsPage::Alarm)) || (action.kind == ActionKind::ResetSettings && content.page == SettingsPage::Reset && action.confirmed) || (action.kind == ActionKind::Storage && content.page == SettingsPage::Storage))) {
         const bool accepted = operateStorage(action);
@@ -704,14 +731,20 @@ bool GpsApplication::operateStorage(const UiAction& action) {
     SyncReturn result{};
     storage_operation_id_ = action.action_id;
     quiet_settings_save_ = action.kind==ActionKind::SaveSettings;
+    const bool next_usb = power::policy(value.power_level,BootMode::GpsLogger).usb_enabled;
+    const bool old_usb = power::policy(data_.settings.power_level,BootMode::GpsLogger).usb_enabled;
+    usb_restart_notice_ = quiet_settings_save_ && old_usb != next_usb && next_usb != usb_started_;
     if (!callTask(TaskId::Storage, storage_.inbox(), request, result) || result.status != OperationStatus::Ok) {
         storage_operation_id_ = 0;
         quiet_settings_save_ = false;
+        usb_restart_notice_ = false;
         notifyError(saving ? "SETTINGS SAVE REJECTED" : "SD OPERATION REJECTED");
         return false;
     }
     applyStorage(result.storage);
-    if (storage_operation_id_ && !quiet_settings_save_) message(saving ? "SAVING SETTINGS..." : "SD WORKING...");
+    if (storage_operation_id_ && !quiet_settings_save_)
+        message(action.storage_operation == StorageOperation::PrepareRestart ? "RESTARTING..." :
+                saving ? "SAVING SETTINGS..." : "SD WORKING...");
     return true;
 }
 
@@ -1119,6 +1152,7 @@ void GpsApplication::runOnce() {
     drainNotifications();
     {processDataset();processPlace();}
     if (restart_pending_) {
+        data_.restarting = true;
         stopAlarm();
         message("RESTARTING...");
         publishUiContent();

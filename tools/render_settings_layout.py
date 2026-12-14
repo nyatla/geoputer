@@ -144,8 +144,8 @@ int main(int argc,char** argv){
         for(unsigned n=0;n<SettingsSystemRow;++n)key(UiKey::Down);
         key(UiKey::Enter);
         if(std::strcmp(mode,"mode")) {
-            key(UiKey::Enter);key(UiKey::Right);key(UiKey::Enter);
-            key(UiKey::Down);key(UiKey::Down);key(UiKey::Enter);
+            for(unsigned row=0;row<SystemRestartRow;++row)key(UiKey::Down);
+            key(UiKey::Enter);
         }
     }else if(!std::strcmp(mode,"operation")||!std::strcmp(mode,"operation-bottom")||!std::strcmp(mode,"language-edit")||!std::strcmp(mode,"timeout-never")){
         key(UiKey::Enter);

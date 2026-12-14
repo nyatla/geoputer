@@ -19,11 +19,11 @@ inline bool alarmSettingEnabled(const UiData& data, unsigned row) {
     return row < AlarmRows && !data.storage.busy && !data.storage.nvs_error;
 }
 
-inline bool systemSettingEnabled(const UiData& data, uint8_t mode, unsigned row) {
+inline bool systemSettingEnabled(const UiData& data, unsigned row) {
     switch (row) {
-        case 0: return !data.storage.busy;
-        case 1: return false; // External GPS is not implemented.
-        case 2: return mode != 0 && usbEntryAllowed(data);
+        case SystemBootModeRow: case SystemBlePhyRow: return !data.restarting && !data.storage.busy;
+        case SystemGpsSourceRow: return false; // External GPS is not implemented.
+        case SystemRestartRow: return systemRestartAllowed(data);
         case SettingsSystemResetRow: return !data.storage.busy;
         default: return false;
     }

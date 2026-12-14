@@ -34,6 +34,8 @@ class NusRequests {
 public:
     static constexpr uint32_t MinIntervalMs = 1000;
     void poll(NusService& service, const NusState& state);
+    bool storageBusy() const { return browse_session_ || transferring(); }
+    uint8_t* transferBytes() { return rect_band_.bytes(); }
     bool transferring() const { return rect_.width != 0 || bulk_kind_ != BulkKind::None; }
 
 private:

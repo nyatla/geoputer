@@ -35,6 +35,8 @@
 | `period` | 接続間隔。マイクロ秒 |
 | `latency` | 省略できる接続イベントの回数 |
 | `timeout` | リンク監視タイムアウト。ミリ秒 |
+| `txphy` | 本体の送信PHY。1はLE 1M、2はLE 2M、3はLE Coded。取得できる場合に返す |
+| `rxphy` | 本体の受信PHY。値は `txphy` と共通 |
 
 ### 地図転送の対応情報 `map`
 
@@ -99,7 +101,7 @@
       "lookups": 16,
       "entries": 3,
       "range": 4294967295,
-      "segment": 4096
+      "segment": 8192
     },
     "map": {
       "rect": {

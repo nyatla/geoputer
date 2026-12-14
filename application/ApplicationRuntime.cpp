@@ -3,9 +3,12 @@
 
 namespace geoputer {
 
-bool ApplicationRuntime::begin(HardwareSerial& gps_uart) {
+bool ApplicationRuntime::begin(HardwareSerial& gps_uart, bool usb_started) {
     if (!memory_.construct(systemFrameBuffer, gps_uart)) return false;
-    return memory_.visit([](auto& app) { return app.beginClock(); });
+    return memory_.visit([usb_started](auto& app) {
+        if constexpr (std::is_same_v<std::decay_t<decltype(app)>, GpsApplication>) return app.beginClock(usb_started);
+        else return app.beginClock();
+    });
 }
 
 void ApplicationRuntime::runOnce() {

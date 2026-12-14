@@ -177,7 +177,7 @@ LogError GpsStorageTask::tryAppendLog(const LogCommand& command,LogSnapshot& sna
 
 
 
-bool GpsApplication::operateBootMode(const UiAction&){throw std::runtime_error("unexpected boot mode operation");}
+bool GpsApplication::saveStartupSetting(const UiAction&){throw std::runtime_error("unexpected startup setting operation");}
 
 
 
@@ -291,6 +291,12 @@ int main(){
     fail_open=true;operation(LogAction::Start);check(app->data_.recording.state==RecordingState::Stopped && !app->gpsState().recorder_.accepting(),"failed session start cannot enable recording");
     check(app->ui_.model_.resultNotice(),"failed session start reports an error dialog");
     app->ui_.model_.keyPressed(UiKey::ScreenOff,host_tick);app->readUiContent();
+    check(app->ui_.model_.resultNotice() && app->mode_==DisplayMode::Background && host_cpu_mhz==80,
+          "S sleeps with the result still pending");
+    app->ui_.model_.keyPressed(UiKey::OpenMap,host_tick);app->readUiContent();
+    check(app->ui_.model_.resultNotice() && app->mode_==DisplayMode::View && app->screen_==ScreenId::GpsLogger,
+          "the first key wakes the same screen and the result");
+    app->ui_.model_.keyPressed(UiKey::Other,host_tick);app->readUiContent();
     check(!app->ui_.model_.resultNotice() && app->mode_==DisplayMode::View && host_cpu_mhz==240,
           "the dismissal key does not change the display power policy");
     // Display sleep/wake never changes task, record or current screen state.

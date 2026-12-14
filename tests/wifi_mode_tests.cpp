@@ -14,19 +14,18 @@ void testWifiMode() {
     ui.keyPressed(UiKey::Down,1);ui.keyPressed(UiKey::Enter,2); // System
     ui.keyPressed(UiKey::Right,3);ui.keyPressed(UiKey::Right,4);
     check(ui.editValue()==2 && ui.editDirty(),"third system mode is Wi-Fi");
-    ui.keyPressed(UiKey::Down,5);check(ui.systemUsbMode()==2 && !ui.editing(),"move commits the Wi-Fi candidate");
-    ui.keyPressed(UiKey::Down,6);ui.keyPressed(UiKey::Enter,7);
-    check(ui.dialog().kind()==DialogKind::EnterWifiMode && !ui.dialog().selected(),"Wi-Fi restart confirmation defaults to cancel");
-    ui.keyPressed(UiKey::Right,8);ui.keyPressed(UiKey::Enter,9);
-    check(ui.snapshot().action.storage_operation==StorageOperation::EnterWifiMode && ui.snapshot().action.confirmed,"Wi-Fi mode operation is explicit");
+    ui.keyPressed(UiKey::Down,5);
+    check(ui.snapshot().action.kind==ActionKind::SaveBootMode &&
+          ui.snapshot().action.system_value==static_cast<uint8_t>(BootMode::WifiManagement) && !ui.confirming(),
+          "leaving the mode row saves Wi-Fi for the next boot");
     GpsUiModel ble;check(ble.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None})==OperationStatus::Ok,"BLE mode settings setup");
     ble.keyPressed(UiKey::Down,1);ble.keyPressed(UiKey::Enter,2);
     for(unsigned n=3;n<=5;++n)ble.keyPressed(UiKey::Right,n);
     check(ble.editValue()==3,"fourth system mode is BLE");
-    ble.keyPressed(UiKey::Down,6);ble.keyPressed(UiKey::Down,7);ble.keyPressed(UiKey::Enter,8);
-    check(ble.dialog().kind()==DialogKind::EnterBleMode&&!ble.dialog().selected(),"BLE restart confirmation defaults to cancel");
-    ble.keyPressed(UiKey::Right,9);ble.keyPressed(UiKey::Enter,10);
-    check(ble.snapshot().action.storage_operation==StorageOperation::EnterBleMode&&ble.snapshot().action.confirmed,"BLE mode operation is explicit");
+    ble.keyPressed(UiKey::Enter,6);
+    check(ble.snapshot().action.kind==ActionKind::SaveBootMode &&
+          ble.snapshot().action.system_value==static_cast<uint8_t>(BootMode::BleRemote) && !ble.confirming(),
+          "Enter saves BLE for the next boot");
     GpsSnapshot gps{};
     gps.reception=GpsReception::Fix;
     gps.fix.valid=true;
@@ -73,8 +72,7 @@ void testWifiMode() {
     gated.update(clock_wait,gated.action().id,ActionResult::Rejected);
     check(gated.clockEntry().invalid(),"rejected clock input remains on the gate with an error");
     for(auto key:{UiKey::OpenMap,UiKey::OpenLivePlace,UiKey::GpsControl,UiKey::ScreenOff,UiKey::Tab})wifi.key(key);
-    check(wifi.action().kind==WifiActionKind::None,"Wi-Fi cannot activate GPS or sleep shortcuts");
-    wifi.tick(999999);check(wifi.action().kind==WifiActionKind::None,"Wi-Fi does not autosleep");
+    check(wifi.action().kind==WifiActionKind::None,"GPS shortcuts and local screen power do not submit Wi-Fi actions");
     wifi.key(UiKey::Back);check(wifi.dialog().kind()==DialogKind::ExitWifiMode,"Del opens Wi-Fi exit confirmation");
     wifi.key(UiKey::Escape);check(!wifi.confirming(),"Esc cancels Wi-Fi exit");
     wifi.key(UiKey::Escape);wifi.key(UiKey::Right);wifi.key(UiKey::Enter);

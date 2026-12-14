@@ -1,4 +1,5 @@
 #include "BleRecorder.h"
+#include "NusService.h"
 #include "BleLogBrowser.h"
 #include "../../hardware/CardSpi.h"
 #include "../../task/storage/StorageCard.h"
@@ -9,7 +10,9 @@
 
 namespace geoputer {
 
-bool BleLogStorage::begin(const DatasetId& dataset, std::string_view language) {
+bool BleLogStorage::begin(const DatasetId& dataset, std::string_view language, ble::BleStack& stack, ble::NusService& nus) {
+    stack_ = &stack;
+    nus_ = &nus;
     geo_.configure(dataset,language);
     return initialize() && results_.initialize() && browse_inbox_.initialize() && browse_results_.initialize() &&
            start("BleStorage",12 * 1024,1);
@@ -69,10 +72,19 @@ void BleLogStorage::run() {
     card_.store(mount());
     BleLogBrowser browser(drive_,this);
     auto& writer = session_.writer();
-    bool browsing = false;
+    struct Session {
+        uint32_t connection = 0, nus = 0;
+        explicit operator bool() const { return connection != 0; }
+    } browse_session, stream_session;
+    const auto cancelled = [this](Session session) {
+        if (browse_cancelled_.load()) return true;
+        const auto connection = stack_->state();
+        return !connection.authenticated || session.connection != connection.generation ||
+               (session.nus && session.nus != nus_->session());
+    };
     for (;;) {
         BleLogWork work{};
-        if (inbox().receive(work,browsing ? 0 : pdMS_TO_TICKS(20))) {
+        if (inbox().receive(work,browse_session ? 0 : pdMS_TO_TICKS(20))) {
             const auto& command = work.command;
             LogError result;
             if (work.action == LogAction::Start)
@@ -83,11 +95,21 @@ void BleLogStorage::run() {
         }
         const auto log = snapshot();
         if (card() == CardState::Mounted) session_.flush(log,taskTimeMs(),flush_ms_.load());
-        if (browse_cancelled_.load()) browser.closeBulk();
+        if (!browse_session && stream_session && cancelled(stream_session)) {
+            browser.closeStream();
+            stream_session = {};
+        }
         BleLogBrowseRequest browse_request;
-        if (!browsing && browse_inbox_.receive(browse_request)) {
-            if (browse_request.kind != BleLogBrowseKind::BulkNext) browser.closeBulk();
-            if (card() != CardState::Mounted || browse_cancelled_.load()) {
+        if (!browse_session && browse_inbox_.receive(browse_request)) {
+            const Session session{browse_request.connection,browse_request.session};
+            const bool continuation = browse_request.kind == BleLogBrowseKind::BulkNext ||
+                                      browse_request.kind == BleLogBrowseKind::TransferListNext;
+            if (stream_session && (!continuation || stream_session.connection != session.connection ||
+                                   stream_session.nus != session.nus)) {
+                browser.closeStream();
+                stream_session = {};
+            }
+            if (card() != CardState::Mounted || cancelled(session)) {
                 BleLogBrowseReply reply;
                 reply.error = card() != CardState::Mounted ? LogReadError::NoCard : LogReadError::Cancelled;
                 browse_results_.send(reply);
@@ -96,16 +118,20 @@ void BleLogStorage::run() {
                 auto& bulk = *browse_request.bulk;
                 if (browse_request.kind == BleLogBrowseKind::BulkNext)
                     reply.error = browser.readBulk(bulk,browse_request.bytes);
-                else if (browse_request.kind == BleLogBrowseKind::FileRead)
+                else if (browse_request.kind == BleLogBrowseKind::FileRead ||
+                         browse_request.kind == BleLogBrowseKind::FileStream)
                     reply.error = browser.openFile(browse_request,writer);
                 else {
                     bulk = {};
                     uint32_t offset = 0;
                     reply.error = geo_.locateBlock(bulk.block,offset,bulk.total_bytes,browse_request.latitude,
                                                     browse_request.longitude,drive_,*this);
-                    if (reply.error == LogReadError::None && bulk.total_bytes)
-                        reply.error = browser.openRange(geo_.mapPath(),offset,bulk.total_bytes,bulk,browse_request.bytes);
+                    if (reply.error == LogReadError::None && bulk.total_bytes) {
+                        reply.error = cancelled(session) ? LogReadError::Cancelled :
+                            browser.openRange(geo_.mapPath(),offset,bulk.total_bytes,bulk,browse_request.bytes);
+                    }
                 }
+                stream_session = browser.hasStream() ? session : Session{};
                 browse_results_.send(reply);
             } else if (browse_request.band) {
                 geo_.readRect(*browse_request.band,browse_request.rect,drive_,*this);
@@ -114,22 +140,23 @@ void BleLogStorage::run() {
                 geo_.read(*browse_request.geo,browse_request,drive_,*this);
                 browse_results_.send({});
             } else {
-                browsing = browser.begin(browse_request,writer);
-                if (!browsing) browse_results_.send(browser.result());
+                if (browser.begin(browse_request,writer)) browse_session = session;
+                else browse_results_.send(browser.result());
             }
         }
-        if (browsing && browser.step(writer,browse_cancelled_.load())) {
-            browsing = false;
+        if (browse_session && browser.step(writer,cancelled(browse_session))) {
+            stream_session = browser.hasStream() ? browse_session : Session{};
+            browse_session = {};
             browse_results_.send(browser.result());
         }
-        if (browsing) vTaskDelay(1);
+        if (browse_session) vTaskDelay(1);
     }
 }
 
-void BleRecorder::begin(unsigned flush_seconds, bool gps_available, const DatasetId& dataset, std::string_view language) {
+void BleRecorder::begin(unsigned flush_seconds, bool gps_available, const DatasetId& dataset, std::string_view language, ble::BleStack& stack, ble::NusService& nus) {
     view_.gps_available = gps_available;
     storage_.flushInterval(flush_seconds);
-    ready_ = storage_.begin(dataset,language);
+    ready_ = storage_.begin(dataset,language,stack,nus);
     if (!ready_) view_.card = CardState::Failed;
 }
 

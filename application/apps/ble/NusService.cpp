@@ -115,7 +115,9 @@ NusService::LinkInfo NusService::linkInfo(Session session) {
     const auto mtu = peer.getMTU();
     const auto payload = payloadForMtu(mtu);
     if (!payload) return {};
-    return {mtu,peer.getConnInterval(),peer.getConnLatency(),peer.getConnTimeout(),payload};
+    LinkInfo link{mtu,peer.getConnInterval(),peer.getConnLatency(),peer.getConnTimeout(),payload};
+    if (!server_->getPhy(handle,&link.tx_phy,&link.rx_phy)) link.tx_phy = link.rx_phy = 0;
+    return link;
 }
 
 size_t NusService::read(Session session, uint8_t* bytes, size_t capacity) {

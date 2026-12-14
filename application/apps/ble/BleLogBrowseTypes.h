@@ -30,14 +30,14 @@ struct BleGeoReply {
     enum class Error : uint8_t { Unavailable, TooLarge, Stale, NotFound, None } error = Error::Unavailable;
     uint8_t count = 0;
     // Dataset reply: title followed by dictionary IDs. Place reply: hierarchy names.
-    char text[1024];
+    char text[config::WordBookHierarchyBytes];
     char lines[2][config::PlaceCachedLineBytes];
 };
 
 inline constexpr unsigned BleRectMaxSide = 512;
 inline constexpr unsigned BleRectCells = 8 * 1024 / sizeof(uint32_t);
 inline constexpr unsigned BleRectChunkBytes = 252;
-inline constexpr uint16_t BleBulkChunkBytes = 4096;
+inline constexpr uint16_t BleBulkChunkBytes = BleRectCells * sizeof(uint32_t);
 
 struct BleRectRequest {
     int32_t latitude = 0, longitude = 0;
@@ -74,7 +74,7 @@ struct BleBulkTransfer {
     bool eof = false;
 };
 
-enum class BleLogBrowseKind : uint8_t { List, Point, GeoDataset, GeoPoint, GeoRegion, FileRead, GeoBlock, BulkNext };
+enum class BleLogBrowseKind : uint8_t { List, Point, GeoDataset, GeoPoint, GeoRegion, FileRead, GeoBlock, BulkNext, GeoLivePoint, FileStream, TransferList, TransferListNext };
 
 struct BleRegionRequest {
     DatasetId dataset{};
@@ -83,6 +83,8 @@ struct BleRegionRequest {
 };
 
 struct BleLogBrowseRequest {
+    uint32_t session = 0; // NUS subscription generation, or zero for file transfer.
+    uint32_t connection = 0; // Authenticated BLE connection generation.
     BleRectBand* band = nullptr;
     BleRectRequest rect{};
     BleGeoReply* geo = nullptr; // Borrowed until the Storage completion is consumed.
@@ -115,6 +117,7 @@ struct BleLogBrowseReply {
     LogReadError error = LogReadError::None;
     uint8_t count = 0;
     bool has_older = false;
+    uint32_t total = 0; // Entry count for the Adafruit directory stream.
 };
 
 } // namespace geoputer

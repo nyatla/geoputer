@@ -11,7 +11,11 @@ StartupDisplay readStartupDisplay() {
         case m5::board_t::board_M5Cardputer: display.board = "CARDPUTER"; break;
         default: break;
     }
-    if (systemClockUtcNow(display.utc)) display.source = systemClockSource();
+    const auto clock = readSystemClock();
+    if (clock.known()) {
+        display.utc = clock.utc_epoch_ms;
+        display.source = clock.source;
+    }
     display.offset_hours = localUtcOffsetHours();
     display.keyboard_ready = systemKeyboard.ready();
     return display;

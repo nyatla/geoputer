@@ -12,7 +12,7 @@ struct Resources {
     geoputer::DatasetIndexWorkspace memory;
     geoputer::DatasetIndexWork work{memory};
     geoputer::ReadFileSlots files;
-    geoputer::WordBookWorkspace words;
+    geoputer::GpsWordBookWorkspace words;
 };
 class Index:private Resources,public geoputer::DatasetIndex {
 public:
@@ -35,7 +35,7 @@ public:
         return result;
     }
     void search(const geoputer::PlaceRequest& request,geoputer::PlaceResult& result,
-                geoputer::BorrowedReadBuffer* reader,geoputer::WordBookWorkspace& scratch) {
+                geoputer::BorrowedReadBuffer* reader,geoputer::GpsWordBookWorkspace& scratch) {
         if (searchRegionInto(request,result,reader)) finishNameInto(result,reader,scratch);
     }
     geoputer::PlaceResult search(const geoputer::PlaceRequest& request) {

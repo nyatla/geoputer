@@ -12,16 +12,21 @@
   <main class="shell">
     <header class="top">
       <div class="brand"><span class="mark" aria-hidden="true">⌖</span><h1>Geoputer <span>Remote</span></h1></div>
+      <nav class="lang" aria-label="Language / 言語">
+        <button type="button" data-machml-locale="ja" aria-pressed="true">日本語</button>
+        <button type="button" data-machml-locale="en" aria-pressed="false">English</button>
+      </nav>
       <div class="connection">
         <span id="connection" role="status">未接続</span>
-        <button id="connect" class="primary">BLE接続</button>
-        <button id="open" class="primary" hidden>PIN入力済み・開く</button>
-        <button id="disconnect" hidden>切断</button>
+        <button id="sample" type="button"><ml-text ja="サンプルで試す" en="Try sample data">サンプルで試す</ml-text></button>
+        <button id="connect" class="primary"><ml-text ja="実機に接続" en="Connect a device">実機に接続</ml-text></button>
+        <button id="disconnect" type="button" hidden><span id="disconnect-text">切断</span></button>
       </div>
     </header>
+    <p class="requirements"><ml-text ja="実機接続にはWeb Bluetooth対応ブラウザーとNUS API 4対応ファームが必要です。公開版 v0.2.0 にはBLEモードがありません。" en="Device connection requires a Web Bluetooth browser and firmware with NUS API 4. The v0.2.0 release does not include BLE mode.">実機接続にはWeb Bluetooth対応ブラウザーとNUS API 4対応ファームが必要です。公開版 v0.2.0 にはBLEモードがありません。</ml-text></p>
     <p id="notice" class="notice" role="alert" hidden></p>
 
-    <section class="console" aria-label="Geoputer リモート画面">
+    <section class="console" aria-label="Geoputer リモート画面" data-aria-ja="Geoputer リモート画面" data-aria-en="Geoputer remote controls">
       <div class="statusbar">
         <span id="record-state">—</span>
         <time id="clock">--:--:--</time>
@@ -29,83 +34,89 @@
         <span id="battery">電池 —</span>
       </div>
 
-      <nav aria-label="画面切替" class="navigation">
+      <nav aria-label="画面切替" data-aria-ja="画面切替" data-aria-en="Screens" class="navigation">
         <button data-view="live" aria-current="page"><kbd>1</kbd> LIVE</button>
         <button data-view="map"><kbd>2</kbd> MAP</button>
         <button data-view="gps"><kbd>3</kbd> GPS</button>
         <button data-view="logs"><kbd>4</kbd> LOGS</button>
-        <button data-view="settings"><kbd>0</kbd> 設定</button>
+        <button data-view="settings"><kbd>0</kbd> <ml-text ja="設定" en="Settings">設定</ml-text></button>
       </nav>
 
-      <section id="live" class="screen" aria-label="現在地">
+      <section id="live" class="screen" aria-label="現在地" data-aria-ja="現在地" data-aria-en="Live position">
         <div class="place">
           <span id="live-context">GPS</span>
           <h2 id="live-place">端末を接続してください</h2>
         </div>
         <div id="live-values" class="values"></div>
-        <div class="activity"><span id="live-recording">記録 —</span><button type="button" data-go="gps">記録操作</button></div>
+        <div class="activity"><span id="live-recording">記録 —</span><button type="button" data-go="gps"><ml-text ja="記録操作" en="Recording controls">記録操作</ml-text></button></div>
       </section>
 
-      <section id="map" class="screen" aria-label="地図" hidden>
-        <div class="section-title"><h2>区域地図</h2><div class="buttons">
-          <label class="small-label">範囲 <select id="map-size"><option value="128">128セル</option><option value="192">192セル</option><option value="256">256セル</option></select></label>
-          <button id="map-refresh" disabled>現在地を読む</button>
+      <section id="map" class="screen" aria-label="地図" data-aria-ja="地図" data-aria-en="Map" hidden>
+        <div class="section-title"><h2><ml-text ja="区域地図" en="Area map">区域地図</ml-text></h2><div class="buttons">
+          <button id="map-zoom-out" type="button" aria-label="縮小" data-aria-ja="縮小" data-aria-en="Zoom out">−</button>
+          <button id="map-zoom-in" type="button" aria-label="拡大" data-aria-ja="拡大" data-aria-en="Zoom in">+</button>
+          <button id="map-follow" type="button" disabled><ml-text ja="現在地に戻る" en="Return to GPS">現在地に戻る</ml-text></button>
         </div></div>
         <div class="map-stage">
-          <canvas id="map-canvas" width="192" height="128" aria-label="現在地周辺の区域境界" hidden></canvas>
-          <p id="map-placeholder">測位と地図データを待っています</p>
+          <canvas id="map-canvas" aria-label="現在地周辺の区域境界" data-aria-ja="現在地周辺の区域境界" data-aria-en="Area boundaries around the current position" hidden></canvas>
+          <p id="map-placeholder"><ml-text ja="測位と地図データを待っています" en="Waiting for GPS and map data">測位と地図データを待っています</ml-text></p>
         </div>
         <p id="map-status" class="caption" role="status"></p>
         <p id="map-place" class="lookup" hidden></p>
       </section>
 
-      <section id="gps" class="screen" aria-label="GPSと記録" hidden>
-        <div class="section-title"><h2>GPS / LOGGER</h2><button id="refresh" disabled>状態を更新</button></div>
+      <section id="gps" class="screen" aria-label="GPSと記録" data-aria-ja="GPSと記録" data-aria-en="GPS and recording" hidden>
+        <div class="section-title"><h2>GPS / LOGGER</h2><button id="refresh" disabled><ml-text ja="状態を更新" en="Refresh">状態を更新</ml-text></button></div>
         <div id="gps-values" class="values"></div>
         <div id="log-values" class="values secondary"></div>
         <div class="buttons record-actions">
-          <button data-record="start" disabled class="primary">記録開始</button>
-          <button data-record="pause" disabled>一時停止</button>
-          <button data-record="resume" disabled>再開</button>
-          <button data-record="stop" disabled>停止</button>
+          <button data-record="start" disabled class="primary"><ml-text ja="記録開始" en="Start logging">記録開始</ml-text></button>
+          <button data-record="pause" disabled><ml-text ja="一時停止" en="Pause">一時停止</ml-text></button>
+          <button data-record="resume" disabled><ml-text ja="再開" en="Resume">再開</ml-text></button>
+          <button data-record="stop" disabled><ml-text ja="停止" en="Stop">停止</ml-text></button>
         </div>
       </section>
 
-      <section id="logs" class="screen" aria-label="保存ファイル" hidden>
-        <div class="section-title"><h2>保存ファイル</h2><div class="buttons">
-          <label class="small-label">フォルダ <select id="folder"><option value="logs">logs</option><option value="export">export</option></select></label>
-          <button id="list-refresh" disabled>一覧を読む</button>
+      <section id="logs" class="screen" aria-label="保存ファイル" data-aria-ja="保存ファイル" data-aria-en="Saved files" hidden>
+        <div class="section-title"><h2><ml-text ja="保存ファイル" en="Saved files">保存ファイル</ml-text></h2><div class="buttons">
+          <label class="small-label"><ml-text ja="フォルダ" en="Folder">フォルダ</ml-text> <select id="folder"><option value="logs">logs</option><option value="export">export</option></select></label>
+          <button id="list-refresh" disabled><ml-text ja="一覧を読む" en="Read files">一覧を読む</ml-text></button>
         </div></div>
         <ul id="file-list" class="files"></ul>
-        <div class="activity"><span id="file-status" role="status">SDのファイルを表示します</span><div class="buttons"><button id="list-prev" disabled>前へ</button><button id="list-next" disabled>次へ</button></div></div>
-        <section id="file-detail" class="subscreen" aria-label="ファイルの内容" hidden>
-          <div class="section-title"><h3 id="file-name"></h3><button id="download" disabled>ダウンロード</button></div>
+        <div class="activity"><span id="file-status" role="status"><ml-text ja="SDのファイルを表示します" en="Files on the SD card">SDのファイルを表示します</ml-text></span><div class="buttons"><button id="list-prev" disabled><ml-text ja="前へ" en="Previous">前へ</ml-text></button><button id="list-next" disabled><ml-text ja="次へ" en="Next">次へ</ml-text></button></div></div>
+        <section id="file-detail" class="subscreen" aria-label="ファイルの内容" data-aria-ja="ファイルの内容" data-aria-en="File details" hidden>
+          <div class="section-title"><h3 id="file-name"></h3><button id="download" disabled><ml-text ja="ダウンロード" en="Download">ダウンロード</ml-text></button></div>
           <div id="file-values" class="values secondary"></div>
           <div id="point-controls" class="buttons point-actions" hidden>
-            <button data-step="first">先頭</button><button data-step="-10">−10</button><button data-step="-1" aria-label="前の点">‹</button>
-            <form id="point-form"><label for="point-index" class="sr-only">点番号</label><input id="point-index" type="number" min="1" required><button>表示</button></form>
-            <button data-step="1" aria-label="次の点">›</button><button data-step="10">＋10</button><button data-step="last">末尾</button>
+            <button data-step="first"><ml-text ja="先頭" en="First">先頭</ml-text></button><button data-step="-10">−10</button><button data-step="-1" aria-label="前の点" data-aria-ja="前の点" data-aria-en="Previous point">‹</button>
+            <form id="point-form"><label for="point-index" class="sr-only"><ml-text ja="点番号" en="Point number">点番号</ml-text></label><input id="point-index" type="number" min="1" required><button><ml-text ja="表示" en="Show">表示</ml-text></button></form>
+            <button data-step="1" aria-label="次の点" data-aria-ja="次の点" data-aria-en="Next point">›</button><button data-step="10">＋10</button><button data-step="last"><ml-text ja="末尾" en="Last">末尾</ml-text></button>
           </div>
           <div id="point-values" class="values secondary" hidden></div>
           <div class="buttons" id="point-more" hidden>
-            <button id="point-lookup">地名を読む</button><button id="point-map">この点の地図</button>
-            <button id="play">再生</button>
+            <button id="point-lookup"><ml-text ja="地名を読む" en="Look up place">地名を読む</ml-text></button><button id="point-map"><ml-text ja="この点の地図" en="Show point on map">この点の地図</ml-text></button>
+            <button id="play"><ml-text ja="再生" en="Play">再生</ml-text></button>
           </div>
           <p id="point-place" class="lookup" hidden></p>
-          <div id="history-stage" class="map-stage smaller" hidden><canvas id="history-canvas" aria-label="記録点周辺の区域境界"></canvas></div>
+          <div id="history-controls" class="buttons" hidden>
+            <button id="history-zoom-out" type="button" aria-label="縮小" data-aria-ja="縮小" data-aria-en="Zoom out">−</button>
+            <button id="history-zoom-in" type="button" aria-label="拡大" data-aria-ja="拡大" data-aria-en="Zoom in">+</button>
+            <button id="history-follow" type="button"><ml-text ja="記録点に戻る" en="Return to point">記録点に戻る</ml-text></button>
+          </div>
+          <div id="history-stage" class="map-stage smaller" hidden><canvas id="history-canvas" aria-label="記録点周辺の区域境界" data-aria-ja="記録点周辺の区域境界" data-aria-en="Area boundaries around the recorded point"></canvas></div>
           <p id="history-status" class="caption" role="status" hidden></p>
         </section>
       </section>
 
-      <section id="settings" class="screen" aria-label="端末の設定と情報" hidden>
-        <div class="section-title"><h2>端末情報</h2><button id="settings-refresh" disabled>情報を読む</button></div>
+      <section id="settings" class="screen" aria-label="端末の設定と情報" data-aria-ja="端末の設定と情報" data-aria-en="Device settings and information" hidden>
+        <div class="section-title"><h2><ml-text ja="端末情報" en="Device information">端末情報</ml-text></h2><button id="settings-refresh" disabled><ml-text ja="情報を読む" en="Read settings">情報を読む</ml-text></button></div>
         <div id="device-values" class="values"></div>
-        <h3>動作設定</h3><div id="settings-values" class="values secondary"></div>
-        <h3>データセット</h3><div id="dataset-values" class="values secondary"></div>
-        <button id="reboot" disabled>端末を再起動</button>
+        <h3><ml-text ja="動作設定" en="Operation settings">動作設定</ml-text></h3><div id="settings-values" class="values secondary"></div>
+        <h3><ml-text ja="データセット" en="Mapset">データセット</ml-text></h3><div id="dataset-values" class="values secondary"></div>
+        <button id="reboot" disabled><ml-text ja="端末を再起動" en="Restart device">端末を再起動</ml-text></button>
       </section>
     </section>
-    <footer>Geoputer BLE Remote <span>NUS API 4</span></footer>
+    <footer><a id="project-home" href="../" hidden><ml-text ja="Geoputerの概要" en="Geoputer overview">Geoputerの概要</ml-text></a><span>NUS API 4</span></footer>
   </main>
 </body>
 </html>

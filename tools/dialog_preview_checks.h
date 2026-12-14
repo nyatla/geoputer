@@ -26,7 +26,7 @@ inline void renderAndCheckDialog(geoputer::GpsUiRenderer& renderer, geoputer::Gp
     renderer.draw(model);
     int top = 38, bottom = 102;
     if (model.dialog().kind() == DialogKind::FormatSd || model.dialog().kind() == DialogKind::ResetSettings ||
-        model.dialog().kind() == DialogKind::EnterUsbMode || model.dialog().kind() == DialogKind::ExitUsbMode) {
+        model.dialog().kind() == DialogKind::RestartSystem || model.dialog().kind() == DialogKind::ExitUsbMode) {
         top = 34; bottom = 106;
     } else if(model.dialog().kind()==DialogKind::GpsControl) {
         top=34;bottom=103;

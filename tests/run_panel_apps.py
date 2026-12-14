@@ -1,4 +1,4 @@
-"""Test the concrete USB and Wi-Fi application coordinators with queued peers."""
+"""Test USB and Wi-Fi application coordination and the BLE pairing controls."""
 from pathlib import Path
 import subprocess,tempfile
 r=Path(__file__).resolve().parents[1]
@@ -15,3 +15,8 @@ with tempfile.TemporaryDirectory(prefix='rgp-panel-apps-') as folder:
   str(r/'application/Settings.cpp'),
   '-o',str(clock)],check=True,timeout=120)
  subprocess.run([str(clock)],check=True,timeout=20)
+ ble=Path(folder)/'ble_settings'
+ subprocess.run([*flags,*[str(r/p) for p in ['tests/ble_settings_tests.cpp','application/apps/ble/BleUiModel.cpp',
+   'application/task/ui/LicenseText.cpp','application/Settings.cpp','application/BootMode.cpp']],'-o',str(ble)],check=True,timeout=120)
+ subprocess.run([str(ble)],check=True,timeout=20)
+ print("PASS: BLE system settings, independent restart and confirmed bond removal by address")

@@ -18,7 +18,7 @@ public:
     GpsApplication(UiFrameBuffer& frame, HardwareSerial& gps_uart)
         : sync_(results_), ui_(notifications_, results_, frame), storage_(notifications_, results_),
           gps_(gps_uart, notifications_, results_) {}
-    bool beginClock();
+    bool beginClock(bool usb_started);
     bool clockReady() const;
     bool beginMode();
     void runClockOnce();
@@ -57,7 +57,7 @@ private:
     void finishUiAction(uint32_t action_id,bool accepted);
     void applyStorage(const StorageSnapshot& state);
     bool operateStorage(const UiAction& action);
-    bool operateBootMode(const UiAction& action);
+    bool saveStartupSetting(const UiAction& action);
     void message(const char* value);
     void notifyResult(const char* text, ResultTone tone);
     void notifyError(const char* text) { notifyResult(text, ResultTone::Error); }
@@ -115,6 +115,7 @@ private:
     DisplayMode mode_ = DisplayMode::View;
     uint32_t storage_operation_id_ = 0;
     bool quiet_settings_save_ = false;
+    bool usb_started_ = true, usb_restart_notice_ = false;
     uint32_t browse_token_=0,browse_waiting_=0,browse_release_generation_=0;
     bool browse_cancel_=false,restart_pending_=false;
     uint32_t active_cpu_mhz_=0;

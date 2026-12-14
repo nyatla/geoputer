@@ -43,7 +43,7 @@ assert one("info")["id"] is None
 assert one("info")["result"]["capabilities"] == ["live", "settings_read"]
 assert "ble" not in one("info")["result"]
 assert one("large_mtu")["result"]["ble"] == {
-    "mtu": 247, "payload": 244, "period": 30000, "latency": 0, "timeout": 4000,
+    "mtu": 247, "payload": 244, "period": 30000, "latency": 0, "timeout": 4000, "txphy": 2, "rxphy": 1,
 }
 assert one("default_mtu")["result"]["ble"] == {
     "mtu": 23, "payload": 20, "period": 22500, "latency": 2, "timeout": 3000,
@@ -205,6 +205,9 @@ chunks, final = chunks_and_final(payload)
 assert b"".join(chunks) == bytes.fromhex("ff ff 07 00 00 00 01 08 07 00 00 00 00 02 0a 00 00 00")
 assert final["result"] == {"cells":512*133}
 print("PASS: one geo.rect binary, RLE across bands and maximum run length")
+assert not messages["rect_disconnect_pending"] and not messages["rect_disconnected"]
+assert "geo_rect" in one("rect_connect_while_draining")["result"]["capabilities"]
+print("PASS: rectangle session cancellation, reconnection with pending Storage loan and stale reply isolation")
 
 assert not messages["rect_mtu_255_start"]
 header, payload = split_binary("rect_mtu_255_wire")
@@ -233,8 +236,8 @@ assert not messages["file_pending"]
 header, payload = split_binary("file_wire")
 assert header == {"id": 50, "params": {"index": 0, "binary": {"mode": "single"}}}
 chunks, final = chunks_and_final(payload)
-assert chunks == [bytes([10])*4096, bytes([35])*4094]
-assert final["id"] == 50 and final["result"] == {"bytes": 8190, "eof": True}
+assert chunks == [bytes([10])*8192, bytes([35])*8190]
+assert final["id"] == 50 and final["result"] == {"bytes": 16382, "eof": True}
 assert one("file_eof")["result"] == {"bytes": 0, "eof": True}
 assert one("file_error")["error"]["data"]["reason"] == "stale_state"
 assert one("file_path_refused")["error"]["code"] == -32602
@@ -248,7 +251,7 @@ assert chunks == [bytes([0x88])*12]
 assert final["result"] == {"status": "ok", "bytes": 12, "dataset": {"id": "test-map", "rev": 3}}
 assert one("block_outside")["result"]["status"] == "out_of_coverage"
 assert one("block_overlap")["error"]["data"]["reason"] == "unsupported"
-assert split_binary("file_cut_off")[1] == (4096).to_bytes(2,"little") + bytes([10])*4096
+assert split_binary("file_cut_off")[1] == (8192).to_bytes(2,"little") + bytes([10])*8192
 assert one("file_reconnect")["result"]["major"] == 4
 print("PASS: export list, multipart file range, GLC block and mid-stream disconnect")
 

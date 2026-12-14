@@ -38,65 +38,72 @@ void ui() {
         for (unsigned n=0;n<SettingsSystemRow;++n) model.keyPressed(UiKey::Down,n+2);
         model.keyPressed(UiKey::Enter,20);
     };
-    auto stageUsb = [&](GpsUiModel& model) {
-        openMode(model);
-        check(model.snapshot().page == SettingsPage::System && !model.confirming(), "System opens a submenu");
-        model.keyPressed(UiKey::Right,22);
-        check(model.editDirty() && model.editValue() == 1 && !model.systemUsbMode(), "mode changes directly and stays local until confirmed");
-        model.keyPressed(UiKey::Down,23);
-        check(model.systemUsbMode() && !model.editDirty() && model.snapshot().selected_setting==1 && model.snapshot().action.kind == ActionKind::None,
-              "moving from mode confirms the local candidate without persisting or rebooting");
-        model.keyPressed(UiKey::Enter,25);
-        check(!model.editing() && model.snapshot().action.kind == ActionKind::None, "GPS source remains read-only");
-        model.keyPressed(UiKey::Down,26);
+    auto selectRestart = [&](GpsUiModel& model) {
+        while (model.snapshot().selected_setting < SystemRestartRow)
+            model.keyPressed(UiKey::Down,25+model.snapshot().selected_setting);
     };
     GpsUiModel draft; openMode(draft);
-    draft.keyPressed(UiKey::Enter,21); draft.keyPressed(UiKey::Right,22); draft.keyPressed(UiKey::Escape,23);
-    check(!draft.systemUsbMode() && !draft.editing(), "Escape discards the mode preview");
-    draft.keyPressed(UiKey::Down,24); draft.keyPressed(UiKey::Down,25); draft.keyPressed(UiKey::Enter,26);
-    check(!draft.confirming(), "unchanged mode cannot save and restart");
-    draft.keyPressed(UiKey::Escape,27);
+    draft.keyPressed(UiKey::Right,22);
+    check(draft.editDirty() && draft.systemSettingValue(SystemBootModeRow)==1,
+          "mode changes remain local until confirmed");
+    draft.keyPressed(UiKey::Escape,23);
+    check(!draft.systemSettingValue(SystemBootModeRow) && !draft.editing(), "Escape discards the preview");
+    selectRestart(draft);
+    draft.keyPressed(UiKey::Enter,29);
+    check(draft.dialog().kind()==DialogKind::RestartSystem && !draft.confirmChoice(),
+          "restart alone is available with no changes and defaults to Cancel");
+    draft.keyPressed(UiKey::Enter,30);
+    draft.keyPressed(UiKey::Escape,31);
     check(draft.snapshot().page==SettingsPage::Root && draft.snapshot().selected_setting==SettingsSystemRow,
           "System back preserves the root selection");
-    GpsUiModel model; stageUsb(model); model.keyPressed(UiKey::Enter,28);
-    check(model.dialog().kind() == DialogKind::EnterUsbMode && !model.confirmChoice(), "Save opens a Cancel-default dialog");
+
+    GpsUiModel model; openMode(model);
+    model.keyPressed(UiKey::Right,22);
+    model.keyPressed(UiKey::Down,23);
+    auto action=model.snapshot().action;
+    check(action.kind==ActionKind::SaveBootMode && action.system_value==static_cast<uint8_t>(BootMode::UsbStorage) &&
+          model.snapshot().selected_setting==SystemGpsSourceRow && !model.confirming(),
+          "leaving the mode row saves independently of restart");
+    data.boot_mode=BootMode::UsbStorage;
+    model.updateContent({DisplayMode::View,1,data,action.action_id,ActionResult::Applied});
+    model.keyPressed(UiKey::Down,24);
+    model.keyPressed(UiKey::Right,25);
+    model.keyPressed(UiKey::Enter,26);
+    action=model.snapshot().action;
+    check(action.kind==ActionKind::SaveBlePhy && action.system_value==static_cast<uint8_t>(BlePhy::TwoM),
+          "PHY is saved from System using Enter");
+    model.updateContent({DisplayMode::View,1,data,action.action_id,ActionResult::Rejected});
+    check(model.systemSettingValue(SystemBlePhyRow)==static_cast<uint8_t>(BlePhy::OneM), "rejected PHY save retains value");
+    selectRestart(model);
     model.keyPressed(UiKey::Enter,29);
-    check(model.snapshot().action.kind == ActionKind::None && model.systemUsbMode(), "cancelling confirmation retains the draft without reboot");
-    model.keyPressed(UiKey::Enter,30); model.keyPressed(UiKey::Right,31); model.keyPressed(UiKey::Enter,32);
-    check(model.snapshot().action.kind == ActionKind::Storage && model.snapshot().action.confirmed &&
-          model.snapshot().action.storage_operation == StorageOperation::EnterUsbMode, "confirmed Save asks Storage to persist boot mode");
-    const auto accepted=model.snapshot().action;
-    data.storage.busy=true;data.storage.operation=StorageOperation::EnterUsbMode;
-    model.updateContent({DisplayMode::View,1,data,accepted.action_id,ActionResult::Applied});
-    model.keyPressed(UiKey::Escape,33);model.keyPressed(UiKey::Enter,34);model.tick(35);model.tick(100000);
-    check(model.snapshot().page==SettingsPage::System && model.snapshot().action.kind==ActionKind::None && !model.confirming(),
-          "accepted mode change blocks navigation and sleep until completion");
-    data.storage.busy=false;data.storage.operation=StorageOperation::None;
-    model.updateContent({DisplayMode::View,1,data,0,ActionResult::None});model.keyPressed(UiKey::Enter,100001);
-    check(model.confirming(),"save failure or rejection permits retry without restarting");
+    check(model.dialog().kind()==DialogKind::RestartSystem, "restart after save opens a separate dialog");
     data.recording.state=RecordingState::Recording;
     model.updateContent({DisplayMode::View,1,data,0,ActionResult::None});
-    check(!model.dialog().actionEnabled(),"a changed prerequisite disables an open confirmation");
-    model.keyPressed(UiKey::Right,100002);model.keyPressed(UiKey::Enter,100003);
-    check(model.snapshot().action.kind==ActionKind::None,"disabled confirmation cannot request mode switch");
+    check(!model.dialog().actionEnabled(), "recording disables an open restart confirmation");
+    model.keyPressed(UiKey::Right,30); model.keyPressed(UiKey::Enter,31);
+    check(model.snapshot().action.kind==ActionKind::None, "disabled dialog cannot request restart");
     for (auto state : {RecordingState::Recording,RecordingState::Paused,RecordingState::Starting}) {
-        data.recording.state = state; GpsUiModel blocked; stageUsb(blocked);
+        data.recording.state=state; GpsUiModel blocked; openMode(blocked); selectRestart(blocked);
         blocked.keyPressed(UiKey::Enter,30);
-        check(!blocked.confirming() && blocked.snapshot().action.kind == ActionKind::None, "recording, paused and starting block Save");
+        check(!blocked.confirming(), "recording, paused and starting block Restart");
     }
-    data.recording.state = RecordingState::Stopped;
-    data.storage.log.closing = true; check(!usbEntryAllowed(data), "closing session blocks entry"); data.storage.log.closing = false;
-    data.storage.log.buffered = 1; check(!usbEntryAllowed(data), "unsaved ring records block entry"); data.storage.log.buffered = 0;
-    data.storage.log.open = true; check(!usbEntryAllowed(data), "retained session blocks entry"); data.storage.log.open = false;
-    data.recording.pending = true; check(!usbEntryAllowed(data), "pending App sample blocks entry"); data.recording.pending = false;
-    data.storage.busy = true; check(!usbEntryAllowed(data), "storage busy blocks entry"); data.storage.busy = false;
-    data.editDatasets().loading = true; check(!usbEntryAllowed(data), "dataset read blocks entry"); data.editDatasets().loading = false;
+    data.recording.state=RecordingState::Stopped;
+    data.storage.log.closing=true; check(!systemRestartAllowed(data),"closing blocks restart"); data.storage.log.closing=false;
+    data.storage.log.buffered=1; check(!systemRestartAllowed(data),"buffered points block restart"); data.storage.log.buffered=0;
+    data.storage.log.open=true; check(!systemRestartAllowed(data),"retained session blocks restart"); data.storage.log.open=false;
+    data.recording.pending=true; check(!systemRestartAllowed(data),"pending sample blocks restart"); data.recording.pending=false;
+    data.storage.busy=true; check(!systemRestartAllowed(data),"storage job blocks restart"); data.storage.busy=false;
+    data.editDatasets().loading=true; check(!systemRestartAllowed(data),"dataset read blocks restart"); data.editDatasets().loading=false;
     data.storage.settings_state=SettingsState::Unavailable;
-    GpsUiModel noNvs; stageUsb(noNvs);noNvs.keyPressed(UiKey::Enter,30);
-    check(!noNvs.confirming(),"known NVS unavailability blocks Save");
-    data.storage.settings_state=SettingsState::Loaded;
-    GpsUiModel leave; stageUsb(leave);leave.keyPressed(UiKey::Escape,30);leave.keyPressed(UiKey::Enter,31);
-    check(!leave.systemUsbMode(),"leaving System discards unsaved draft");
+    model.updateContent({DisplayMode::View,1,data,0,ActionResult::None});
+    model.keyPressed(UiKey::Enter,32); model.keyPressed(UiKey::Right,33); model.keyPressed(UiKey::Enter,34);
+    action=model.snapshot().action;
+    check(action.kind==ActionKind::RestartSystem && action.confirmed,"restart uses saved settings without requiring NVS writes");
+    data.restarting=true;
+    model.updateContent({DisplayMode::View,1,data,action.action_id,ActionResult::Applied});
+    model.keyPressed(UiKey::Escape,35); model.tick(100000);
+    check(model.snapshot().page==SettingsPage::System && model.snapshot().action.kind==ActionKind::None,
+          "accepted restart blocks navigation and sleep until reset");
     UsbUiModel usb; usb.update(UsbUiData{},0);
     UsbUiData clock_wait{};
     clock_wait.clock.required=true;
@@ -116,8 +123,6 @@ void ui() {
           gated.action().clock.time.year==2026,
           "USB manual clock input is sent to the application");
     check(!usb.confirming() && usb.usbPage()==UsbPage::Menu, "USB boot shows menu independent of GIS");
-    usb.tick(2); usb.tick(100000);
-    check(usb.action().kind == UsbActionKind::None && !usb.confirming(), "USB menu never sleeps automatically");
     for (auto key : {UiKey::OpenGpsLogger,UiKey::OpenSettings,UiKey::OpenLogs,UiKey::Other,UiKey::DeleteLog}) usb.key(key);
     check(usb.action().kind == UsbActionKind::None, "normal shortcuts cannot leave the USB screen");
     usb.key(UiKey::Escape); usb.key(UiKey::Right); usb.key(UiKey::Enter);

@@ -19,21 +19,17 @@ const char* settingsRootLabel(UiLanguage language, unsigned row) {
         {"バージョン情報", "About"}, {"ライセンス情報", "Licenses"}};
     return at(language, values, row);
 }
-const char* settingsModeValue(UiLanguage language, uint8_t usb) {
-    return usb==3 ? "BLE" : usb==2 ? "Wi-Fi" : usb ? "USB" : language == UiLanguage::Japanese ? "GPSロガー" : "GPS logger";
+const char* settingsModeValue(UiLanguage language, uint8_t mode) {
+    static const Translation modes[] = {
+        {"GPSロガー", "GPS Logger"}, {"USBマスストレージ", "USB Mass Storage"},
+        {"Wi-Fiファイル管理", "Wi-Fi File Manager"}, {"BLEリモート操作", "BLE Remote Control"}
+    };
+    return at(language, modes, mode);
 }
 const char* settingsSystemLabel(UiLanguage language, unsigned row) {
     static const Translation values[] = {{"モード", "Mode"}, {"GPS接続", "GPS source"},
-        {"保存して再起動", "Save and restart"}, {"初期化", "Reset"}};
+        {"BLE PHY", "BLE PHY"}, {"再起動", "Restart"}, {"初期化", "Reset"}};
     return at(language, values, row);
-}
-const char* systemModeBlockText(const UiData& data, bool changed, UiLanguage language) {
-    const bool ja = language == UiLanguage::Japanese;
-    if (!loggerStopped(data.recording, data.storage.log)) return ja ? "先に記録を停止" : "Stop logger first";
-    if (data.storage.busy || data.datasets().loading || data.datasets().applying) return ja ? "処理中です" : "Storage busy";
-    if (data.storage.settings_state == SettingsState::Unavailable) return ja ? "設定を保存できません" : "Settings unavailable";
-    if (!changed) return ja ? "変更はありません" : "No changes";
-    return "";
 }
 const char* settingsOperationLabel(UiLanguage language, unsigned row) {
     static const Translation values[] = {{"表示言語", "Language"}, {"記録間隔", "Log interval"},
@@ -73,7 +69,8 @@ const char* settingsMessage(UiLanguage language, const char* message) {
         {"SD操作が不正です", "INVALID SD OPERATION"}, {"設定を保存できません", "SETTINGS SAVE REJECTED"},
         {"SD操作を開始できません", "SD OPERATION REJECTED"}, {"設定を保存中", "SAVING SETTINGS..."},
         {"SD処理中", "SD WORKING..."}, {"ストレージ使用不可", "STORAGE UNAVAILABLE"},
-        {"動作モード変更失敗", "MODE SWITCH FAILED"}, {"動作モード切替不可", "MODE SWITCH REJECTED"},
+        {"再起動後に有効になります", "Takes effect after restart"},
+        {"USBシリアルの変更は\n再起動後に有効になります", "USB serial changes\ntake effect after restart"},
         {"SDの準備に失敗しました", "SD SETUP FAILED"}, {"GPSを利用できません", "GPS UNAVAILABLE"},
         {"GPS時刻を取得できません", "GPS TIMEOUT"}, {"タイムゾーンを保存できません", "TIME ZONE SAVE FAILED"},
         {"時刻の入力候補を保存できません", "CLOCK PRESET NOT SAVED"}, {"日時を確認してください", "INVALID TIME"},

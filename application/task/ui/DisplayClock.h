@@ -10,11 +10,13 @@ namespace geoputer {
 class DisplayClock {
 public:
     bool known() const { return known_; }
+    bool showSyncWarning() const { return known_ && !gps_synchronized_; }
     uint64_t utc() const { return utc_epoch_ms_; }
     void setOffsetHours(int8_t hours) { utc_offset_hours_ = hours; }
 
-    void setUtc(bool known, uint64_t utc_epoch_ms) {
+    void setUtc(bool known, uint64_t utc_epoch_ms, bool gps_synchronized = true) {
         known_ = known && utc_epoch_ms != UINT64_MAX;
+        gps_synchronized_ = gps_synchronized;
         utc_epoch_ms_ = known_ ? utc_epoch_ms : 0;
     }
 
@@ -36,6 +38,7 @@ public:
 private:
     uint64_t utc_epoch_ms_ = 0;
     bool known_ = false;
+    bool gps_synchronized_ = false;
     int8_t utc_offset_hours_ = 9;
 };
 

@@ -35,7 +35,7 @@ public:
     void setObserver(StorageObserver* observer) { observer_ = observer; }
     // True means the region is ready and a Wordbook miss still needs to be read.
     bool searchRegionInto(const PlaceRequest& request,PlaceResult& result,BorrowedReadBuffer* work);
-    void finishNameInto(PlaceResult& result,BorrowedReadBuffer* work,WordBookWorkspace& scratch);
+    void finishNameInto(PlaceResult& result,BorrowedReadBuffer* work,GpsWordBookWorkspace& scratch);
     void configure(std::string_view id,std::string_view language = ""); // Empty ID disables lookup.
     void setDrive(uint8_t drive) { drive_=drive; }
     std::string_view mapFilename() const { return selected_.ready() ? selected_.map_name : ""; }
@@ -60,7 +60,7 @@ private:
     std::optional<FileReadSource> map_source_,index_source_,book_source_;
     std::optional<CachedMapReader> map_;
     std::optional<DiskIndexedWordBookReader> wordbook_;
-    WordBookCache wordbook_cache_;
+    WordBookCache<config::GpsWordBookCacheBytes> wordbook_cache_;
     StorageObserver* observer_ = nullptr;
     ReadFileSlots* files_=nullptr;
     // One deterministic cell observation; the full-resolution plane remains shared.

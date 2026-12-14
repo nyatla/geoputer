@@ -1,71 +1,77 @@
 #include <algorithm>
-#include <cstdio>
-#include <cstring>
+#include <deque>
 #include <stdexcept>
-#include <vector>
+#include <string>
 #include "task/storage/galuchat/WordBookCache.h"
 
 using namespace geoputer;
 namespace {
 void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 
-void names(uint32_t code, char (&lines)[2][config::PlaceCachedLineBytes]) {
-    std::memset(lines, 0, sizeof(lines));
-    std::snprintf(lines[0], sizeof(lines[0]), "県%lu", static_cast<unsigned long>(code));
-    std::snprintf(lines[1], sizeof(lines[1]), "市%lu", static_cast<unsigned long>(code));
+std::string text(size_t bytes,char letter) {
+    std::string value(bytes,letter);
+    value.back() = '\0';
+    return value;
 }
 }  // namespace
 
 void testWordBookCache() {
-    WordBookCache cache;
-    char input[2][config::PlaceCachedLineBytes], output[2][config::PlaceCachedLineBytes]{};
-    check(!cache.find(1, output) && cache.stats().entries == 0, "empty name cache misses");
-    names(1, input);
-    cache.remember(0, input);
-    check(!cache.find(0, output) && !cache.stats().entries, "region zero never enters the name cache");
-    cache.remember(1, input);
-    input[0][0] = 'X';
-    check(cache.find(1, output) && std::strcmp(output[0], "県1") == 0, "cache owns its UTF-8 name copy");
-    output[0][0] = 'Y';
-    check(cache.find(1, output) && std::strcmp(output[0], "県1") == 0, "returned names cannot mutate the cached entry");
-
+    WordBookCache<config::GpsWordBookCacheBytes> cache;
+    char input[] = "県\0市";
+    const WordBookNames hierarchy{{input,sizeof(input)},2};
+    check(!cache.find(1) && cache.stats().entries == 0, "empty name cache misses");
+    cache.remember(0,hierarchy);
+    check(!cache.find(0) && !cache.stats().entries, "region zero never enters the name cache");
+    cache.remember(UINT32_MAX,hierarchy);
+    input[0] = 'X';
+    const auto stored = cache.find(UINT32_MAX);
+    check(stored && stored.depth == 2 && stored.text == std::string_view("県\0市",sizeof(input)),
+          "cache owns both levels and preserves an unsigned 32-bit code");
     cache.clear();
-    for (uint32_t code = 1; code <= 16; ++code) {
-        names(code, input);
-        cache.remember(code, input);
-    }
-    check(cache.stats().entries == 16 && cache.find(1, output), "all sixteen entries fit and an old entry can be reused");
-    names(17, input); cache.remember(17, input);
-    check(!cache.find(2, output) && cache.find(1, output), "seventeenth entry evicts least recently used, not oldest inserted");
-    names(99, input); cache.remember(1, input);
-    check(cache.stats().entries == 16 && cache.find(1, output) && std::strcmp(output[0], "県99") == 0,
-          "replacing an existing code updates its names without allocating another slot");
-    check(cache.find(3, output), "updating an existing entry does not evict a different code");
-    names(UINT32_MAX, input); cache.remember(UINT32_MAX, input);
-    check(cache.find(UINT32_MAX, output) && std::strcmp(output[0], input[0]) == 0, "full unsigned 32-bit region code survives");
+    check(!cache.stats().entries && !cache.stats().hits && !cache.stats().misses && !cache.stats().bytes &&
+          !cache.find(UINT32_MAX),"dataset reset drops cached names and statistics");
 
+    WordBookCache<64> small;
+    const auto old = text(12,'A'), second = text(9,'B'), third = text(5,'C');
+    small.remember(1,{old,1});
+    small.remember(2,{second,1});
+    check(bool(small.find(1)),"an old entry is accessible before eviction");
+    small.remember(3,{third,1});
+    check(!small.find(1) && small.find(2).text == second && small.find(3).text == third &&
+          small.stats().entries == 2,"evict the first record and compact without losing the second");
+
+    const auto longest = text(config::WordBookHierarchyBytes,'L');
+    const auto oversize = text(config::WordBookHierarchyBytes+1,'X');
+    cache.remember(1,{longest,1});
+    cache.remember(2,{oversize,1});
+    check(cache.find(1).text == longest && !cache.find(2),
+          "the full-length hierarchy fits and oversize insertions preserve existing data");
     cache.clear();
-    check(!cache.stats().entries && !cache.stats().hits && !cache.stats().misses && !cache.find(1, output),
-          "dataset reset drops cached names and statistics");
 
-    // Compare long mixed access sequences with a separate list-based LRU model.
-    std::vector<uint32_t> recent;
+    // Compare mixed variable-length accesses with an independent FIFO model.
+    std::deque<std::pair<uint32_t,std::string>> recent;
+    size_t occupied = 0;
     uint32_t random = 0x93a7812u;
-    for (unsigned iteration = 0; iteration < 10000; ++iteration) {
+    for (unsigned iteration=0; iteration<10000; ++iteration) {
         random = random * 1664525u + 1013904223u;
-        const uint32_t code = random % 29u + 1;
-        const auto found = std::find(recent.begin(), recent.end(), code);
-        const bool expected = found != recent.end();
-        check(cache.find(code, output) == expected, "name-cache eviction agrees with reference LRU");
-        names(code, input);
-        if (expected) {
-            check(std::memcmp(input, output, sizeof(input)) == 0, "mixed hits keep the correct complete two-row display");
-            recent.erase(found);
+        const uint32_t code = random % 71u + 1;
+        const auto expected = std::find_if(recent.begin(),recent.end(),[=](const auto& item) { return item.first==code; });
+        const auto found = cache.find(code);
+        check(bool(found) == (expected!=recent.end()),"name-cache eviction agrees with reference FIFO");
+        if (found) {
+            check(found.depth == 1 && found.text == expected->second,"cached payload survives compaction byte-for-byte");
         } else {
-            cache.remember(code, input);
-            if (recent.size() == 16) recent.pop_back();
+            const auto value = text((random >> 16)%174+1,'A'+code%26);
+            const auto length = value.size()+8;
+            while (occupied + length > cache.DataCapacity) {
+                occupied -= recent.front().second.size()+8;
+                recent.pop_front();
+            }
+            cache.remember(code,{value,1});
+            recent.emplace_back(code,value);
+            occupied += length;
         }
-        recent.insert(recent.begin(), code);
-        check(cache.stats().entries == recent.size(), "cache capacity remains bounded during long operation");
+        check(cache.stats().entries == recent.size() && cache.stats().bytes == occupied,
+              "cache stays within its byte budget");
     }
 }

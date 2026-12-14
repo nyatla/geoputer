@@ -55,7 +55,7 @@ void SettingsScreen::guide(const GpsUiModel& model, UiKeyGuide& guide) {
             guide.horizontal=settings.page==SettingsPage::Clock ? ClockEditor::editable(model.selection_) : editableSettingChoices(model)>1;
             guide.left=guide.right=guide.horizontal;
         }
-        if(model.editDirty() && model.data_.storage.busy && settings.page!=SettingsPage::System)
+        if(model.editDirty() && model.data_.storage.busy)
             guide.up=guide.down=false;
     }
     if(settings.page==SettingsPage::Clock &&
@@ -95,9 +95,9 @@ void SettingsScreen::appendEnter(const GpsUiModel& model, UiShortcutGuide& row, 
         case SettingsPage::DatasetDetail:return;
         case SettingsPage::DatasetIndex:enabled=!model.data_.datasets().applying && !model.data_.storage.busy;break;
         case SettingsPage::System:
-            if(model.selection_==0 && !model.editDirty())return;
-            if(model.selection_!=0 && model.selection_!=2 && model.selection_!=SettingsSystemResetRow)return;
-            enabled=systemSettingEnabled(model.data_,settings.usb_mode,model.selection_);
+            if(systemSettingChoices(model.selection_) && !model.editDirty())return;
+            if(model.selection_==SystemGpsSourceRow)return;
+            enabled=systemSettingEnabled(model.data_,model.selection_);
             break;
         case SettingsPage::Operation:
             if(model.selection_!=OperationRowCount-1 && !model.editDirty())return;
@@ -139,7 +139,7 @@ unsigned SettingsScreen::editableSettingChoices(const GpsUiModel& model) {
             return operationSettingEnabled(model.data_,model.selection_) && model.selection_<OperationRowCount-1?
                 settingChoices(operationSettingIndex(model.selection_)):0;
         case SettingsPage::System:
-            return model.selection_==0 && systemSettingEnabled(model.data_,settings.usb_mode,model.selection_)?4:0;
+            return systemSettingEnabled(model.data_,model.selection_) ? systemSettingChoices(model.selection_) : 0;
         case SettingsPage::Alarm:
             return alarmSettingEnabled(model.data_,model.selection_)?alarmChoices(model.selection_):0;
         default:return 0;
@@ -170,8 +170,11 @@ bool SettingsScreen::commitSettingEdit(GpsUiModel& model) {
             if(!sameSettings(value,model.data_.settings)) {
                 model.action(ActionKind::SaveSettings);model.action_.settings=value;
             }
-        } else if(settings.page==SettingsPage::System)settings.usb_mode=settings.edit_value;
-        // Dataset language is a local candidate. Apply still owns persistence/restart.
+        } else if(settings.page==SettingsPage::System) {
+            if(!systemSettingEnabled(model.data_,model.selection_))return false;
+            model.action(model.selection_==SystemBootModeRow ? ActionKind::SaveBootMode : ActionKind::SaveBlePhy);
+            model.action_.system_value=settings.edit_value;
+        }
     }
     settings.editing=false;model.changed();return true;
 }
@@ -391,7 +394,7 @@ void SettingsScreen::keyPressed(GpsUiModel& model, UiKey key) {
         const auto count=editableSettingChoices(model);
         if(count>1) {
             if(!edit.editing) {
-                edit.edit_original=edit.page==SettingsPage::System?edit.usb_mode:
+                edit.edit_original=edit.page==SettingsPage::System?model.systemSettingValue(model.selection_):
                     edit.page==SettingsPage::Alarm?alarmValue(model.data_.settings.alert,model.selection_):
                     settingValue(model.data_.settings,operationSettingIndex(model.selection_));
                 edit.edit_value=edit.edit_original;
@@ -416,13 +419,13 @@ void SettingsScreen::keyPressed(GpsUiModel& model, UiKey key) {
     }
     if (edit.page == SettingsPage::System) {
         if (key == UiKey::Escape) {
-            edit.usb_mode = false; edit.page = SettingsPage::Root; model.selection_ = SettingsSystemRow; model.changed();
+            edit.page = SettingsPage::Root; model.selection_ = SettingsSystemRow; model.changed();
         } else if (key == UiKey::Up) { --model.selection_; model.changed(); }
         else if (key == UiKey::Down) { ++model.selection_; model.changed(); }
-        else if (key == UiKey::Enter && systemSettingEnabled(model.data_,edit.usb_mode,model.selection_)) {
-            if (model.selection_ == 2) {
-                model.dialog_.open(edit.usb_mode==3?DialogKind::EnterBleMode:
-                                   edit.usb_mode==2?DialogKind::EnterWifiMode:DialogKind::EnterUsbMode); model.changed();
+        else if (key == UiKey::Enter && systemSettingEnabled(model.data_,model.selection_)) {
+            if (model.selection_ == SystemRestartRow) {
+                model.dialog_.open(DialogKind::RestartSystem);
+                model.changed();
             } else if (model.selection_ == SettingsSystemResetRow) {
                 edit.page = SettingsPage::Reset; model.selection_ = 0; model.changed();
             }
@@ -457,7 +460,7 @@ void SettingsScreen::keyPressed(GpsUiModel& model, UiKey key) {
     if (edit.page == SettingsPage::Root) {
         switch (static_cast<SettingsRootItem>(model.selection_)) {
             case SettingsRootItem::Operation: edit.page = SettingsPage::Operation; break;
-            case SettingsRootItem::System: edit.page = SettingsPage::System; edit.usb_mode = false; break;
+            case SettingsRootItem::System: edit.page = SettingsPage::System; break;
             case SettingsRootItem::Dataset:
                 if(model.data_.storage.busy || model.data_.datasets().applying)return;
                 edit.dataset={};edit.page=SettingsPage::DatasetList;model.selection_=0;

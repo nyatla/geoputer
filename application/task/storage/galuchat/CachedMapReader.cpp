@@ -47,6 +47,13 @@ uint32_t CachedMapReader::readGridPoint(int x,int y,BorrowedReadBuffer* work) {
     else rebuild(x, y,work);
     return cachedCode(x,y);
 }
+uint32_t CachedMapReader::readGridPointWithoutRefill(int x,int y,BorrowedReadBuffer* work) const {
+    if (contains(x,y)) return cachedCode(x,y);
+    uint32_t code = 0;
+    reader_.readRect({x,y,1,1},&code,work);
+    return code;
+}
+
 uint32_t CachedMapReader::cachedCode(int x,int y) const {
     const size_t offset = static_cast<size_t>(y - stats_.bounds.y) * side_ + (x - stats_.bounds.x);
     return pixels_[offset];

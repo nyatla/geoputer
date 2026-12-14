@@ -15,6 +15,7 @@ public:
     virtual void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) {}
     virtual uint32_t onPassKeyDisplay() { return 0; }
     virtual void onAuthenticationComplete(NimBLEConnInfo&) {}
+    virtual void onPhyUpdate(NimBLEConnInfo&, uint8_t, uint8_t) {}
 };
 class NimBLECharacteristicCallbacks {
 public:

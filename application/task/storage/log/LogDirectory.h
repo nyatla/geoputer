@@ -13,6 +13,7 @@ class LogDirectory {
 public:
     explicit LogDirectory(std::string_view root=config::LogDirectory):root_(root) {}
     bool valid()const {return TemporaryPath::fits({root_});}
+    std::string_view root()const {return root_;}
     bool fits(std::string_view name)const {return TemporaryPath::fits({root_,"/",name});}
     TemporaryPath path(std::string_view name)const {return TemporaryPath({root_,"/",name});}
     [[gnu::noinline]] DIR* open()const {return opendir(TemporaryPath(root_).c_str());}

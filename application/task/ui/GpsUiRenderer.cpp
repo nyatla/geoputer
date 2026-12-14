@@ -105,11 +105,14 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
             detail = settingsLabel(language, SettingsLabel::KeepSd);
             accept = settingsLabel(language, SettingsLabel::Confirm);
             break;
-        case DialogKind::EnterWifiMode:
-        case DialogKind::EnterBleMode:
-        case DialogKind::EnterUsbMode:
-            title = japanese ? "保存して再起動？" : "Save and restart?";
-            detail = dialog.actionEnabled() ? (dialog.kind()==DialogKind::EnterBleMode?"BLE":dialog.kind()==DialogKind::EnterWifiMode?"Wi-Fi":"USB") : systemModeBlockText(model.data(), model.systemUsbMode(), language);
+        case DialogKind::RestartSystem:
+            title = japanese ? "再起動しますか？" : "Restart?";
+            if (!dialog.actionEnabled()) {
+                const auto& data = model.data();
+                detail = loggerStopped(data.recording,data.storage.log)
+                    ? (japanese ? "処理中です" : "Storage busy")
+                    : (japanese ? "先に記録を停止" : "Stop logger first");
+            }
             accept = japanese ? "再起動" : "Restart";
             break;
         case DialogKind::ClearDataset:
@@ -126,7 +129,7 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
             if(dialog.actionEnabled()) {detail=target_detail;detail_role=TextRole::UI;}
             else detail=datasetErrorText(datasetCacheBlock(model.data()),japanese);
             accept=japanese?"実行":"Run";break;
-        case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::ExitBleMode: case DialogKind::RegenerateWifi: case DialogKind::DisconnectUsbForExport:
+        case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::ExitBleMode: case DialogKind::ForgetBlePeer: case DialogKind::RegenerateWifi: case DialogKind::DisconnectUsbForExport:
         case DialogKind::GpsControl: case DialogKind::None: return;
     }
     // Details are either a 16-dot scope message, or an ASCII filename wrapped
@@ -222,6 +225,7 @@ void GpsUiRenderer::drawRuntimeHeader(const GpsUiModel& model) {
     const auto color=error?TFT_RED:state==RecordingState::Recording?TFT_GREEN:state==RecordingState::Paused?TFT_YELLOW:TFT_LIGHTGREY;
     text(gps_header::StatusX,ViewHeaderTextY,status,color);
     char clock[16];model.clock().format(clock,sizeof(clock));text(gps_header::ClockX,ViewHeaderTextY,clock);
+    if (model.clock().showSyncWarning()) text(gps_header::ClockWarningX,ViewHeaderTextY,"!",TFT_YELLOW);
 }
 void GpsUiRenderer::drawPlaybackHeader(const GpsUiModel& model) {
     frame_.fillRect(0,0,gps_header::IconsLeft,SettingsLayout::HeaderBottom,TFT_BLACK);

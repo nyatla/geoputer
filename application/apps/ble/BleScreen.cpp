@@ -14,12 +14,65 @@ void drawSettings(ScreenPainter& painter, const BleUiModel& model) {
     const char* title = page == SettingsPage::Root ? "SETTINGS" : page == SettingsPage::Operation ? "OPERATION" :
                         page == SettingsPage::System ? "SYSTEM" : page == SettingsPage::About ? "ABOUT" : "LICENSES";
     painter.text(4,SettingsLayout::HeaderTextY,title,TFT_LIGHTGREY);
-    if (page == SettingsPage::About) drawSettingsAbout(painter);
+    const auto language = model.data().settings.language;
+    if (page == SettingsPage::Root)
+        drawSettingsRootRows(painter,model.row(),model.rows(),
+            [&](unsigned row){ return model.rowEnabled(row); },[&](unsigned row) {
+                if (row == BluetoothRootRow)
+                    return language == UiLanguage::Japanese ? "Bluetooth接続" : "Bluetooth Connection";
+                return settingsRootLabel(language,row > BluetoothRootRow ? row-1 : row);
+            });
+    else if (page == SettingsPage::About) drawSettingsAbout(painter);
     else if (page == SettingsPage::Licenses) drawSettingsLicenses(painter,model.licenseOffset());
-    else drawCommonSettingsRows(painter,page,model.data().settings.language,model.row(),static_cast<uint8_t>(model.shownMode()),
+    else drawCommonSettingsRows(painter,page,language,model.row(),
                                 model.editing(model.row()),[&](unsigned row){ return model.rowEnabled(row); },
-                                [&](unsigned row){ return model.choice(row); });
+                                [&](unsigned row){
+                                    return page == SettingsPage::System ? model.systemSettingValue(row) : model.choice(row);
+                                });
 
+}
+
+void drawBluetooth(ScreenPainter& painter, const BleUiModel& model) {
+    const auto& data = model.data();
+    const bool ja = data.settings.language == UiLanguage::Japanese;
+    constexpr auto first = SettingsLayout::FirstRowY;
+    constexpr auto step = SettingsLayout::RowStep;
+    constexpr auto x = SettingsLayout::LabelX;
+    if (model.page() == BleUiModel::Page::Bluetooth) {
+        constexpr auto role = TextRole::Ascii8x16;
+        painter.text(4,SettingsLayout::HeaderTextY,"BLUETOOTH",TFT_LIGHTGREY);
+        const char* labels[BluetoothRows] = {ja?"ペアリング解除":"Remove pairing",
+            ja?"登録済み端末":"Paired devices"};
+        for (unsigned row=0; row<model.rows(); ++row) {
+            const int y = first + row * step;
+            const bool selected = row == model.row();
+            const auto ink = !model.rowEnabled(row) ? TFT_DARKGREY :
+                             selected ? TFT_CYAN : TFT_WHITE;
+            if (selected && model.rowEnabled(row)) painter.drawText(4,y,">",role,TFT_CYAN);
+            painter.drawText(x,y,labels[row],role,ink);
+            if (row == BluetoothBonds) painter.childMarker(y,ink);
+        }
+        return;
+    }
+
+    const auto role = ja ? TextRole::UiLarge : TextRole::Ascii8x16;
+    painter.text(4,SettingsLayout::HeaderTextY,"PAIRED DEVICES",TFT_LIGHTGREY);
+    if (!model.rows()) painter.drawText(x,first,ja?"登録済み端末なし":"No paired devices",role);
+    for (unsigned row=0; row<model.rows(); ++row) {
+        const auto peer = data.bonds[row];
+        const bool selected = row == model.row();
+        const int y = first + row*step;
+        const auto ink = selected ? TFT_CYAN : TFT_WHITE;
+        char address[18];
+        std::snprintf(address,sizeof(address),"%02X:%02X:%02X:%02X:%02X:%02X",
+            unsigned(peer>>40)&0xffu,unsigned(peer>>32)&0xffu,unsigned(peer>>24)&0xffu,
+            unsigned(peer>>16)&0xffu,unsigned(peer>>8)&0xffu,unsigned(peer)&0xffu);
+        if (selected) painter.drawText(4,y,">",TextRole::Ascii8x16,ink);
+        painter.drawText(x,y,address,TextRole::Ascii8x16,ink);
+        if (data.ble.connected && data.ble.peer == peer) {
+            painter.drawText(164,y,ja?"接続中":"Active",role,TFT_GREEN);
+        }
+    }
 }
 
 } // namespace
@@ -30,6 +83,8 @@ void BleScreen::draw(ScreenPainter& painter, const BleUiModel& model) {
     if (model.page() != BleUiModel::Page::Status) {
         const bool settings = model.page() == BleUiModel::Page::Settings;
         if (settings) drawSettings(painter, model);
+        else if (model.page() == BleUiModel::Page::Bluetooth || model.page() == BleUiModel::Page::Bonds)
+            drawBluetooth(painter, model);
         else {
             painter.text(4, SettingsLayout::HeaderTextY, "SET CLOCK");
             const auto& clock = model.data().clock;

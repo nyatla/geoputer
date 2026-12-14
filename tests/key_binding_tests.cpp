@@ -131,7 +131,7 @@ void testKeyBindings() {
     GpsUiModel point;point.setScreen({ScreenId::LogPoint,DisplayMode::View,1,data,0,ActionResult::None});
     check(text(point.shortcutGuide())=="@SG 123 BE<>^v","text viewer local ordering");
     point.keyPressed(UiKey::GpsControl,1);check(point.dialog().kind()==DialogKind::GpsControl,"G opens GPS choices");
-    check(text(point.shortcutGuide())=="@ !<>","modal excludes system and numeric keys");
+    check(text(point.shortcutGuide())=="@S !<>","the confirmation retains S and excludes navigation shortcuts");
     point.keyPressed(UiKey::Back,2);check(!point.confirming(),"Del cancels view menu");
     data.editBrowse().map_mode=true;
     point.setScreen({ScreenId::LogPoint,DisplayMode::View,2,data,0,ActionResult::None});
@@ -253,7 +253,7 @@ void testKeyBindings() {
               "statistics returns to its origin while scanning");
     }
     GpsUiModel modal;modal.setScreen({ScreenId::GpsLogger,DisplayMode::View,1,data,0,ActionResult::None});
-    modal.keyPressed(UiKey::Enter,1);check(text(modal.shortcutGuide())=="@ !<>","GPS choices have global Escape and local directions only");
+    modal.keyPressed(UiKey::Enter,1);check(text(modal.shortcutGuide())=="@S !<>","GPS choices show Escape, S and local keys");
     check(text(sleeping.shortcutGuide())=="@SG 12340 +-","wake restores footer");
     UiData export_data=data;export_data.recording.state=RecordingState::Stopped;
     auto& export_view=export_data.editBrowse();export_view={};export_view.error=LogReadError::None;
@@ -280,7 +280,7 @@ void testKeyBindings() {
     check(exporter.snapshot().action.kind==ActionKind::ChangeScreen &&
           exporter.snapshot().action.target==ScreenId::Logs,"completed export returns to log list");
     data.boot.maintenance=true;GpsUiModel maintenance;maintenance.setScreen({ScreenId::Settings,DisplayMode::View,1,data,0,ActionResult::None});
-    for(auto key:{UiKey::GpsControl,UiKey::ScreenOff,UiKey::OpenMap,UiKey::Tab})maintenance.keyPressed(key,1);
-    check(!maintenance.confirming() && maintenance.snapshot().action.kind==ActionKind::None,"maintenance blocks system shortcuts");
+    for(auto key:{UiKey::GpsControl,UiKey::OpenMap,UiKey::Tab})maintenance.keyPressed(key,1);
+    check(!maintenance.confirming() && maintenance.snapshot().action.kind==ActionKind::None,"maintenance blocks GPS and navigation shortcuts");
     maintenance.keyPressed(UiKey::Escape,2);check(maintenance.dialog().kind()==DialogKind::RestartLogger,"maintenance exit preserved");
 }

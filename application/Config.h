@@ -57,7 +57,10 @@ inline constexpr size_t MapReadGroupCacheEntries = 15;
 inline constexpr uint16_t IndexMaxDepth = 32; // Bounds recursive TI00 parsing during generation.
 // Per-phase stack references; never retained across TT/TM phases or searches.
 inline constexpr size_t WordBookReadPageCacheEntries = 32;
-inline constexpr size_t WordBookCacheEntries = 16;
+inline constexpr size_t GpsWordBookCacheBytes = 2 * 1024; // Includes record headers and management.
+inline constexpr size_t BleWordBookCacheBytes = 4 * 1024;
+inline constexpr size_t WordBookHierarchyBytes = 1024; // Maximum packed UTF-8 names in one BLE reply.
+inline constexpr size_t GpsWordBookScratchBytes = 256; // Within the UI loan for the GPS place request.
 inline constexpr size_t WordBookLookupTokens = 128; // One component; uint16 token IDs, no heap fallback.
 inline constexpr size_t PlaceAsciiLimit = 128, PlaceWideLimit = 64;
 inline constexpr size_t PlaceResultLineBytes = PlaceAsciiLimit + PlaceWideLimit * 4 + 1;
@@ -97,8 +100,6 @@ static_assert(MapCacheSide > 0 && FileReadBufferBytes > 0 && MapInitReadBufferBy
               MapRectReadBufferBytes > 0 && WordBookReadBufferBytes > 0, "Read buffers must be nonempty");
 static_assert(WordBookReadPageCacheEntries > 0 && WordBookReadPageCacheEntries <= 32,
               "Wordbook phase references must fit the reviewed stack budget");
-static_assert(WordBookCacheEntries > 0 && WordBookCacheEntries <= UINT8_MAX,
-              "WordBook cache indices are eight bits");
 static_assert(ExportRecordsPerStep > 0 && ExportRecordsPerStep <= 16, "Export read buffer holds sixteen records");
 static_assert(ExportWriteBufferBytes > 0, "Export write buffer must not be empty");
 

@@ -48,7 +48,7 @@ struct Observer : StorageObserver {
     fs::path change_source,temporary;
     bool changed=false;
     ReadFileSlots* files=nullptr;
-    unsigned max_files=0;
+    unsigned max_files=0, map_refills=0;
     void sdBegin() override {
         ++depth; ++accesses;
         if(files)max_files=std::max(max_files,unsigned(files->primary().inUse())+unsigned(files->secondary().inUse()));
@@ -57,7 +57,9 @@ struct Observer : StorageObserver {
         }
     }
     void sdEnd() override { check(depth>0,"balanced SD end"); --depth; }
-    void cacheState(RgCacheState,bool) override {}
+    void cacheState(RgCacheState state,bool) override {
+        if (state==RgCacheState::Rebuilding) ++map_refills;
+    }
 };
 struct Commit {
     test_storage::Index* index;
@@ -341,11 +343,58 @@ int main(int argc,char** argv) {
             }
             check(resolved,"BLE point in synthetic coverage returns names and display text");
             const BleGeoReply point=reply;
+            const auto lat=request.latitude, lon=request.longitude;
             request.region={dataset,revision,point.code};
             readGeo(BleLogBrowseKind::GeoRegion);
             check(reply.error==BleGeoReply::Error::None && reply.code==point.code && reply.count==point.count &&
                   std::strcmp(reply.lines[0],point.lines[0])==0 && std::strcmp(reply.lines[1],point.lines[1])==0,
                   "BLE region and point use the same Wordbook and display formatting");
+            if (directory.filename()=="mixed") {
+                auto accesses=observer.accesses;
+                const auto refills=observer.map_refills;
+                readGeo(BleLogBrowseKind::GeoPoint,lat,lon);
+                check(reply.error==BleGeoReply::Error::None && reply.code==point.code &&
+                      observer.accesses>accesses && observer.map_refills==refills,
+                      "BLE external lookup before GPS does a point read without filling the cache");
+                readGeo(BleLogBrowseKind::GeoLivePoint,lat,lon);
+                check(reply.error==BleGeoReply::Error::None && reply.code==point.code &&
+                      observer.map_refills==refills+1,"BLE GPS lookup fills the region cache");
+                accesses=observer.accesses;
+                readGeo(BleLogBrowseKind::GeoPoint,lat,lon);
+                check(reply.error==BleGeoReply::Error::None && reply.code==point.code &&
+                      observer.accesses==accesses && reply.count==point.count &&
+                      std::memcmp(reply.text,point.text,std::strlen(point.text)+1)==0,
+                      "BLE external lookup reuses both GPS region codes and cached hierarchy");
+                readGeo(BleLogBrowseKind::GeoPoint,0,-10000000);
+                check(reply.error==BleGeoReply::Error::None && reply.code==0 &&
+                      observer.accesses==accesses,"BLE cached code zero does not read the card");
+                readGeo(BleLogBrowseKind::GeoDataset);
+                check(reply.error==BleGeoReply::Error::None,"BLE metadata can be read while the cache is warm");
+                accesses=observer.accesses;
+                readGeo(BleLogBrowseKind::GeoLivePoint,lat,lon);
+                check(reply.error==BleGeoReply::Error::None && reply.code==point.code &&
+                      observer.accesses==accesses,"BLE unchanged metadata preserves both caches");
+
+                readGeo(BleLogBrowseKind::GeoPoint,0,1200000000);
+                check(reply.error==BleGeoReply::Error::None && reply.code==0 &&
+                      observer.accesses>accesses && observer.map_refills==refills+1,
+                      "BLE external miss reads a point without moving the GPS cache");
+                accesses=observer.accesses;
+                readGeo(BleLogBrowseKind::GeoLivePoint,lat,lon);
+                check(reply.error==BleGeoReply::Error::None && reply.code==point.code &&
+                      observer.accesses==accesses,"BLE GPS cache survives a distant external lookup");
+
+                readGeo(BleLogBrowseKind::GeoLivePoint,0,1200000000);
+                check(reply.error==BleGeoReply::Error::None && reply.code==0 &&
+                      observer.map_refills==refills+2,"BLE GPS movement can refill at a new location");
+                geo.configure(dataset,"ja");
+                readGeo(BleLogBrowseKind::GeoDataset);
+                check(reply.error==BleGeoReply::Error::None,"BLE selection can be prepared again");
+                accesses=observer.accesses;
+                readGeo(BleLogBrowseKind::GeoRegion);
+                check(reply.error==BleGeoReply::Error::None && reply.code==point.code &&
+                      observer.accesses>accesses,"BLE reconfiguration invalidates cached names");
+            }
         }
         const auto hidden_map=directory/"hidden.glc";
         fs::rename(map,hidden_map);

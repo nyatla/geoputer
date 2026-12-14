@@ -1,9 +1,11 @@
 #pragma once
 
 #include "BleUi.h"
+#include "BatteryService.h"
 #include "LocationService.h"
 #include "NusRequests.h"
 #include "BleRecorder.h"
+#include "FileTransfer.h"
 #include "../common/ModeClockGate.h"
 #include "../common/PanelActionReceipt.h"
 
@@ -36,9 +38,12 @@ private:
     GpsSnapshotSlot gps_{};
     ModeClockGate clock_;
     ble::BleStack stack_{};
+    ble::BatteryService battery_;
     ble::LocationService location_{stack_};
     ble::NusService nus_{stack_};
     ble::NusRequests requests_;
+    ble::FileTransferService file_service_{stack_};
+    ble::FileTransfer file_transfer_;
     BleRecorder recorder_;
     BleUiData data_{};
     uint32_t clock_revision_ = 0;

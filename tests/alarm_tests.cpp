@@ -143,8 +143,9 @@ void uiTests() {
     exporting.setScreen({ScreenId::LogExport, DisplayMode::View, 1, data, 0, ActionResult::None});
     exporting.setAudioActive(true);
     const auto guide = exporting.shortcutGuide();
-    check(guide.size() == 1 && guide[0].key == UiKey::Escape && guide[0].tone == ShortcutTone::Disabled,
-          "an alert does not enable Esc during export");
+    check(guide.size() == 2 && guide[0].key == UiKey::Escape && guide[0].tone == ShortcutTone::Disabled &&
+          guide[1].key == UiKey::ScreenOff && guide[1].tone == ShortcutTone::Normal,
+          "an alert leaves Escape disabled and screen off available during export");
     exporting.keyPressed(UiKey::Escape, 32);
     check(exporting.snapshot().action.kind == ActionKind::None, "export keeps its key lock during an alert");
 }

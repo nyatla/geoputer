@@ -60,9 +60,9 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
   constexpr UiKey keys[]={UiKey::Escape,UiKey::Left,UiKey::Right,UiKey::Up,UiKey::Down,UiKey::Enter,UiKey::Recalculate,UiKey::ZoomIn,UiKey::ZoomOut,UiKey::OpenSettings,UiKey::GpsControl};
   const bool any=keyboard.isPressed() || state.fn || state.shift || state.ctrl || state.alt;
   const bool was_dark=task.model_.screenOff();
-  const bool was_dimmed=task.model_.screenDimmed();
+  const bool keep_screen_on=task.model_.keepScreenOn();
   const bool power_key=ready && received_view && task.model_.handleScreenPower(
-      any || serial_key || serial_capture, (screen_off && !was_screen_off) || serial_off);
+      now, any || serial_key || serial_capture, (screen_off && !was_screen_off) || serial_off, keep_screen_on);
   if(!was_dark && task.model_.screenOff()){
    renderer.setBacklight(0);
    capture_rendered=false;
@@ -92,13 +92,9 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
      }
    }
   }
-  if(!any && (serial_key || serial_capture))task.model_.handleScreenPower(false,false);
+  if(ready && received_view && !any && (serial_key || serial_capture))
+   task.model_.handleScreenPower(now,false,false,keep_screen_on);
   was_any=any;held=pressed;task.model_.tick(now);
-  if(ready && received_view) {
-   task.model_.updateAutoDim(now,any || serial_key || serial_capture,task.model_.canAutoDim());
-   if(!was_dark && !task.model_.screenOff() && was_dimmed!=task.model_.screenDimmed())
-    renderer.setBacklight(task.model_.backlight(task.model_.brightness()));
-  }
   if((!task.model_.screenOff() || task.model_.needsBatteryWhileScreenOff()) && (!sampled||now-battery_at>=5000)){const auto charging=M5.Power.isCharging();task.model_.setBattery(M5.Power.getBatteryLevel(),charging==m5::Power_Class::is_charging,charging!=m5::Power_Class::charge_unknown);battery_at=now;sampled=true;}
   task.notify();
   if(const auto* error=screenshotError(capture.takeResult(),task.model_.data().settings.language==UiLanguage::Japanese))

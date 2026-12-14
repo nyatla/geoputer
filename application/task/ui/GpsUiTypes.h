@@ -15,7 +15,7 @@ namespace geoputer {
 
 inline bool isLogBrowser(ScreenId screen) { return screen==ScreenId::Logs || screen==ScreenId::LogPoint || screen==ScreenId::LogProperties || screen==ScreenId::LogStatistics || screen==ScreenId::LogExport; }
 
-enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, MapScale, PreviewAlarm, BootSetup, SetClock, AcquireGpsClock, CancelGpsClock, BootClock };
+enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, RestartSystem, SaveBootMode, SaveBlePhy, MapScale, PreviewAlarm, BootSetup, SetClock, AcquireGpsClock, CancelGpsClock, BootClock };
 enum class BrowseAction : uint8_t { OpenFile, Older, Newer, Reload, Point, Delete, Playback, PausePlayback, OpenPoint, Text, Map, Statistics, Recalculate, ReplayFaster, ReplaySlower, ReplayForward, ReplayReverse, Export, StartExport };
 enum class SettingsPage : uint8_t { Root, Operation, Storage, Reset, Licenses, DatasetList, DatasetChoice, DatasetDetail, About, DatasetIndex, DatasetCache, System, Alarm, Clock };
 inline constexpr bool isDatasetBrowserPage(SettingsPage page) {
@@ -31,8 +31,13 @@ enum class SettingsRootItem : uint8_t { Operation, System, Alarm, Dataset, Stora
 constexpr unsigned settingsRootIndex(SettingsRootItem item) { return static_cast<unsigned>(item); }
 constexpr unsigned SettingsRootCount = settingsRootIndex(SettingsRootItem::Count);
 constexpr unsigned SettingsSystemRow = settingsRootIndex(SettingsRootItem::System);
-constexpr unsigned SettingsSystemResetRow = 3;
-constexpr unsigned SettingsSystemCount = 4;
+enum SystemSettingsRow : uint8_t {
+    SystemBootModeRow, SystemGpsSourceRow, SystemBlePhyRow, SystemRestartRow, SettingsSystemResetRow, SettingsSystemCount
+};
+inline constexpr unsigned systemSettingChoices(unsigned row) {
+    return row == SystemBootModeRow ? static_cast<unsigned>(BootMode::BleRemote)+1 :
+           row == SystemBlePhyRow ? static_cast<unsigned>(BlePhy::TwoM)+1 : 0;
+}
 constexpr unsigned SettingsStorageCount = 4;
 
 struct UiAction {
@@ -51,6 +56,7 @@ struct UiAction {
     uint16_t dataset_page=0;
     uint32_t browse_index, browse_revision;
     uint8_t map_scale;
+    uint8_t system_value=0;
     ManualClockInput clock_input{};
     int8_t clock_offset_hours=9;
     bool clock_gps_fallback=false;
@@ -68,6 +74,9 @@ struct UiState {
     map::RegionCode place_region=0;
     GpsSnapshot gps;
     Settings settings;
+    BootMode boot_mode = BootMode::GpsLogger;
+    BlePhy ble_phy = BlePhy::OneM;
+    bool restarting = false;
     ClockAcquireState clock_acquire=ClockAcquireState::Idle;
     StorageSnapshot storage;
     RecordingSnapshot recording;
@@ -179,9 +188,9 @@ inline bool logMapAvailable(const UiState& data) {
     return data.storage.card_state==CardState::Mounted && data.settings.dataset && data.dataset.state==PlaceState::Ready;
 }
 template<bool OwnsDataset>
-inline bool usbEntryAllowed(const UiPageState<OwnsDataset>& data) {
-    return loggerStopped(data.recording, data.storage.log) && !data.storage.busy &&
-        !data.datasets().loading && !data.datasets().applying && data.storage.settings_state != SettingsState::Unavailable;
+inline bool systemRestartAllowed(const UiPageState<OwnsDataset>& data) {
+    return loggerStopped(data.recording, data.storage.log) && !data.restarting && !data.storage.busy &&
+        !data.datasets().loading && !data.datasets().applying;
 }
 
 struct UiSnapshot {

@@ -118,11 +118,19 @@ void testSettingsLanguage() {
           "dataset selection is localized on the root menu");
     check(std::strcmp(settingsSystemLabel(UiLanguage::Japanese,0),"モード")==0 &&
           std::strcmp(settingsSystemLabel(UiLanguage::English,1),"GPS source")==0 &&
-          std::strcmp(settingsSystemLabel(UiLanguage::Japanese,2),"保存して再起動")==0 &&
+          std::strcmp(settingsSystemLabel(UiLanguage::Japanese,SystemRestartRow),"再起動")==0 &&
           std::strcmp(settingsSystemLabel(UiLanguage::Japanese,SettingsSystemResetRow),"初期化")==0 &&
           std::strcmp(settingsSystemLabel(UiLanguage::English,SettingsSystemResetRow),"Reset")==0 &&
-          SettingsRootCount==7 && SettingsSystemCount==4,
+          SettingsRootCount==7 && SettingsSystemCount==5,
           "System labels are localized");
+    for (const auto language : {UiLanguage::Japanese,UiLanguage::English}) {
+        const bool ja=language==UiLanguage::Japanese;
+        check(std::strcmp(settingsModeValue(language,static_cast<uint8_t>(BootMode::GpsLogger)),ja?"GPSロガー":"GPS Logger")==0 &&
+              std::strcmp(settingsModeValue(language,static_cast<uint8_t>(BootMode::UsbStorage)),ja?"USBマスストレージ":"USB Mass Storage")==0 &&
+              std::strcmp(settingsModeValue(language,static_cast<uint8_t>(BootMode::WifiManagement)),ja?"Wi-Fiファイル管理":"Wi-Fi File Manager")==0 &&
+              std::strcmp(settingsModeValue(language,static_cast<uint8_t>(BootMode::BleRemote)),ja?"BLEリモート操作":"BLE Remote Control")==0,
+              "startup mode values describe their purpose in both languages");
+    }
     check(std::strcmp(ProductName,"Geoputer")==0 && std::strlen(ApplicationVersion)>0,
           "About identifies the application separately from OSS licenses");
     for (auto language : {UiLanguage::Japanese,UiLanguage::English}) {

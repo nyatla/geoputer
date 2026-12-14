@@ -23,6 +23,8 @@ void BleStack::onConnect(NimBLEServer*,NimBLEConnInfo&) {}
 void BleStack::onDisconnect(NimBLEServer*,NimBLEConnInfo&,int) {}
 uint32_t BleStack::onPassKeyDisplay() { return NoPasskey; }
 void BleStack::onAuthenticationComplete(NimBLEConnInfo&) {}
+void BleStack::onPhyUpdate(NimBLEConnInfo&,uint8_t,uint8_t) {}
+bool BatteryService::install(NimBLEServer&) { return false; }
 bool LocationService::install(NimBLEServer&) { return false; }
 void LocationService::disconnected(uint16_t) {}
 void LocationService::onRead(NimBLECharacteristic*,NimBLEConnInfo&) {}
@@ -31,6 +33,10 @@ bool NusService::install(NimBLEServer&) { return false; }
 void NusService::disconnected(uint16_t) {}
 void NusService::onWrite(NimBLECharacteristic*,NimBLEConnInfo&) {}
 void NusService::onSubscribe(NimBLECharacteristic*,NimBLEConnInfo&,uint16_t) {}
+bool FileTransferService::install(NimBLEServer&) { return false; }
+void FileTransferService::disconnected(uint16_t) {}
+void FileTransferService::onWrite(NimBLECharacteristic*,NimBLEConnInfo&) {}
+void FileTransferService::onSubscribe(NimBLECharacteristic*,NimBLEConnInfo&,uint16_t) {}
 }
 void GpsStorageTask::sdBegin(){}void GpsStorageTask::sdEnd(){}void GpsStorageTask::cacheState(RgCacheState,bool){}
 }

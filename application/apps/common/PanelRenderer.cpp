@@ -55,15 +55,20 @@ void PanelRenderer::dialog(const ChoiceDialog& d,UiLanguage language){
   return;
  }
  const char* title=d.kind()==DialogKind::RegenerateWifi?(ja?"パスワード再生成？":"Renew password?"):d.kind()==DialogKind::ExitWifiMode?(ja?"Wi-Fiを終了？":"Exit Wi-Fi mode?"):
+    d.kind()==DialogKind::ForgetBlePeer?(ja?"ペアリング解除？":"Remove pairing?"):
+    d.kind()==DialogKind::RestartSystem?(ja?"再起動しますか？":"Restart?"):
     d.kind()==DialogKind::ExitBleMode?(ja?"BLEを終了？":"Exit BLE mode?"):(ja?"USBモードを終了？":"Exit USB mode?");
  const char* detail=d.kind()==DialogKind::RegenerateWifi?(ja?"接続を切り再起動します":"Disconnect and restart Wi-Fi"):
     d.kind()==DialogKind::ExitWifiMode?(ja?"転送を中断して再起動":"Stop transfers and restart"):
-    d.kind()==DialogKind::ExitBleMode && !d.actionEnabled()?(ja?"先に記録を停止":"Stop logger first"):nullptr;
+    (d.kind()==DialogKind::ExitBleMode || d.kind()==DialogKind::RestartSystem) && !d.actionEnabled()
+        ? (ja?"先に記録を停止":"Stop logger first") : nullptr;
  const int top=34;frame_.fillRect(8,top,224,73,TFT_BLACK);frame_.drawFastHLine(8,top,224,TFT_WHITE);frame_.drawFastHLine(8,106,224,TFT_WHITE);
  font_.draw(frame_,(240-PixelFont::width(title,role))/2,detail?40:50,title,role,TFT_YELLOW);
  if(detail)font_.draw(frame_,(240-PixelFont::width(detail,role))/2,60,detail,role,TFT_WHITE);
  font_.draw(frame_,(d.selected()?152:56)-(ja?24:16),84,">",role,TFT_CYAN);font_.draw(frame_,56,84,ja?"取消":"Cancel",role,d.selected()?TFT_WHITE:TFT_CYAN);
- font_.draw(frame_,152,84,d.kind()==DialogKind::RegenerateWifi?(ja?"再生成":"Renew"):(ja?"終了":"Exit"),role,
+ font_.draw(frame_,152,84,d.kind()==DialogKind::RegenerateWifi?(ja?"再生成":"Renew"):
+    d.kind()==DialogKind::ForgetBlePeer?(ja?"解除":"Remove"):
+    d.kind()==DialogKind::RestartSystem?(ja?"再起動":"Restart"):(ja?"終了":"Exit"),role,
             !d.actionEnabled()?TFT_DARKGREY:d.selected()?TFT_CYAN:TFT_WHITE);
 }
 template<class Model>void PanelRenderer::present(const Model& model,bool sd_unavailable,bool show_sd){

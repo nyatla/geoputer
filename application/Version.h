@@ -2,5 +2,5 @@
 
 namespace geoputer {
 inline constexpr char ProductName[] = "Geoputer";
-inline constexpr char ApplicationVersion[] = "0.2.0";
+inline constexpr char ApplicationVersion[] = "0.3.0";
 }  // namespace geoputer

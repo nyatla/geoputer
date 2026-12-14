@@ -21,6 +21,7 @@ public:
         uint16_t latency = 0;
         uint16_t timeout = 0; // 10 ms per unit
         uint16_t notify_payload = 0;
+        uint8_t tx_phy = 0, rx_phy = 0;
     };
 
     Session session();
