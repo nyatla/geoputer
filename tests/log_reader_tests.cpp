@@ -36,7 +36,7 @@ void fileTransferProtocolTests() {
     using namespace geoputer::ble::file_transfer;
     Receiver receiver;
     Command command;
-    const std::string_view path = "/export/date.csv";
+    const std::string_view path = "/geoputer/export/date.csv";
     uint8_t read[]{0x10,0,0,0,1,2,3,4,0xea,1,0,0};
     writeLe(read+2,path.size(),2);
     const auto* text = reinterpret_cast<const uint8_t*>(path.data());
@@ -45,12 +45,12 @@ void fileTransferProtocolTests() {
           receiver.append(text+9,path.size()-9) && receiver.take(command),
           "assemble Adafruit path across writes");
     const auto parsed = parsePath(command);
-    check(parsed.kind==Path::Kind::File && parsed.exported && parsed.name=="date.csv" &&
+    check(parsed.folder==ManagedFolder::Export && parsed.name=="date.csv" &&
           command.offset==0x04030201 && command.length==490,"parse Adafruit read fields");
-    const std::string_view invalid = "/logs/../a.gps.dat";
+    const std::string_view invalid = "/geoputer/logs/../a.gps.dat";
     std::memcpy(command.path.data(),invalid.data(),invalid.size());
     command.path_size=invalid.size();
-    check(parsePath(command).kind==Path::Kind::Invalid,"reject paths outside the virtual root");
+    check(parsePath(command).folder==ManagedFolder::Invalid,"reject paths outside the virtual root");
 
     uint8_t frame[ListHeaderBytes+BleFileNameBytes];
     check(listEntry(frame,Status::Ok,1,3,"a.csv",false,1001,8193)==33 &&
@@ -70,9 +70,19 @@ void fileTransferProtocolTests() {
     check(receiver.append(next,sizeof(next)) && receiver.take(command) && command.op==Op::ReadNext &&
           command.offset==490 && command.length==490,"disconnect drops an incomplete packet");
     const uint8_t write[]{0x20,0,1,0,4,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,'/'};
-    check(receiver.append(write,sizeof(write)) && receiver.take(command) && readOnlyReply(frame,command)==20 &&
+    check(receiver.append(write,sizeof(write)) && receiver.take(command) && mutationReply(frame,command,Status::ReadOnly,command.offset)==20 &&
           frame[0]==0x21 && frame[1]==5 && readLe(frame+4,4)==4 && readLe(frame+16,4)==0,
           "read-only write response grants no credit");
+
+    uint8_t borrowed[4]{};
+    const uint8_t payload[]{0x22,1,0,0,0,0,0,0,3,0,0,0,'a','b','c'};
+    receiver.grant(borrowed,sizeof(borrowed));
+    check(receiver.append(payload,13) && !receiver.take(command) &&
+          receiver.append(payload+13,2) && receiver.take(command) &&
+          !command.path_truncated && std::memcmp(borrowed,"abc",3)==0,"upload takes the granted buffer across writes");
+    check(receiver.append(payload,sizeof(payload)) && receiver.take(command) &&
+          command.path_truncated,"a second chunk needs a new grant");
+
 }
 
 void bleArchiveTests(const std::string& dir) {
@@ -89,16 +99,60 @@ void bleArchiveTests(const std::string& dir) {
     const auto name=std::filesystem::path(std::string(writer.path().view())).filename().string();
     const auto exports=dir+"/export";
     std::filesystem::create_directory(exports);
-    BleLogBrowser browser(0xff,nullptr,dir,exports);
-    const auto browse=[&](const BleLogBrowseRequest& req) {
-        if (browser.begin(req,writer)) {
+    ReadFileSlot read_slot;
+    const auto datasets=dir+"/dataset";
+    std::filesystem::create_directories(datasets+"/test-data");
+    std::ofstream(datasets+"/test-data/map.glc") << "map";
+    std::ofstream(datasets+"/test-data/.stage") << "hidden";
+    BleLogBrowser browser(read_slot,0xff,nullptr,dir,exports,datasets);
+    const auto runBrowse=[&](const BleLogBrowseRequest& req, bool cancel = false) {
+        auto error = LogReadError::None;
+        if (browser.begin(req,writer,error)) {
             bool done=false;
-            for (unsigned i=0;i<100 && !done;++i) done=browser.step(writer,false);
+            for (unsigned i=0;i<100 && !done;++i) done=browser.step(req,writer,cancel,error);
             check(done,"BLE reader completes in bounded batches");
         }
-        return browser.result();
+        return error;
+    };
+    const auto browse=[&](BleLogBrowseRequest req, bool cancel = false) {
+        struct Result : BleLogBrowseReply { LogReadError error; } result{};
+        req.log = &result;
+        result.error = runBrowse(req,cancel);
+        return result;
+    };
+    const auto browseTransfer=[&](BleLogBrowseRequest req, bool cancel = false) {
+        struct Result : BleTransferListEntry { LogReadError error; } result{};
+        req.transfer_entry = &result;
+        result.error = runBrowse(req,cancel);
+        return result;
     };
     BleLogBrowseRequest request;
+    request.folder=ManagedFolder::Geoputer;
+    auto folders=browse(request);
+    check(folders.count==3 && folders.files[0].directory && !std::strcmp(folders.files[0].name,"dataset"),
+          "the same managed directories are visible to NUS");
+    request.folder=ManagedFolder::Datasets;
+    folders=browse(request);
+    check(folders.count==1 && folders.files[0].directory && !std::strcmp(folders.files[0].name,"test-data"),
+          "dataset IDs are directory entries");
+    request.folder=ManagedFolder::Dataset;
+    request.dataset.assign("test-data");
+    const auto datasetFiles=browse(request);
+    check(datasetFiles.count==1 && datasetFiles.files[0].readable && !std::strcmp(datasetFiles.files[0].name,"map.glc"),
+          "dataset listing skips staging files");
+    request.kind=BleLogBrowseKind::TransferList;
+    check(browseTransfer(request).total==1,"the Adafruit list exposes the same dataset files");
+    request.kind=BleLogBrowseKind::FileRead;
+    request.version=datasetFiles.files[0].version;
+    request.length=3;
+    std::strcpy(request.name,"map.glc");
+    BleBulkTransfer data;
+    std::array<uint8_t,BleBulkChunkBytes> dataBytes{};
+    request.bulk=&data;
+    request.bytes=dataBytes.data();
+    check(browser.openFile(request,writer)==LogReadError::None && data.chunk_bytes==3 &&
+          std::memcmp(dataBytes.data(),"map",3)==0,"read a mapset file through the existing byte stream");
+    request={};
     auto page=browse(request);
     check(page.error==LogReadError::None && page.count==3 && page.has_older,"paged BLE list reports older files");
     BleLogFileInfo selected;
@@ -145,7 +199,7 @@ void bleArchiveTests(const std::string& dir) {
     std::strcpy(request.name,"../a.gps.dat");
     check(browse(request).error==LogReadError::InvalidName,"only log names can reach Storage");
     request={};
-    check(browser.begin(request,writer) && browser.step(writer,true) && browser.result().error==LogReadError::Cancelled &&
+    check(browse(request,true).error==LogReadError::Cancelled &&
           browse(request).error==LogReadError::None,"cancelled list can be replaced on reconnect");
 
     std::string contents(9000,'\0');
@@ -167,8 +221,7 @@ void bleArchiveTests(const std::string& dir) {
     page=browse(request);
     check(page.error==LogReadError::None && page.count==1 && !page.has_older &&
           !std::strcmp(page.files[0].name,"a.csv"),"export list cursor");
-    check(browser.begin(request,writer) && browser.step(writer,true) &&
-          browser.result().error==LogReadError::Cancelled && browse(request).count==1,"cancel and reopen export list");
+    check(browse(request,true).error==LogReadError::Cancelled && browse(request).count==1,"cancel and reopen export list");
 
     BleBulkTransfer transfer;
     std::array<uint8_t,BleBulkChunkBytes> chunk;
@@ -200,6 +253,9 @@ void bleArchiveTests(const std::string& dir) {
     request.exported=false;
     std::strcpy(request.name,name.c_str());
     check(browser.openFile(request,writer)==LogReadError::Active,"retained log can't be downloaded");
+    request.log = &page;
+    check(browser.readLogInfo(request,writer)==LogReadError::Active &&
+          browser.openRecords(request,writer)==LogReadError::Active,"retained log is busy for both record APIs");
     std::strcpy(request.name,saved);
     request.index=0;
     request.length=512;
@@ -212,23 +268,22 @@ void bleArchiveTests(const std::string& dir) {
     request={};
     request.kind=BleLogBrowseKind::TransferList;
     for (unsigned i=0;i<12;++i) std::ofstream(dir+"/ignore"+std::to_string(i)+".txt").put('i');
-    auto entry=browse(request);
-    check(entry.error==LogReadError::None && entry.total==2 && entry.count==1 && browser.hasStream(),
+    auto entry=browseTransfer(request);
+    check(entry.error==LogReadError::None && entry.total==2 && entry.name[0] && browser.hasStream(),
           "Adafruit counts valid entries and excludes the active and incomplete logs");
-    const std::string first=entry.files[0].name;
+    const std::string first=entry.name;
     request.kind=BleLogBrowseKind::TransferListNext;
-    entry=browse(request);
-    check(entry.error==LogReadError::None && entry.total==2 && entry.count==1 && !browser.hasStream() &&
-          first!=entry.files[0].name,"last entry closes the directory iterator");
+    entry=browseTransfer(request);
+    check(entry.error==LogReadError::None && entry.total==2 && entry.name[0] && !browser.hasStream() &&
+          first!=entry.name,"last entry closes the directory iterator");
     request.kind=BleLogBrowseKind::TransferList;
     request.exported=true;
     std::ofstream(exports+"/ignore.txt").put('i');
-    entry=browse(request);
-    check(entry.error==LogReadError::None && entry.total==3 && entry.count==1 && browser.hasStream(),
+    entry=browseTransfer(request);
+    check(entry.error==LogReadError::None && entry.total==3 && entry.name[0] && browser.hasStream(),
           "Adafruit lists only GPX, KML and CSV exports");
     request.kind=BleLogBrowseKind::TransferListNext;
-    check(browser.begin(request,writer) && browser.step(writer,true) &&
-          browser.result().error==LogReadError::Cancelled && !browser.hasStream(),
+    check(browseTransfer(request,true).error==LogReadError::Cancelled && !browser.hasStream(),
           "Adafruit cancellation releases the directory iterator");
 
     request.kind=BleLogBrowseKind::FileStream;
@@ -239,10 +294,12 @@ void bleArchiveTests(const std::string& dir) {
     std::strcpy(request.name,"z.gpx");
     check(browser.openFile(request,writer)==LogReadError::None && transfer.total_bytes==9000 &&
           transfer.chunk_bytes==BleBulkChunkBytes && browser.hasStream() &&
+          read_slot.inUse() && !browser.releaseReadSlot() &&
           std::memcmp(chunk.data(),contents.data()+50,transfer.chunk_bytes)==0,
           "Adafruit reports full size and reads into the borrowed buffer");
     check(browser.readBulk(transfer,chunk.data())==LogReadError::None && transfer.chunk_bytes==758 &&
-          !browser.hasStream() && std::memcmp(chunk.data(),contents.data()+50+BleBulkChunkBytes,758)==0,
+          !browser.hasStream() && !read_slot.inUse() && browser.releaseReadSlot() &&
+          std::memcmp(chunk.data(),contents.data()+50+BleBulkChunkBytes,758)==0,
           "Adafruit refill returns the remaining bytes and closes the file");
     request.index=9000;
     check(browser.openFile(request,writer)==LogReadError::None && transfer.total_bytes==9000 && !transfer.chunk_bytes,
@@ -254,6 +311,72 @@ void bleArchiveTests(const std::string& dir) {
     check(browser.openFile(request,writer)==LogReadError::Active,"Adafruit direct reads reject the active log");
 
 }
+void bleRecordTests(const std::string& dir) {
+    std::filesystem::create_directory(dir);
+    const std::string name = "records.gps.dat";
+    const auto path = dir+"/"+name;
+    const unsigned count = BleBulkChunkBytes/LogRecordBytes + 6;
+    file(path,count,100,5);
+    // The range sends original record bytes, even if a point has a bad CRC.
+    { std::fstream out(path,std::ios::binary|std::ios::in|std::ios::out);
+      out.seekp(LogHeaderBytes + 4*LogRecordBytes); out.put('x'); }
+    LogWriter writer(dir);
+    ReadFileSlot slot;
+    BleLogBrowser browser(slot,0xff,nullptr,dir);
+    BleLogBrowseReply reply{};
+    BleBulkTransfer transfer{};
+    std::array<uint8_t,BleBulkChunkBytes> bytes{};
+    BleLogBrowseRequest request;
+    request.log = &reply;
+    auto error = LogReadError::None;
+    check(browser.begin(request,writer,error) && browser.step(request,writer,false,error) &&
+          error == LogReadError::None && reply.count == 1,"list range fixture");
+    request.version = reply.files[0].version;
+    std::strcpy(request.name,reply.files[0].name);
+    request.bytes = bytes.data();
+    check(browser.readLogInfo(request,writer) == LogReadError::None &&
+          reply.metadata.format == 1 && reply.metadata.records == count &&
+          reply.metadata.started == UINT64_MAX && !browser.hasStream(),"read header and count without reading points");
+
+    request.bulk = &transfer;
+    request.index = 3;
+    request.length = 2;
+    check(browser.openRecords(request,writer) == LogReadError::None &&
+          transfer.chunk_bytes == 2*LogRecordBytes && !transfer.eof && !browser.hasStream(),
+          "read an interior record range");
+    std::ifstream expect(path,std::ios::binary);
+    expect.seekg(LogHeaderBytes + request.index*LogRecordBytes);
+    request.length = UINT32_MAX;
+    check(browser.openRecords(request,writer) == LogReadError::None &&
+          transfer.total_bytes == (count-3)*LogRecordBytes && transfer.eof && browser.hasStream(),
+          "clip record range at the last complete record before the tail");
+    std::array<uint8_t,BleBulkChunkBytes> expected{};
+    uint32_t received = 0;
+    do {
+        expect.read(reinterpret_cast<char*>(expected.data()),transfer.chunk_bytes);
+        check(expect.good() && std::memcmp(bytes.data(),expected.data(),transfer.chunk_bytes)==0,
+              "stream the original record bytes across buffer refills");
+        received += transfer.chunk_bytes;
+    } while (browser.hasStream() && browser.readBulk(transfer,bytes.data()) == LogReadError::None);
+    check(received == transfer.total_bytes && !browser.hasStream(),"complete the clipped range");
+
+    request.index = count;
+    check(browser.openRecords(request,writer) == LogReadError::None &&
+          transfer.eof && !transfer.total_bytes && !browser.hasStream(),"empty range at record EOF");
+    ++request.index;
+    check(browser.openRecords(request,writer) == LogReadError::Range && !browser.hasStream(),"range beyond record EOF");
+    --request.version;
+    check(browser.readLogInfo(request,writer) == LogReadError::Changed &&
+          browser.openRecords(request,writer) == LogReadError::Changed,"both commands check file version");
+    ++request.version;
+    const auto modified = std::filesystem::last_write_time(path);
+    { std::fstream out(path,std::ios::binary|std::ios::in|std::ios::out); out.put('x'); }
+    std::filesystem::last_write_time(path,modified);
+    check(browser.readLogInfo(request,writer) == LogReadError::Header &&
+          browser.openRecords(request,writer) == LogReadError::Header &&
+          !browser.hasStream(),"bad header with matching version releases the file");
+}
+
 void statisticsTests(const std::string& dir) {
     std::filesystem::create_directory(dir);
     const char* name="20261027_000000_0.gps.dat";const auto path=dir+"/"+name;
@@ -560,7 +683,7 @@ void testLogReader() {
     check(oversized.begin(oversized_request) && oversized.done() && oversized.result().error==LogReadError::Range,
           "oversized log directory fails as a bounded request");
     char root[]="/tmp/geoputer-reader-XXXXXX";check(mkdtemp(root)!=nullptr,"temporary read fixtures");
-    try {fileTransferProtocolTests();bleArchiveTests(std::string(root)+"/ble");statisticsUiTests();statisticsTests(std::string(root)+"/statistics");listTests(std::string(root)+"/pages"); sizeOnlyTests(std::string(root)+"/pages"+"-size-only");readTests(std::string(root)+"/read");activeTests(std::string(root)+"/active");deleteTests(std::string(root)+"/delete");uiTests();deleteUiTests();}
+    try {fileTransferProtocolTests();bleArchiveTests(std::string(root)+"/ble");bleRecordTests(std::string(root)+"/ble-records");statisticsUiTests();statisticsTests(std::string(root)+"/statistics");listTests(std::string(root)+"/pages"); sizeOnlyTests(std::string(root)+"/pages"+"-size-only");readTests(std::string(root)+"/read");activeTests(std::string(root)+"/active");deleteTests(std::string(root)+"/delete");uiTests();deleteUiTests();}
     catch(...) {std::filesystem::remove_all(root);throw;}
     std::filesystem::remove_all(root);
 }

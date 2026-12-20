@@ -20,7 +20,7 @@ public:
     void requestRegenerate(){if(started_ && !exit_requested_)regenerate_requested_=true;}
     bool exitReady()const{return view_.restart_ready;}
     const WifiView& view()const{return view_;}
-    void setStatus(const WifiDeviceInfo& status){status_=status;}
+    void setStatus(const WifiDeviceInfo& status){status_=status;files_.protectDataset(status_.selected.c_str());}
 private:
     class Handler;
     bool authorized();
@@ -41,7 +41,7 @@ private:
     static bool cancelDelete(void*);
     WebServer server_{80};
     int portal_dns_=-1;
-    wifi::Files files_;
+    wifi::BufferedFiles files_;
     WifiView view_{};
     WifiDeviceInfo status_{};
     StorageObserver* observer_=nullptr;

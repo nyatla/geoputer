@@ -197,12 +197,15 @@ export class NusClient {
       session.pending = { id: request?.id ?? null, method: request?.method, resolve, onRectRow, onBinaryChunk, onIntermediate };
     });
     const signal = session.controller.signal;
+    let offset = 0;
     try {
-      for (let offset = 0; offset < bytes.length; offset += packetSize)
+      for (; offset < bytes.length; offset += packetSize)
         await waitForGatt(session.rx.writeValueWithResponse(bytes.subarray(offset, offset + packetSize)), signal, writeTimeoutMs);
       return await waitForGatt(response, signal, timeoutMs);
     } catch (error) {
-      if (this.#session === session && !keepConnectionOnError) this.disconnect();
+      // A partial request has no LF yet. Retrying on this stream would join the two requests.
+      const partialWrite = offset > 0 && offset < bytes.length;
+      if (this.#session === session && (partialWrite || !keepConnectionOnError)) this.disconnect();
       throw error;
     } finally {
       session.pending = null;
@@ -219,12 +222,17 @@ export class NusClient {
       }), options);
   }
 
-  confirmNusAuthentication(options) {
+  confirmNusAuthentication(id, { onStage, ...options } = {}) {
+    const line = JSON.stringify({ jsonrpc: "2.0", id, method: "sys.info" });
     return this.#awaitAuthentication(async (_session, timeout) => {
-      if (!this.ready) await this.openServices({ keepConnectionOnError: true, timeoutMs: timeout() });
+      if (!this.ready) {
+        onStage?.("services");
+        await this.openServices({ keepConnectionOnError: true, timeoutMs: timeout() });
+      }
+      onStage?.("probe");
       const timeoutMs = timeout();
-      this.#events.onStep?.("NUSで /sys.info を確認");
-      return this.exchange("/sys.info", { keepConnectionOnError: true, timeoutMs, writeTimeoutMs: timeoutMs });
+      this.#events.onStep?.("NUSで sys.info を取得");
+      return this.exchange(line, { keepConnectionOnError: true, timeoutMs, writeTimeoutMs: timeoutMs });
     }, options);
   }
 
@@ -246,14 +254,14 @@ export class NusClient {
         if (signal.aborted || !session.gatt.connected ||
             (error.name !== "SecurityError" && error.name !== "NetworkError")) throw error;
         onRetry?.(error);
-        signal.throwIfAborted();
-        let timer;
-        try {
-          const limit = timeout();
-          await waitForGatt(new Promise(resolve => { timer = setTimeout(resolve, retryMs); }), signal, limit);
-        } finally {
-          clearTimeout(timer);
-        }
+      }
+      signal.throwIfAborted();
+      let timer;
+      try {
+        const limit = timeout();
+        await waitForGatt(new Promise(resolve => { timer = setTimeout(resolve, retryMs); }), signal, limit);
+      } finally {
+        clearTimeout(timer);
       }
     }
   }

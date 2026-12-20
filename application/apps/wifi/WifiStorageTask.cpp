@@ -40,6 +40,7 @@ void WifiStorageTask::handle(const WifiChannels::StorageRequest& request){
   if (!state_.revision) {
   WifiDeviceInfo info{};
   info.settings=*request.command.startup_settings;
+  if(request.command.selected_dataset) info.selected=*request.command.selected_dataset;
   info.card_state=CardState::NoCard;
   initializeCardSpi(spi_);
   {SdAccessScope access(this);drive_=initStorageCard(12,&spi_,config::SdSpiHz);if(drive_!=0xff){

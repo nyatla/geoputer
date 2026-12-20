@@ -19,4 +19,4 @@ with tempfile.TemporaryDirectory(prefix='rgp-panel-apps-') as folder:
  subprocess.run([*flags,*[str(r/p) for p in ['tests/ble_settings_tests.cpp','application/apps/ble/BleUiModel.cpp',
    'application/task/ui/LicenseText.cpp','application/Settings.cpp','application/BootMode.cpp']],'-o',str(ble)],check=True,timeout=120)
  subprocess.run([str(ble)],check=True,timeout=20)
- print("PASS: BLE system settings, independent restart and confirmed bond removal by address")
+ print("PASS: BLE pairing and disconnect screen, system settings, restart and bond removal")

@@ -126,6 +126,10 @@ private:
                 else if (key == "subscription") params->subscription = token;
                 else if (key == "state") params->target = token;
                 else if (key == "session") params->session = token;
+                else if (key == "path") params->file.path = token;
+                else if (key == "to") params->file.to = token;
+                else if (key == "total") params->file.total = token;
+                else if (key == "data") params->file.data = token;
                 else if (key == "directory") params->file.directory = token;
                 else if (key == "cursor") params->file.cursor = token;
                 else if (key == "limit") params->file.limit = token;
@@ -134,6 +138,7 @@ private:
                 else if (key == "index") params->file.index = token;
                 else if (key == "offset") params->file.offset = token;
                 else if (key == "length") params->file.length = token;
+                else if (key == "count") params->file.count = token;
                 else if (key == "lat") params->latitude = token;
                 else if (key == "lon") params->longitude = token;
                 else if (key == "points") params->points = token;

@@ -22,10 +22,14 @@ private:
 // persistent replacement journal recovers interrupted overwrites on next boot.
 class Files {
 public:
+    explicit Files(FIL& file, uint8_t* buffer = nullptr) : file_(file), buffer_(buffer) {}
+    void protectDataset(const char* id) { selected_ = id; }
+    bool writeAllowed(std::string_view path);
     void attach(uint8_t drive){drive_=drive;}
     bool recover();
     FRESULT stat(const char* path,FILINFO& info);
-    bool mkdir(const char* path);
+    bool mkdir(const char* path, bool existing_ok = false);
+    bool move(const char* from, const char* to);
     bool remove(const char* path,bool(*cancelled)(void*)=nullptr,void* context=nullptr);
     bool openRead(const char* path);
     bool read(void* out,unsigned bytes,unsigned& got);
@@ -35,6 +39,10 @@ public:
     bool write(const void* data,unsigned bytes);
     bool finish();
     void abort();
+    bool writing() const { return writing_; }
+    uint32_t written() const { return written_; }
+    uint32_t expected() const { return expected_; }
+    std::string_view target() const { return target_; }
     const char* error()const{return error_;}
     uint32_t size()const{return open_?static_cast<uint32_t>(f_size(&file_)):0;}
     uint8_t* buffer(){return buffer_;}
@@ -46,13 +54,25 @@ private:
     bool erasePrivate(const char* name);
     bool journal();
     bool existsNative(const char* path);
-    FIL file_{};
-    alignas(4) uint8_t buffer_[config::WifiTransferBytes]{};
+    FIL& file_;
+    uint8_t* buffer_;
+    const char* selected_ = "";
     char target_[256]{};
     const char* error_="";
     uint32_t expected_=0,written_=0;
     uint8_t drive_=0xff;
     bool open_=false,writing_=false,text_=false;
     Utf8Text utf8_;
+};
+
+// Wi-Fi owns its I/O storage. BLE borrows its existing FIL and transfer buffer.
+struct FileResources {
+    FIL file{};
+    alignas(4) uint8_t io_buffer[config::WifiTransferBytes]{};
+};
+
+class BufferedFiles final : private FileResources, public Files {
+public:
+    BufferedFiles() : Files(FileResources::file, FileResources::io_buffer) {}
 };
 }

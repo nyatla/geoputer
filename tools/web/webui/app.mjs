@@ -292,8 +292,7 @@ async function useSample() {
   reset();
   $("folder").value = "logs";
   sample = new SampleDevice(onMessage, locale);
-  const { result } = await sample.exchange("/sys.info");
-  await begin(result);
+  await begin(await rpc("sys.info"));
 }
 $("sample").onclick = () => run(useSample);
 $("connect").onclick = () => run(async () => {
@@ -301,21 +300,32 @@ $("connect").onclick = () => run(async () => {
   if (!name) return;
   reset();
   deviceName = name;
-  connectionMessage = "認証を確認中";
+  connectionMessage = "BLEサービスを取得中";
   notice(t("本体にPINが表示されたら入力してください。"));
   render();
+  const stages = {
+    services: ["BLEサービスを取得中", "BLEサービスの取得がタイムアウトしました。"],
+    probe: ["通信を確認中", "NUSからの応答がタイムアウトしました。"],
+  };
+  let stage = "services";
   let reply;
   try {
-    reply = await client.confirmNusAuthentication({ onRetry(error) {
-      console.info("[Geoputer BLE] 同じ接続で再試行", error.name, error.message);
-      connectionMessage = "認証待ち";
-      render();
-    } });
+    reply = await client.confirmNusAuthentication(++serial, {
+      onStage(next) {
+        if (stage === next) return;
+        stage = next;
+        connectionMessage = stages[stage][0];
+        console.info("[Geoputer BLE]", connectionMessage);
+        render();
+      },
+      onRetry(error) {
+        console.info("[Geoputer BLE] 同じ接続で再試行", error.name, error.message);
+      },
+    });
   } catch (error) {
     client.disconnect();
     reset();
-    if (error.name === "TimeoutError")
-      throw new Error(t("認証がタイムアウトしました。接続し直してください。"));
+    if (error.name === "TimeoutError") throw new Error(t(stages[stage][1]));
     throw error;
   }
   connectionMessage = "接続中";

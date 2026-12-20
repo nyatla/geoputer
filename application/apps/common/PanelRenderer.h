@@ -19,7 +19,9 @@ private:
  void beginFrame(uint8_t brightness, bool dimmed);
  void text(int x, int y, const char* text, uint16_t color = TFT_WHITE);
  void header(BatteryStatus battery,bool active,bool sd_unavailable,bool show_sd=true);
+ void dialogFrame(int top, int bottom);
  void dialog(const ChoiceDialog& dialog,UiLanguage language);
+ void pairingDialog(const BleUiModel& model);
  template<class Model>void present(const Model& model,bool sd_unavailable,bool show_sd=true);
  template<class Model>bool drawStartup(const Model& model,const char* mode,BootCheck sd,const StartupDisplay& startup);
  void drawClock(const ClockEntryModel& model, UiLanguage language);

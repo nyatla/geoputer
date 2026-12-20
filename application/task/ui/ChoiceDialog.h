@@ -4,7 +4,7 @@
 
 namespace geoputer {
 
-enum class DialogKind : uint8_t { None, DeleteLog, FormatSd, ResetSettings, RestartSystem, ExitUsbMode, RestartLogger, RebuildIndex, VerifyIndex, ClearDataset, GpsControl, ExitWifiMode, RegenerateWifi, BootFormat, BootDirectories, DisconnectUsbForExport, DiscardDatasetEdits, ExitBleMode, ForgetBlePeer };
+enum class DialogKind : uint8_t { None, DeleteLog, FormatSd, ResetSettings, RestartSystem, ExitUsbMode, RestartLogger, RebuildIndex, VerifyIndex, ClearDataset, GpsControl, ExitWifiMode, RegenerateWifi, BootFormat, BootDirectories, DisconnectUsbForExport, DiscardDatasetEdits, ExitBleMode, ForgetBlePeer, DisconnectBle };
 enum class DialogInput : uint8_t { Ignored, Changed, Cancelled, Accepted };
 
 // Confirmation dialogs select Cancel initially. Action menus omit that item and

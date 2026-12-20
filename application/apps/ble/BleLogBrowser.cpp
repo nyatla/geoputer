@@ -5,6 +5,10 @@
 
 namespace geoputer {
 namespace {
+bool datasetEntry(ManagedFolder folder, std::string_view name, bool directory) {
+    return folder == ManagedFolder::Datasets ? directory && DatasetId::valid(name) : !directory && managedName(name);
+}
+
 bool validTransferName(std::string_view name, bool exported) {
     if (!validBleFileName(name)) return false;
     if (!exported) return validLogName(name.data());
@@ -15,7 +19,7 @@ bool validTransferName(std::string_view name, bool exported) {
            LogDirectory::equal(ext,".csv",true);
 }
 #ifdef ARDUINO_ARCH_ESP32
-uint32_t fatFileInfo(const FILINFO& status, int8_t offset, BleLogFileInfo& info) {
+void fatFileInfo(const FILINFO& status, int8_t offset, BleLogFileInfo& info) {
     info.size_bytes = status.fsize;
     const uint32_t stamp = (uint32_t(status.fdate) << 16) | status.ftime;
     uint64_t utc;
@@ -24,7 +28,15 @@ uint32_t fatFileInfo(const FILINFO& status, int8_t offset, BleLogFileInfo& info)
         localMinuteUtc({1980u + (status.fdate >> 9), (status.fdate >> 5) & 15u, status.fdate & 31u,
                         unsigned(status.ftime >> 11), (status.ftime >> 5) & 63u, 0},offset,utc))
         info.modified_utc_ms = utc + seconds * 1000u;
-    return stamp;
+    info.version = (uint64_t(info.size_bytes) << 32) | stamp;
+}
+#else
+LogReadError hostFileInfo(const struct stat& status, BleLogFileInfo& info) {
+    if (status.st_size < 0 || uint64_t(status.st_size) > UINT32_MAX) return LogReadError::Io;
+    info.size_bytes = static_cast<uint32_t>(status.st_size);
+    info.version = (uint64_t(info.size_bytes) << 32) | static_cast<uint32_t>(status.st_mtime);
+    if (status.st_mtime > 0) info.modified_utc_ms = uint64_t(status.st_mtime) * 1000;
+    return LogReadError::None;
 }
 #endif
 } // namespace
@@ -32,7 +44,6 @@ uint32_t fatFileInfo(const FILINFO& status, int8_t offset, BleLogFileInfo& info)
 LogReadError BleLogBrowser::fileInfo(const LogDirectory& directory,const char* name,int8_t offset,
                                     BleLogFileInfo& info) {
     SdAccessScope access(observer_);
-    uint32_t stamp;
 #ifdef ARDUINO_ARCH_ESP32
     FILINFO status{};
     const auto path = directory.path(name);
@@ -42,134 +53,151 @@ LogReadError BleLogBrowser::fileInfo(const LogDirectory& directory,const char* n
         result == FR_NO_FILESYSTEM) return LogReadError::NoCard;
     if (result != FR_OK) return LogReadError::Io;
     if (status.fattrib & AM_DIR) return LogReadError::InvalidName;
-    stamp = fatFileInfo(status,offset,info);
+    fatFileInfo(status,offset,info);
+    return LogReadError::None;
 #else
     (void)offset;
     struct stat status{};
     if (directory.stat(name,status)) return errno == ENOENT ? LogReadError::NotFound : LogReadError::Io;
     if (!S_ISREG(status.st_mode)) return LogReadError::InvalidName;
-    if (status.st_size < 0 || uint64_t(status.st_size) > UINT32_MAX) return LogReadError::Io;
-    info.size_bytes = static_cast<uint32_t>(status.st_size);
-    stamp = static_cast<uint32_t>(status.st_mtime);
-    if (status.st_mtime > 0) info.modified_utc_ms = uint64_t(status.st_mtime) * 1000;
+    return hostFileInfo(status,info);
 #endif
-    info.version = (uint64_t(info.size_bytes) << 32) | stamp;
-    return LogReadError::None;
 }
 
-bool BleLogBrowser::begin(const BleLogBrowseRequest& request, LogWriter& writer) {
-    reply_ = {};
+bool BleLogBrowser::begin(const BleLogBrowseRequest& request, LogWriter& writer, LogReadError& error) {
+    if (request.transfer_entry) *request.transfer_entry = {};
+    else *request.log = {};
     if (!reader_.releaseForReuse()) {
-        reply_.error = LogReadError::Io;
+        error = LogReadError::Io;
         return false;
     }
     utc_offset_hours_ = request.utc_offset_hours;
-    if (request.kind == BleLogBrowseKind::TransferList) return beginTransferList(request,writer);
+    if (request.kind == BleLogBrowseKind::TransferList) return beginTransferList(request,writer,error);
     if (request.kind == BleLogBrowseKind::TransferListNext) {
-        if (transfer_list_open_) return true;
-        reply_.error = LogReadError::Io;
+        if (list_open_) return true;
+        error = LogReadError::Io;
         return false;
     }
-    LogReadRequest read{};
     if (request.kind == BleLogBrowseKind::List) {
         if (!request.limit || request.limit > BleLogPageSize) {
-            reply_.error = LogReadError::Range;
+            error = LogReadError::Range;
             return false;
         }
-        if (request.exported) return beginExportList(request);
-        if (request.name[0] && !validLogName(request.name)) {
-            reply_.error = LogReadError::InvalidName;
+        if (request.folder == ManagedFolder::Root || request.folder == ManagedFolder::Geoputer) {
+            unsigned i = 0;
+            while (request.name[0] && !managedChild(request.folder,i).empty() &&
+                   managedChild(request.folder,i) != request.name) ++i;
+            if (request.name[0] && !managedChild(request.folder,i).empty()) ++i;
+            for (auto name = managedChild(request.folder,i); !name.empty(); name = managedChild(request.folder,++i)) {
+                auto& reply = *request.log;
+                if (reply.count == request.limit) { reply.has_older = true; break; }
+                auto& file = reply.files[reply.count++];
+                std::memcpy(file.name,name.data(),name.size());
+                file.directory = true;
+            }
             return false;
         }
-        read.kind = LogReadKind::List;
-        read.count = request.limit;
-        read.direction = request.name[0] ? LogListDirection::Older : LogListDirection::Newest;
-        std::memcpy(read.anchor,request.name,sizeof(read.anchor));
-    } else {
-        read.kind = LogReadKind::Point;
-        read.start = request.index;
-        std::memcpy(read.name,request.name,sizeof(read.name));
-        if (!validLogName(request.name)) reply_.error = LogReadError::InvalidName;
-        else if (writer.matches(directory_,read.name,true)) reply_.error = LogReadError::Active;
-        else {
-            BleLogFileInfo info;
-            reply_.error = fileInfo(directory_,read.name,request.utc_offset_hours,info);
-            if (reply_.error == LogReadError::None && info.version != request.version)
-                reply_.error = LogReadError::Changed;
+        if (request.name[0] &&
+            !(request.folder == ManagedFolder::Datasets ? DatasetId::valid(std::string_view(request.name)) :
+              request.folder == ManagedFolder::Dataset ? managedName(request.name) :
+              request.exported ? validBleFileName(request.name) : validLogName(request.name))) {
+            error = LogReadError::InvalidName;
+            return false;
         }
-        if (reply_.error != LogReadError::None) return false;
+        const bool opened = openList(listPath(request).view(),error);
+        if (!opened && error == LogReadError::None &&
+            (request.folder == ManagedFolder::Dataset || request.folder == ManagedFolder::Datasets)) error = LogReadError::NotFound;
+        return opened;
     }
+    LogReadRequest read{};
+    read.kind = LogReadKind::Point;
+    read.start = request.index;
+    std::memcpy(read.name,request.name,sizeof(read.name));
+    if (!validLogName(read.name)) error = LogReadError::InvalidName;
+    else if (writer.matches(directory_,read.name,true)) error = LogReadError::Active;
+    else {
+        BleLogFileInfo info;
+        error = fileInfo(directory_,read.name,request.utc_offset_hours,info);
+        if (error == LogReadError::None && info.version != request.version)
+            error = LogReadError::Changed;
+    }
+    if (error != LogReadError::None) return false;
     if (reader_.begin(read)) return true;
-    reply_.error = LogReadError::Io;
+    error = LogReadError::Io;
     return false;
 }
 
-bool BleLogBrowser::step(LogWriter& writer, bool cancelled) {
-    if (transfer_list_open_) return stepTransferList(writer,cancelled);
-    if (export_list_) return stepExportList(cancelled);
+bool BleLogBrowser::step(const BleLogBrowseRequest& request, LogWriter& writer, bool cancelled, LogReadError& error) {
+    if (request.transfer_entry) return stepTransferList(writer,cancelled,*request.transfer_entry,error);
+    if (request.kind == BleLogBrowseKind::List) return stepList(request,writer,cancelled,error);
     if (cancelled) reader_.cancel();
     else if (!reader_.step(&writer)) return false;
     const auto& result = reader_.result();
-    reply_.error = result.error;
-    if (reply_.error != LogReadError::None) return true;
-    if (result.request.kind == LogReadKind::Point) {
-        std::memcpy(reply_.record,result.data.records[0],sizeof(reply_.record));
-        return true;
-    }
-    reply_.count = result.count;
-    reply_.has_older = result.has_older;
-    for (unsigned i=0; i<reply_.count; ++i) {
-        auto& entry = reply_.files[i];
-        std::memcpy(entry.name,result.data.list.names[i],sizeof(entry.name));
-        reply_.error = fileInfo(directory_,entry.name,utc_offset_hours_,entry);
-        if (reply_.error != LogReadError::None) return true;
-        entry.readable = entry.size_bytes >= LogHeaderBytes && !writer.matches(directory_,entry.name,true);
-    }
+    error = result.error;
+    if (error == LogReadError::None)
+        std::memcpy(request.log->record,result.data.records[0],sizeof(request.log->record));
     return true;
 }
 
-bool BleLogBrowser::beginTransferList(const BleLogBrowseRequest& request, LogWriter& writer) {
-    SdAccessScope access(observer_);
+bool BleLogBrowser::beginTransferList(const BleLogBrowseRequest& request, LogWriter& writer, LogReadError& error) {
     transfer_exported_ = request.exported;
-    const auto& directory = transfer_exported_ ? exports_ : directory_;
-#ifdef ARDUINO_ARCH_ESP32
-    const auto path = fatFsPath(drive_,directory.root());
-    const auto status = f_opendir(&transfer_list_,path.c_str());
-    if (status != FR_OK) {
-        if (status != FR_NO_PATH && status != FR_NO_FILE) reply_.error = LogReadError::Io;
+    transfer_folder_ = request.folder;
+    if (!openList(listPath(request).view(),error)) {
+        if (error == LogReadError::None &&
+            (request.folder == ManagedFolder::Dataset || request.folder == ManagedFolder::Datasets)) error = LogReadError::NotFound;
         return false;
     }
-#else
-    transfer_list_ = directory.open();
-    if (!transfer_list_) {
-        if (errno != ENOENT) reply_.error = LogReadError::Io;
-        return false;
-    }
-#endif
     transfer_total_ = transfer_remaining_ = 0;
-    const auto excluded = transfer_exported_ ? std::string_view{} : writer.retainedName();
+    const auto excluded = transfer_exported_ || transfer_folder_ == ManagedFolder::Dataset ||
+        transfer_folder_ == ManagedFolder::Datasets ? std::string_view{} : writer.retainedName();
     if (!excluded.empty()) std::memcpy(transfer_excluded_,excluded.data(),excluded.size());
     transfer_excluded_[excluded.size()] = '\0';
-    transfer_list_open_ = transfer_counting_ = true;
+    transfer_counting_ = true;
     return true;
 }
 
-void BleLogBrowser::closeTransferList() {
-    if (!transfer_list_open_) return;
-    SdAccessScope access(observer_);
-#ifdef ARDUINO_ARCH_ESP32
-    f_closedir(&transfer_list_);
-#else
-    closedir(transfer_list_);
-    transfer_list_ = nullptr;
-#endif
-    transfer_list_open_ = false;
+TemporaryPath BleLogBrowser::listPath(const BleLogBrowseRequest& request) const {
+    if (request.folder == ManagedFolder::Datasets) return TemporaryPath(datasets_);
+    if (request.folder == ManagedFolder::Dataset) return datasetDirectory(request.dataset.view(), datasets_);
+    return TemporaryPath(request.exported ? exports_.root() : directory_.root());
 }
 
-bool BleLogBrowser::stepTransferList(LogWriter& writer, bool cancelled) {
+bool BleLogBrowser::openList(std::string_view directory, LogReadError& error) {
+    SdAccessScope access(observer_);
+#ifdef ARDUINO_ARCH_ESP32
+    const auto path = fatFsPath(drive_,directory);
+    const auto status = f_opendir(&list_,path.c_str());
+    if (status != FR_OK) {
+        if (status != FR_NO_PATH && status != FR_NO_FILE) error = LogReadError::Io;
+        return false;
+    }
+#else
+    list_ = opendir(TemporaryPath(directory).c_str());
+    if (!list_) {
+        if (errno != ENOENT) error = LogReadError::Io;
+        return false;
+    }
+#endif
+    list_open_ = true;
+    return true;
+}
+
+void BleLogBrowser::closeList() {
+    if (!list_open_) return;
+    SdAccessScope access(observer_);
+#ifdef ARDUINO_ARCH_ESP32
+    f_closedir(&list_);
+#else
+    closedir(list_);
+    list_ = nullptr;
+#endif
+    list_open_ = false;
+}
+
+bool BleLogBrowser::stepTransferList(LogWriter& writer, bool cancelled, BleTransferListEntry& reply, LogReadError& error) {
     if (cancelled) {
-        reply_.error = LogReadError::Cancelled;
-        closeTransferList();
+        error = LogReadError::Cancelled;
+        closeList();
         return true;
     }
     SdAccessScope access(observer_);
@@ -178,166 +206,254 @@ bool BleLogBrowser::stepTransferList(LogWriter& writer, bool cancelled) {
     for (unsigned scanned = 0; scanned < 10; ++scanned) {
 #ifdef ARDUINO_ARCH_ESP32
         FILINFO entry{};
-        const auto status = f_readdir(&transfer_list_,&entry);
+        const auto status = f_readdir(&list_,&entry);
         if (status != FR_OK) {
-            reply_.error = LogReadError::Io;
+            error = LogReadError::Io;
             break;
         }
         const std::string_view name(entry.fname);
         const bool end = name.empty();
+        const bool is_directory = entry.fattrib & AM_DIR;
 #else
         errno = 0;
-        const auto* entry = readdir(transfer_list_);
+        const auto* entry = readdir(list_);
         if (!entry && errno) {
-            reply_.error = LogReadError::Io;
+            error = LogReadError::Io;
             break;
         }
         const auto name = entry ? std::string_view(entry->d_name) : std::string_view{};
         const bool end = !entry;
+        const bool is_directory = entry && entry->d_type == DT_DIR;
 #endif
         if (end) {
-            if (!transfer_counting_) reply_.error = LogReadError::Changed;
+            if (!transfer_counting_) error = LogReadError::Changed;
             if (!transfer_counting_ || !transfer_total_) {
-                reply_.total = transfer_total_;
-                closeTransferList();
+                reply.total = transfer_total_;
+                closeList();
                 return true;
             }
             // The wire format requires the total in every entry.
 #ifdef ARDUINO_ARCH_ESP32
-            if (f_readdir(&transfer_list_,nullptr) != FR_OK) {
-                reply_.error = LogReadError::Io;
+            if (f_readdir(&list_,nullptr) != FR_OK) {
+                error = LogReadError::Io;
                 break;
             }
 #else
-            rewinddir(transfer_list_);
+            rewinddir(list_);
 #endif
             transfer_remaining_ = transfer_total_;
             transfer_counting_ = false;
             continue;
         }
-        if (!validTransferName(name,transfer_exported_) ||
+        const bool datasets = transfer_folder_ == ManagedFolder::Dataset || transfer_folder_ == ManagedFolder::Datasets;
+        if (datasets ? !datasetEntry(transfer_folder_,name,is_directory) :
+            is_directory || !validTransferName(name,transfer_exported_) ||
             (!transfer_exported_ && (LogDirectory::equal(name,transfer_excluded_,true) ||
                                      writer.matches(directory,name,true)))) continue;
         BleLogFileInfo info{};
 #ifdef ARDUINO_ARCH_ESP32
-        if (entry.fattrib & AM_DIR) continue;
-        if (!transfer_exported_ && entry.fsize < LogHeaderBytes) continue;
+        if (!datasets && !transfer_exported_ && entry.fsize < LogHeaderBytes) continue;
         if (!transfer_counting_) fatFileInfo(entry,utc_offset_hours_,info);
 #else
         struct stat status{};
-        if (directory.stat(name,status)) {
-            reply_.error = LogReadError::Io;
+        if (datasets ? fstatat(dirfd(list_),name.data(),&status,AT_SYMLINK_NOFOLLOW) : directory.stat(name,status)) {
+            error = LogReadError::Io;
             break;
         }
-        if (!S_ISREG(status.st_mode) || (!transfer_exported_ && status.st_size < static_cast<off_t>(LogHeaderBytes))) continue;
+        if ((!S_ISREG(status.st_mode) && !is_directory) ||
+            (!datasets && !transfer_exported_ && status.st_size < static_cast<off_t>(LogHeaderBytes))) continue;
         if (!transfer_counting_) {
-            reply_.error = fileInfo(directory,entry->d_name,utc_offset_hours_,info);
-            if (reply_.error != LogReadError::None) break;
+            error = hostFileInfo(status,info);
+            if (error != LogReadError::None) break;
         }
 #endif
         if (transfer_counting_) {
             ++transfer_total_;
             continue;
         }
-        std::memcpy(info.name,name.data(),name.size());
-        reply_.files[0] = info;
-        reply_.count = 1;
-        reply_.total = transfer_total_;
-        if (!--transfer_remaining_) closeTransferList();
+        std::memcpy(reply.name,name.data(),name.size());
+        reply.modified_utc_ms = info.modified_utc_ms;
+        reply.size_bytes = info.size_bytes;
+        reply.total = transfer_total_;
+        reply.directory = is_directory;
+        if (!--transfer_remaining_) closeList();
         return true;
     }
-    if (reply_.error == LogReadError::None) return false;
-    reply_.total = transfer_total_;
-    closeTransferList();
+    if (error == LogReadError::None) return false;
+    reply.total = transfer_total_;
+    closeList();
     return true;
 }
 
-bool BleLogBrowser::beginExportList(const BleLogBrowseRequest& request) {
-    if (request.name[0] && !validBleFileName({request.name,strnlen(request.name,sizeof(request.name))})) {
-        reply_.error = LogReadError::InvalidName;
-        return false;
-    }
-    SdAccessScope access(observer_);
-    errno = 0;
-    export_list_ = exports_.open();
-    if (!export_list_) {
-        if (errno != ENOENT) reply_.error = LogReadError::Io;
-        return false;
-    }
-    std::memcpy(export_cursor_,request.name,sizeof(export_cursor_));
-    export_limit_ = request.limit;
-    return true;
-}
-
-void BleLogBrowser::closeExportList() {
-    if (!export_list_) return;
-    SdAccessScope access(observer_);
-    closedir(export_list_);
-    export_list_ = nullptr;
-}
-
-bool BleLogBrowser::stepExportList(bool cancelled) {
+bool BleLogBrowser::stepList(const BleLogBrowseRequest& request, LogWriter& writer, bool cancelled, LogReadError& error) {
     SdAccessScope access(observer_);
     if (cancelled) {
-        reply_.error = LogReadError::Cancelled;
-        closeExportList();
+        error = LogReadError::Cancelled;
+        closeList();
         return true;
     }
+    const auto& directory = request.exported ? exports_ : directory_;
+    auto& reply = *request.log;
+    const bool datasets = request.folder == ManagedFolder::Dataset || request.folder == ManagedFolder::Datasets;
+    const auto compare = [plain = request.exported || datasets](const char* a, const char* b) {
+        return plain ? std::strcmp(a,b) : compareLogNames(a,b);
+    };
     for (unsigned scanned=0; scanned<10; ++scanned) {
+#ifdef ARDUINO_ARCH_ESP32
+        FILINFO status{};
+        if (f_readdir(&list_,&status) != FR_OK) error = LogReadError::Io;
+        const auto* name = status.fname;
+        const bool is_directory = status.fattrib & AM_DIR;
+#else
         errno = 0;
-        const auto* entry = readdir(export_list_);
-        if (!entry) {
-            if (errno) reply_.error = LogReadError::Io;
-            closeExportList();
-            for (unsigned i=0; reply_.error == LogReadError::None && i<reply_.count; ++i) {
-                auto& info = reply_.files[i];
-                reply_.error = fileInfo(exports_,info.name,utc_offset_hours_,info);
-                info.readable = reply_.error == LogReadError::None;
+        const auto* entry = readdir(list_);
+        if (!entry && errno) error = LogReadError::Io;
+        const auto* name = entry ? entry->d_name : "";
+        const bool is_directory = entry && entry->d_type == DT_DIR;
+#endif
+        if (error != LogReadError::None || !name[0]) {
+            closeList();
+            if (error == LogReadError::None && !request.exported && !datasets) {
+                for (unsigned i=0; i<reply.count; ++i) {
+                    auto& file = reply.files[i];
+                    file.readable = file.size_bytes >= LogHeaderBytes && !writer.matches(directory,file.name,true);
+                }
             }
             return true;
         }
-        const char* name = entry->d_name;
-        if (!validBleFileName(name) || (export_cursor_[0] && std::strcmp(name,export_cursor_) >= 0)) continue;
-        if (entry->d_type != DT_REG) {
-            if (entry->d_type != DT_UNKNOWN) continue;
-            struct stat status{};
-            if (exports_.stat(name,status)) {
-                reply_.error = LogReadError::Io;
-                closeExportList();
-                return true;
-            }
-            if (!S_ISREG(status.st_mode)) continue;
+        if ((datasets ? !datasetEntry(request.folder,name,is_directory) :
+             is_directory || !(request.folder == ManagedFolder::Export ? validTransferName(name,true) :
+                               request.exported ? validBleFileName(name) : validLogName(name))) ||
+            (request.name[0] && compare(name,request.name) >= 0)) continue;
+        if (!datasets && !directory.fits(name)) {
+            error = LogReadError::Range;
+            closeList();
+            return true;
         }
+#ifndef ARDUINO_ARCH_ESP32
+        struct stat status{};
+        if (datasets ? fstatat(dirfd(list_),name,&status,AT_SYMLINK_NOFOLLOW) : directory.stat(name,status)) {
+            error = LogReadError::Io;
+            closeList();
+            return true;
+        }
+        if (!S_ISREG(status.st_mode) && !is_directory) continue;
+#endif
 
-        auto* end = reply_.files + reply_.count;
-        auto* insert = std::find_if(reply_.files,end,[&](const BleLogFileInfo& info) {
-            return std::strcmp(name,info.name) > 0;
+        auto* end = reply.files + reply.count;
+        auto* insert = std::find_if(reply.files,end,[&](const BleLogFileInfo& info) {
+            return compare(name,info.name) > 0;
         });
-        if (reply_.count == export_limit_) {
-            reply_.has_older = true;
+        if (reply.count == request.limit) {
+            reply.has_older = true;
             if (insert == end) continue;
             --end;
-        } else ++reply_.count;
+        } else ++reply.count;
         std::move_backward(insert,end,end+1);
+        *insert = {};
         std::strcpy(insert->name,name);
+#ifdef ARDUINO_ARCH_ESP32
+        fatFileInfo(status,request.utc_offset_hours,*insert);
+#else
+        error = hostFileInfo(status,*insert);
+        if (error != LogReadError::None) {
+            closeList();
+            return true;
+        }
+#endif
+        insert->directory = is_directory;
+        insert->readable = !is_directory && (request.exported || datasets);
     }
     return false;
+}
+
+LogReadError BleLogBrowser::openLog(const BleLogBrowseRequest& request,LogWriter& writer,
+                                    BleLogMetadata& metadata) {
+    closeBulk();
+    if (!validLogName(request.name) || !directory_.fits(request.name)) return LogReadError::InvalidName;
+    if (writer.matches(directory_,request.name,true)) return LogReadError::Active;
+    BleLogFileInfo info;
+    if (const auto error = fileInfo(directory_,request.name,0,info); error != LogReadError::None) return error;
+    if (info.version != request.version) return LogReadError::Changed;
+    if (info.size_bytes < LogHeaderBytes) return LogReadError::Header;
+    if (!reader_.releaseForReuse()) return LogReadError::Io;
+
+    SdAccessScope access(observer_);
+    if (!bulk_.openRead(directory_.path(request.name).view())) return LogReadError::Io;
+    uint64_t size = 0;
+    if (!bulk_.size(size)) {
+        bulk_.close();
+        return LogReadError::Io;
+    }
+    if (size != info.size_bytes) {
+        bulk_.close();
+        return LogReadError::Changed;
+    }
+    if (!bulk_.read(request.bytes,LogHeaderBytes)) {
+        bulk_.close();
+        return LogReadError::Io;
+    }
+    if (!validLogHeader(request.bytes)) {
+        bulk_.close();
+        return LogReadError::Header;
+    }
+    metadata.started = logGet(request.bytes+24,8);
+    metadata.records = (info.size_bytes-LogHeaderBytes)/LogRecordBytes;
+    metadata.format = logGet(request.bytes+8,2);
+    return LogReadError::None;
+}
+
+LogReadError BleLogBrowser::readLogInfo(const BleLogBrowseRequest& request,LogWriter& writer) {
+    const auto error = openLog(request,writer,request.log->metadata);
+    if (error != LogReadError::None) return error;
+    SdAccessScope access(observer_);
+    return bulk_.close() ? LogReadError::None : LogReadError::Io;
+}
+
+LogReadError BleLogBrowser::openRecords(const BleLogBrowseRequest& request,LogWriter& writer) {
+    auto& out = *request.bulk;
+    out = {};
+    BleLogMetadata metadata;
+    const auto error = openLog(request,writer,metadata);
+    if (error != LogReadError::None) return error;
+    if (!request.length || request.index > metadata.records) {
+        closeBulk();
+        return LogReadError::Range;
+    }
+    const auto count = std::min(request.length,metadata.records - request.index);
+    out.total_bytes = count * LogRecordBytes;
+    out.eof = request.index + count == metadata.records;
+    {
+        SdAccessScope access(observer_);
+        if (!count) return bulk_.close() ? LogReadError::None : LogReadError::Io;
+        const auto offset = LogHeaderBytes + request.index * LogRecordBytes;
+        if (request.index && !bulk_.seek(offset)) {
+            bulk_.close();
+            return LogReadError::Io;
+        }
+    }
+    bulk_remaining_ = out.total_bytes;
+    return readBulk(out,request.bytes);
 }
 
 LogReadError BleLogBrowser::openFile(const BleLogBrowseRequest& request,LogWriter& writer) {
     auto& out = *request.bulk;
     out = {};
-    const auto& directory = request.exported ? exports_ : directory_;
+    const bool dataset = request.folder == ManagedFolder::Dataset;
+    const auto directory_path = dataset ? datasetDirectory(request.dataset.view(), datasets_) : TemporaryPath();
+    const LogDirectory dataset_directory(directory_path.view());
+    const auto& directory = dataset ? dataset_directory : request.exported ? exports_ : directory_;
     const bool streaming = request.kind == BleLogBrowseKind::FileStream;
     const std::string_view name(request.name,strnlen(request.name,sizeof(request.name)));
-    const auto valid = streaming ? validTransferName(name,request.exported)
-        : request.exported ? validBleFileName(name) : validLogName(request.name);
+    const auto valid = dataset ? managedName(name) :
+        streaming || request.folder == ManagedFolder::Export ? validTransferName(name,request.exported) :
+        request.exported ? validBleFileName(name) : validLogName(request.name);
     if (!valid || !directory.fits(request.name)) return LogReadError::InvalidName;
-    if (!request.exported && writer.matches(directory,request.name,true)) return LogReadError::Active;
+    if (!dataset && !request.exported && writer.matches(directory,request.name,true)) return LogReadError::Active;
     BleLogFileInfo info;
     if (const auto error = fileInfo(directory,request.name,0,info); error != LogReadError::None) return error;
     if (!streaming && info.version != request.version) return LogReadError::Changed;
-    if (streaming && !request.exported && info.size_bytes < LogHeaderBytes) return LogReadError::Header;
+    if (streaming && !dataset && !request.exported && info.size_bytes < LogHeaderBytes) return LogReadError::Header;
     if (!request.length || request.index > info.size_bytes) return LogReadError::Range;
 
     const auto range = std::min(request.length,info.size_bytes - request.index);

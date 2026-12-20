@@ -15,9 +15,14 @@ public:
     uint32_t session();
     uint32_t connection(uint32_t session);
     bool receive(uint32_t session, file_transfer::Command& command);
-    size_t notifyLimit(uint32_t session);
+    void grant(uint32_t session, uint8_t* destination, size_t capacity);
+    size_t notifyLimit(uint32_t session, uint16_t* peer_mtu = nullptr);
     bool send(uint32_t session, const uint8_t* bytes, size_t size);
     void close(uint32_t session);
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    uint32_t receivedAtUs() const { return taken_at_us_; }
+    uint16_t connectionInterval(uint32_t session);
+#endif
 
 private:
     void onSubscribe(NimBLECharacteristic*, NimBLEConnInfo& info, uint16_t value) override;
@@ -31,6 +36,9 @@ private:
     file_transfer::Receiver receiver_;
     uint32_t session_ = 0;
     uint16_t subscriber_ = NoConnection;
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    uint32_t received_at_us_ = 0, taken_at_us_ = 0;
+#endif
 };
 
 } // namespace geoputer::ble

@@ -205,6 +205,7 @@ void WifiService::status() {
     emit("{\"session\":");quoted(csrf_);emit(",\"version\":");quoted(ApplicationVersion);
     emit(",\"sd\":");quoted(cardStateName(status_.card_state));
     emit(",\"notice\":");quoted(upload_error_);emit(",\"ssid\":");quoted(view_.ssid);
+    emit(",\"selectedDataset\":");quoted(status_.selected.c_str());
     emit(",\"wordbookLanguage\":");quoted(status_.settings.wordbook_language);
     char extra[96];std::snprintf(extra,sizeof(extra),",\"screenTimeout\":%u,\"pageEntries\":%u,\"textMaxBytes\":%lu,\"uploadMaxBytes\":%lu",
         ScreenTimeouts[status_.settings.screen_timeout],config::WifiPageEntries,static_cast<unsigned long>(config::WifiTextMaxBytes),static_cast<unsigned long>(config::WifiUploadMaxBytes));emit(extra);

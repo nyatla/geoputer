@@ -1,4 +1,5 @@
 #include "WifiFiles.h"
+#include "../task/storage/ManagedFilePath.h"
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -8,12 +9,6 @@ namespace {
 constexpr char DataRoot[]="/geoputer";
 constexpr char Private[]="/geoputer/.rgp-wifi";
 constexpr uint32_t MaxUpload=config::WifiUploadMaxBytes; // Arduino WebServer Content-Length is signed 32 bit.
-bool dataRoot(std::string_view path) {
-    return path.size()==sizeof(DataRoot)-1 &&
-        std::equal(path.begin(),path.end(),DataRoot,[](char a,char b){
-            return std::tolower(static_cast<unsigned char>(a))==std::tolower(static_cast<unsigned char>(b));
-        });
-}
 bool reserved(std::string_view name) {
     constexpr char prefix[]=".rgp-";
     if(name.size()<sizeof(prefix)-1)return false;
@@ -121,9 +116,36 @@ bool Files::privatePath(const char* name,char* out,size_t bytes)const {
 bool Files::existsNative(const char* path){FILINFO info{};return f_stat(path,&info)==FR_OK;}
 bool Files::erasePrivate(const char* name){char p[64];privatePath(name,p,sizeof(p));const auto r=f_unlink(p);return r==FR_OK || r==FR_NO_FILE || r==FR_NO_PATH;}
 FRESULT Files::stat(const char* path,FILINFO& info){char p[260];if(!native(path,p,sizeof(p)))return FR_INVALID_NAME;return f_stat(p,&info);}
-bool Files::mkdir(const char* path) {
+bool Files::writeAllowed(std::string_view path) {
+    if (protectedManagedFolder(path)) return false;
+    const auto id = datasetPathId(path);
+    if (id.empty() || !selected_[0]) return true;
+    if (fatNameEqual(id, selected_)) return false;
+    char selected[64];
+    std::snprintf(selected, sizeof(selected), "%u:/geoputer/dataset/%s", drive_, selected_);
+    FILINFO info{};
+    const auto status = f_stat(selected, &info);
+    if (status == FR_NO_PATH || status == FR_NO_FILE) return true;
+    return status == FR_OK && !fatNameEqual(id, info.altname);
+}
+
+bool Files::mkdir(const char* path, bool existing_ok) {
     char p[260];if(!validPath(path,false)||!native(path,p,sizeof(p)))return fail("Invalid directory path");
-    return f_mkdir(p)==FR_OK || fail("Cannot create directory (exists, full, or SD error)");
+    if (!protectedManagedFolder(path) && !writeAllowed(path)) return fail("Directory is protected");
+    const auto result = f_mkdir(p);
+    if (result == FR_OK) return true;
+    FILINFO info{};
+    return (existing_ok && result == FR_EXIST && f_stat(p,&info) == FR_OK && (info.fattrib & AM_DIR)) ||
+           fail("Cannot create directory (exists, full, or SD error)");
+}
+
+bool Files::move(const char* from, const char* to) {
+    char source[260], target[260];
+    if (!validPath(from,false) || !validPath(to,false) ||
+        !native(from,source,sizeof(source)) || !native(to,target,sizeof(target)))
+        return fail("Invalid move path");
+    if (!writeAllowed(from) || !writeAllowed(to)) return fail("Path is protected");
+    return f_rename(source,target) == FR_OK || fail("Cannot move file or directory");
 }
 bool Files::close() {
     if(!open_)return true;
@@ -140,12 +162,12 @@ bool Files::read(void* out,unsigned bytes,unsigned& got) {
     got=0;return (open_ && f_read(&file_,out,bytes,&got)==FR_OK) || fail("SD read failed");
 }
 bool Files::inspectText(const char* path,char version[17]) {
-    if(!textExtension(path))return fail("Only text files can be viewed or edited");
+    if(!buffer_ || !textExtension(path))return fail("Only text files can be viewed or edited");
     if(!openRead(path))return false;
     if(size()>config::WifiTextMaxBytes){close();return fail("Text exceeds 64 KiB limit");}
     Utf8Text utf8;uint64_t h=HashStart;bool ok=true;
     for(;;) {
-        unsigned n=0;if(!read(buffer_,sizeof(buffer_),n)){ok=false;break;}
+        unsigned n=0;if(!read(buffer_,config::WifiTransferBytes,n)){ok=false;break;}
         if(!n)break;
         h=hash(h,buffer_,n);if(!utf8.accept(buffer_,n)){ok=false;break;}
     }
@@ -184,6 +206,7 @@ bool Files::beginWrite(const char* path,uint32_t size,bool replace,const char* v
     error_="";
     if(open_ || writing_)return fail("File operation busy");
     if(!validPath(path,false) || size>MaxUpload)return fail("Invalid path or file exceeds 2 GiB HTTP limit");
+    if(!writeAllowed(path))return fail("Destination is protected");
     if(text && (size>config::WifiTextMaxBytes || !textExtension(path)))return fail("Unsupported text file or size");
     if(!recover())return false;
     FILINFO info{};const auto sr=stat(path,info);
@@ -228,7 +251,7 @@ bool Files::finish() {
 }
 void Files::abort(){close();writing_=false;erasePrivate("upload");}
 bool Files::remove(const char* logical,bool(*cancelled)(void*),void* context) {
-    if(!validPath(logical,false) || dataRoot(logical))return fail("Cannot delete Geoputer root or invalid path");
+    if(!validPath(logical,false) || !writeAllowed(logical))return fail("Cannot delete protected or invalid path");
     // Iterative depth-first removal: one directory object, no recursive stack or
     // full subtree list. A failure reports a possibly partially removed subtree.
     char path[256];std::strcpy(path,logical);const size_t base=std::strlen(path);unsigned depth=0;

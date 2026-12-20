@@ -156,6 +156,16 @@ ActionResult BleApplication::execute(const BleAction& action) {
             updateRecordingView();
             return ActionResult::Applied;
         }
+        case BleActionKind::StartPairing:
+        case BleActionKind::CancelPairing:
+        case BleActionKind::Disconnect: {
+            const bool applied = action.kind == BleActionKind::StartPairing ? stack_.startPairing(taskTimeMs()) :
+                                 action.kind == BleActionKind::CancelPairing ? stack_.cancelPairing() :
+                                 stack_.disconnect(action.connection);
+            const auto connection = stack_.state();
+            updateConnectionView(connection, data_.ble.gps, connection.authenticated && location_.subscribed());
+            return applied ? ActionResult::Applied : ActionResult::Rejected;
+        }
         case BleActionKind::ForgetPeer: {
             const bool removed = stack_.forget(action.peer);
             data_.bonds = stack_.bonds();
@@ -197,6 +207,27 @@ void BleApplication::runClockOnce() {
     serviceUi();
 }
 
+void BleApplication::updateConnectionView(const ble::BleStack::State& connection, GpsReception reception, bool subscribed) {
+    auto& state = data_.ble;
+    const bool connected = connection.handle != ble::NoConnection && !connection.disconnecting;
+    const bool peer_changed = state.peer != connection.peer || state.generation != connection.generation ||
+                              state.phase != stack_.phase() || state.connected != connected;
+    if (peer_changed || state.gps != reception || state.passkey != connection.passkey ||
+        state.subscribed != subscribed || state.pairing_seconds != connection.pairing_seconds ||
+        state.disconnecting != connection.disconnecting || state.pairing_timed_out != connection.pairing_timed_out) {
+        state = {stack_.phase(), reception, connection.passkey, subscribed, connected, connection.peer,
+                 connection.generation, connection.pairing_seconds, connection.disconnecting, connection.pairing_timed_out};
+        if (peer_changed) data_.bonds = stack_.bonds();
+        dirty_ = true;
+        if constexpr (config::DetailedDiagnostics) {
+            if (peer_changed)
+                Console.printf("[BLE] phase=%u subscribed=%u gps=%s heap=%u min=%u largest=%u\n",
+                               static_cast<unsigned>(state.phase), subscribed, gpsReceptionName(reception),
+                               ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+        }
+    }
+}
+
 void BleApplication::runOnce() {
     auto& capture = ui_.frameBuffer().screenshot;
     if (capture.pending()) capture.complete(ScreenshotResult::Unsupported);
@@ -213,21 +244,8 @@ void BleApplication::runOnce() {
     if (!gps_started_) gps.reception = GpsReception::Unavailable;
     recorder_.tick(gps,clock_.settings(),taskTimeMs());
     updateRecordingView();
-    auto& state = data_.ble;
-    const auto reception = gps.reception;
     const bool subscribed = connection.authenticated && location_.subscribed();
-    const bool connected = connection.handle != ble::NoConnection && !connection.disconnecting;
-    const bool peer_changed = state.connected != connected || state.peer != connection.peer || state.phase != stack_.phase();
-    if (peer_changed || state.gps != reception || state.passkey != connection.passkey || state.subscribed != subscribed) {
-        state = {stack_.phase(), reception, connection.passkey, subscribed, connected, connection.peer};
-        if (peer_changed) data_.bonds = stack_.bonds();
-        dirty_ = true;
-        if constexpr (config::DetailedDiagnostics) {
-            Console.printf("[BLE] phase=%u subscribed=%u gps=%s heap=%u min=%u largest=%u\n",
-                           static_cast<unsigned>(state.phase), subscribed, gpsReceptionName(reception),
-                           ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
-        }
-    }
+    updateConnectionView(connection, gps.reception, subscribed);
     if (subscribed) location_.publish(gps, connection, now);
     uint64_t utc = UINT64_MAX;
     if (connection.authenticated) systemClockUtcNow(utc);
@@ -252,8 +270,8 @@ void BleApplication::runOnce() {
             work.connection = connection.generation;
             return self.recorder_.browse(work);
         },
-        [](void* owner, BleLogBrowseReply& reply) {
-            return static_cast<BleApplication*>(owner)->recorder_.browseResult(reply);
+        [](void* owner, LogReadError& error) {
+            return static_cast<BleApplication*>(owner)->recorder_.browseResult(error);
         },
         [](void* owner) { static_cast<BleApplication*>(owner)->recorder_.cancelBrowse(); },
         recorder_.available(),
@@ -264,8 +282,9 @@ void BleApplication::runOnce() {
                 // Allow the queued final notification to leave before stopping BLE.
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
-        }, recorder_.available()});
-    const bool transferring = requests_.transferring() || file_transfer_.storageBusy() || file_transfer_.sending();
+        }, recorder_.available(), file_transfer_.storageBusy(), recorder_.available()});
+    stack_.serviceFileInterval(file_transfer_.readingFile() || requests_.readingFile(),taskTimeMs());
+    const bool transferring = requests_.transferring() || requests_.readingFile() || file_transfer_.storageBusy() || file_transfer_.sending();
     serviceUi(transferring ? 1 : pdMS_TO_TICKS(25));
     if (restart_) {
         stack_.stop();

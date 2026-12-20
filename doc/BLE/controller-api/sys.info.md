@@ -1,6 +1,6 @@
 # `sys.info`
 
-引数なし。スラッシュ形式は `/sys.info`。APIの版は4.0で、ファームの版とは独立している。
+引数なし。スラッシュ形式は `/sys.info`。APIの版は4.2で、ファームの版とは独立している。
 
 ## 応答の項目
 
@@ -53,6 +53,8 @@
 
 矩形の要求は実際に返された幅・高さ・面積の上限すべてに従う。仕様上の上限は各辺512セル。
 
+`files_write` はデータセットのファイル操作を示す。`limits.upload` は `fs.write` 1回あたりの復号後の上限バイト数。
+
 ## 送信・応答例
 
 **要求**
@@ -73,7 +75,7 @@
   "id": 1,
   "result": {
     "major": 4,
-    "minor": 0,
+    "minor": 2,
     "firmware": "0.2.0",
     "mode": "ble_remote",
     "ble": {
@@ -88,6 +90,7 @@
       "settings_read",
       "logger",
       "log_points",
+      "log_records",
       "files_read",
       "geo_lookup",
       "geo_names",

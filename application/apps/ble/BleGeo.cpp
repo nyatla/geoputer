@@ -14,6 +14,21 @@ uint32_t revisionOf(const DatasetMapIndex& map) {
         hash = (hash ^ map.header[i]) * 16777619u;
     return hash ? hash : 1;
 }
+
+[[gnu::noinline]] void readDatasetDetails(std::string_view directory, UiLanguage language, const char* selected,
+                                         DatasetMetadata& metadata, StorageObserver& observer, BleGeoReply& details,
+                                         DatasetMetadataSource source) {
+    DatasetLanguages languages;
+    readDatasetMetadataInto(directory,language,selected,metadata,&observer,{details.text,config::DatasetLineBytes},languages,source);
+    if (metadata.error != DatasetError::None) return;
+    auto* next = details.text + std::strlen(details.text) + 1;
+    for (unsigned i=0; i<languages.count; ++i) {
+        const auto bytes = std::strlen(languages.ids[i].data()) + 1;
+        std::memcpy(next,languages.ids[i].data(),bytes);
+        next += bytes;
+    }
+    details.count = languages.count;
+}
 }
 
 void BleGeo::configure(const DatasetId& id, std::string_view language) {
@@ -39,7 +54,7 @@ bool BleGeo::prepare(BorrowedReadBuffer& work,uint8_t drive,StorageObserver& obs
                      BleGeoReply* details) {
     selected_.info.state = PlaceState::Waiting;
     // INI parsing, index validation and Wordbook decoding have disjoint stack frames.
-    if (!readSelection(observer,language,details)) {
+    if (!readSelection(drive,observer,language,details)) {
         invalidateSelection();
         return false;
     }
@@ -53,8 +68,8 @@ void BleGeo::validateSelection(BorrowedReadBuffer& work,uint8_t drive,StorageObs
     DatasetWordBookIndex book;
     const auto map = index.loadMap(selected_.file(DatasetFile::Index,root_).resolve().view(),
         selected_.file(DatasetFile::Map,root_).resolve().view(),nullptr,nullptr,
-        &book,selected_.language,&work,&file_);
-    index.checkWordBook(book,selected_.file(DatasetFile::Wordbook,root_).resolve().view(),nullptr,&work,&file_);
+        &book,selected_.language,&work,file_);
+    index.checkWordBook(book,selected_.file(DatasetFile::Wordbook,root_).resolve().view(),nullptr,&work,file_);
     if (map.header != selected_.map_index.header) clearMapCache();
     if (book.header != selected_.book_index.header || book.section_offset != selected_.book_index.section_offset)
         wordbook_cache_.clear();
@@ -62,28 +77,18 @@ void BleGeo::validateSelection(BorrowedReadBuffer& work,uint8_t drive,StorageObs
     selected_.book_index = book;
 }
 
-bool BleGeo::readSelection(StorageObserver& observer,UiLanguage language,BleGeoReply* details) {
+bool BleGeo::readSelection(uint8_t drive,StorageObserver& observer,UiLanguage language,BleGeoReply* details) {
     DatasetMetadata metadata;
-    DatasetLanguages languages;
-    DatasetMetadataText text;
-    if (details) text = {details->text,config::DatasetLineBytes};
     const auto directory = datasetDirectory(selected_.id.view(),root_);
-    readDatasetMetadataInto(directory.view(),language,selected_.language,metadata,&observer,text,details ? &languages : nullptr);
+    const DatasetMetadataSource source{drive,file_};
+    if (details) readDatasetDetails(directory.view(),language,selected_.language,metadata,observer,*details,source);
+    else readDatasetMetadataInto(directory.view(),language,selected_.language,metadata,&observer,{},source);
     if (metadata.error != DatasetError::None) return false;
     if (std::string_view(selected_.map_name) != metadata.map) clearMapCache();
     if (std::string_view(selected_.language) != metadata.language ||
         std::string_view(selected_.wordbook_name) != metadata.wordbook) wordbook_cache_.clear();
     if (!selected_.setLanguage(metadata.language) || !selected_.setNames(metadata.map,metadata.wordbook)) return false;
     selected_.display = metadata.display;
-    if (details) {
-        auto* next = details->text + std::strlen(details->text)+1;
-        for (unsigned i=0; i<languages.count; ++i) {
-            const auto bytes = std::strlen(languages.ids[i].data())+1;
-            std::memcpy(next,languages.ids[i].data(),bytes);
-            next += bytes;
-        }
-        details->count = languages.count;
-    }
     return true;
 }
 
@@ -133,9 +138,9 @@ uint32_t BleGeo::readCode(int32_t latitude,int32_t longitude,bool follow_gps,uin
                           StorageObserver& observer,BorrowedReadBuffer& work) {
     if (!map_cache_) {
         index_source_.emplace(selected_.file(DatasetFile::Index,root_),&observer,nullptr,
-            FileReadOptions{config::IndexReadBufferBytes,0},drive,&file_);
+            FileReadOptions{config::IndexReadBufferBytes,0},drive,file_);
         map_source_.emplace(mapPath(),&observer,nullptr,
-            FileReadOptions{config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},drive,&file_);
+            FileReadOptions{config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},drive,file_);
         map_cache_.emplace(codes_,selected_.map_index,*map_source_,*index_source_,&observer);
     }
     auto& map = *map_cache_;
@@ -161,9 +166,9 @@ bool BleGeo::readNames(BleGeoReply& out,uint8_t drive,StorageObserver& observer,
 
 WordBookNames BleGeo::readNamesFromBook(BleGeoReply& out,uint8_t drive,StorageObserver& observer,BorrowedReadBuffer& work) {
     const FileReadSource index_source(selected_.file(DatasetFile::Index,root_),&observer,nullptr,
-        {config::IndexReadBufferBytes,0},drive,&file_);
+        {config::IndexReadBufferBytes,0},drive,file_);
     const FileReadSource book_source(selected_.file(DatasetFile::Wordbook,root_),&observer,nullptr,
-        {config::WordBookReadBufferBytes,config::FileReadThroughSkipBytes},drive,&file_);
+        {config::WordBookReadBufferBytes,config::FileReadThroughSkipBytes},drive,file_);
     const DiskIndexedWordBookReader reader(selected_.book_index,book_source,index_source);
     if (out.code > reader.recordCount()) return {};
     WordBookWorkspace scratch;
@@ -179,9 +184,9 @@ void BleGeo::readRect(BleRectBand& out,const BleRectRequest& rect,uint8_t drive,
         BorrowedReadBuffer work(bytes_.data(),bytes_.size());
         if (!selected_.ready() && !prepare(work,drive,observer,UiLanguage::Japanese)) return;
         const FileReadSource index(selected_.file(DatasetFile::Index,root_),&observer,nullptr,
-            {config::IndexReadBufferBytes,0},drive,&file_);
+            {config::IndexReadBufferBytes,0},drive,file_);
         const FileReadSource source(selected_.file(DatasetFile::Map,root_),&observer,nullptr,
-            {config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},drive,&file_);
+            {config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},drive,file_);
         const DiskIndexedMapReader map(selected_.map_index,source,index);
         const int inv_x = map.unitInvX(), inv_y = map.unitInvY();
         const double scale = 1e7;
@@ -234,9 +239,9 @@ LogReadError BleGeo::locateBlock(BleBlockInfo& out,uint32_t& offset,uint32_t& by
         BorrowedReadBuffer work(bytes_.data(),bytes_.size());
         if (!selected_.ready() && !prepare(work,drive,observer,UiLanguage::Japanese)) return LogReadError::Io;
         const FileReadSource index(selected_.file(DatasetFile::Index,root_),&observer,nullptr,
-            {config::IndexReadBufferBytes,0},drive,&file_);
+            {config::IndexReadBufferBytes,0},drive,file_);
         const FileReadSource source(mapPath(),&observer,nullptr,
-            {config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},drive,&file_);
+            {config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},drive,file_);
         const DiskIndexedMapReader map(selected_.map_index,source,index);
         const int inv_x = map.unitInvX(), inv_y = map.unitInvY();
         const auto x = std::llround(double(longitude) * inv_x / 1e7);

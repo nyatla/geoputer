@@ -24,6 +24,7 @@ void BleStack::onConnect(NimBLEServer*, NimBLEConnInfo&) {}
 void BleStack::onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) {}
 void BleStack::onAuthenticationComplete(NimBLEConnInfo&) {}
 void BleStack::onPhyUpdate(NimBLEConnInfo&, uint8_t, uint8_t) {}
+void BleStack::onConnParamsUpdate(NimBLEConnInfo&) {}
 uint32_t BleStack::onPassKeyDisplay() { return 0; }
 bool NusService::install(NimBLEServer&) { return true; }
 void NusService::disconnected(uint16_t) {}
@@ -168,8 +169,14 @@ int main() {
     struct Browser {
         BleLogBrowseRequest request;
         BleLogBrowseReply reply;
+        LogReadError error = LogReadError::None;
         bool requested=false, ready=false, cancelled=false;
         unsigned reboots=0;
+        void finish(LogReadError result = LogReadError::None) {
+            if (request.log) *request.log = reply;
+            error = result;
+            ready = true;
+        }
     } browser;
     state.log_owner=&browser;
     state.log_set=nullptr;
@@ -179,11 +186,11 @@ int main() {
         job.request=request;job.requested=true;
         return true;
     };
-    state.browse_result=[](void* owner,BleLogBrowseReply& reply) {
+    state.browse_result=[](void* owner,LogReadError& error) {
         auto& job=*static_cast<Browser*>(owner);
         if (!job.ready) return false;
         job.requested=job.ready=false;
-        reply=job.reply;
+        error=job.error;
         return true;
     };
     state.cancel_browse=[](void* owner) { static_cast<Browser*>(owner)->cancelled=true; };
@@ -200,7 +207,6 @@ int main() {
     check("list_pending",list);
     if (!browser.requested || browser.request.limit!=BleLogPageSize || browser.request.name[0]) return 1;
     state.now+=1000;
-    check("list_notify");
     browser.reply.count=BleLogPageSize;
     browser.reply.has_older=true;
     for (unsigned i=0;i<BleLogPageSize;++i) {
@@ -211,6 +217,9 @@ int main() {
         file.modified_utc_ms=i==0?1781654402000ULL:UINT64_MAX;
         file.readable=i==0;
     }
+    if (!browser.request.log) return 1;
+    *browser.request.log = browser.reply;
+    check("list_notify"); // A live snapshot must not overwrite the borrowed page.
     browser.ready=true;
     check("list_result");
     check("point_pending",R"({"jsonrpc":"2.0","id":"point","method":"log.point","params":{"file":"one.gps.dat","version":"0000022075a872ad","index":42}})" "\n");
@@ -221,10 +230,10 @@ int main() {
     archived.valid=true; archived.latitude=-12.5;archived.longitude=45.25;archived.fields=GpsTime|GpsAltitude|GpsSpeed;
     archived.utc_epoch_ms=1781654402000ULL;archived.altitude_m=-123.456f;archived.speed_kmh=36;
     if (!encodeLogRecord(archived,browser.reply.record)) return 1;
-    browser.ready=true;
+    browser.finish();
     check("point_result");
     check("point_busy_pending",R"({"jsonrpc":"2.0","id":24,"method":"log.point","params":{"file":"one.gps.dat","version":"0000022075a872ad","index":0}})" "\n");
-    browser.reply.error=LogReadError::Active;browser.ready=true;
+    browser.finish(LogReadError::Active);
     check("point_busy");
     check("next_page_pending",R"({"jsonrpc":"2.0","id":25,"method":"fs.list","params":{"directory":"logs","cursor":"two.gps.dat","limit":1}})" "\n");
     if (!browser.requested || browser.request.limit!=1 || std::strcmp(browser.request.name,"two.gps.dat")) return 1;
@@ -232,7 +241,7 @@ int main() {
     check("archive_disconnected");
     if (!browser.cancelled) return 1;
     connection=5;
-    browser.reply={};browser.ready=true;
+    browser.reply={};browser.finish();
     check("archive_reconnected","/sys.info\n");
 
     state.geo=true;
@@ -249,7 +258,7 @@ int main() {
     exported.size_bytes=8192;
     exported.version=uint64_t(8192)<<32;
     browser.reply.has_older=true;
-    browser.ready=true;
+    browser.finish();
     check("export_listing");
     auto completeGeo=[&](uint32_t code,bool dataset=false,const char* language="ja") {
         if (!browser.requested || !browser.request.geo) throw std::runtime_error("missing Geo request");
@@ -270,7 +279,7 @@ int main() {
             std::strcpy(position.lines[0],"千葉県");
             std::strcpy(position.lines[1],"習志野市");
         } else position.count=0;
-        browser.reply={};browser.ready=true;
+        browser.reply={};browser.finish();
     };
     check("geo_dataset_pending",R"({"jsonrpc":"2.0","id":30,"method":"geo.dataset"})" "\n");
     completeGeo(0,true);
@@ -348,8 +357,7 @@ int main() {
     check("geo_names_removed_pending",R"({"jsonrpc":"2.0","id":60,"method":"geo.names","params":{"dataset":{"id":"test-map","rev":3},"codes":[25,25]}})" "\n");
     completeGeo(25);
     check("geo_names_before_removal");
-    browser.reply.error=LogReadError::NoCard;
-    browser.ready=true;
+    browser.finish(LogReadError::NoCard);
     logger.card=CardState::NoCard;
     check("geo_names_removed");
     logger.card=CardState::Mounted;
@@ -359,8 +367,7 @@ int main() {
     checkRegion(25);
     connection=6;
     check("geo_names_resume_wait",std::string(single_region)+"/sys.info\n");
-    browser.reply.error=LogReadError::Cancelled;
-    browser.ready=true;
+    browser.finish(LogReadError::Cancelled);
     check("geo_names_old_completion");
     checkRegion(25);
     completeGeo(25);
@@ -420,7 +427,7 @@ int main() {
         value.available=true;
         std::fill_n(value.cells.begin(),width*height,code);
         browser.reply={};
-        browser.ready=true;
+        browser.finish();
         pump();
     };
     check("rect_start",R"({"jsonrpc":"2.0","id":46,"method":"geo.rect","params":{"lat":0,"lon":0,"width":512,"height":133}})" "\n");
@@ -439,8 +446,7 @@ int main() {
 
     check("rect_cut_pending", R"({"jsonrpc":"2.0","id":48,"method":"geo.rect","params":{"lat":0,"lon":0,"width":512,"height":5}})" "\n");
     band(0,512,4,7);
-    browser.reply.error=LogReadError::NoCard;
-    browser.ready=true;
+    browser.finish(LogReadError::NoCard);
     pump();
     if (connection) return 1;
     wire("rect_cut_wire");
@@ -464,6 +470,7 @@ int main() {
     link={23,18,2,300,20};
     const auto file_read=R"({"jsonrpc":"2.0","id":50,"method":"fs.read","params":{"file":"export/track.gpx","version":"0000200000000000","offset":2,"length":16382}})" "\n";
     check("file_pending",file_read);
+    if (!requests.readingFile()) return 1;
     if (!browser.requested || browser.request.kind!=BleLogBrowseKind::FileRead ||
         !browser.request.exported || std::strcmp(browser.request.name,"track.gpx") ||
         browser.request.index!=2 || browser.request.length!=16382) return 1;
@@ -473,26 +480,61 @@ int main() {
         browser.request.bulk->chunk_bytes=count;
         std::fill_n(browser.request.bytes,count,byte);
         browser.reply={};
-        browser.ready=true;
+        browser.finish();
         pump();
     };
     fill(BleBulkChunkBytes,0x0a);
     if (!browser.requested || browser.request.kind!=BleLogBrowseKind::BulkNext) return 1;
     fill(16382-BleBulkChunkBytes,0x23);
     wire("file_wire");
+    if (requests.readingFile()) return 1;
 
     check("file_eof_pending",file_read);
     *browser.request.bulk={};
     browser.request.bulk->eof=true;
-    browser.reply={};browser.ready=true;
+    browser.reply={};browser.finish();
     check("file_eof");
     check("file_error_pending",file_read);
-    browser.reply.error=LogReadError::Changed;browser.ready=true;
+    browser.finish(LogReadError::Changed);
     check("file_error");
     check("file_path_refused",R"({"jsonrpc":"2.0","id":51,"method":"fs.read","params":{"file":"export/../a.gpx","version":"0000000000000000","offset":0,"length":1}})" "\n");
 
+    const auto log_info=R"({"jsonrpc":"2.0","id":70,"method":"log.info","params":{"file":"a.gps.dat","version":"0000200000000000"}})" "\n";
+    const auto records=R"({"jsonrpc":"2.0","id":71,"method":"log.record","params":{"file":"a.gps.dat","version":"0000200000000000","index":3,"count":260}})" "\n";
+    check("log_info_pending",log_info);
+    if (!browser.requested || browser.request.kind!=BleLogBrowseKind::LogInfo ||
+        !browser.request.bytes || !browser.request.log || requests.readingFile()) return 1;
+    browser.reply.metadata={1781654400123ULL,262,1};
+    browser.finish();
+    check("log_info");
+    check("log_info_unknown_pending",log_info);
+    browser.reply.metadata.started=UINT64_MAX;
+    browser.finish();
+    check("log_info_unknown");
+    check("log_info_invalid",R"({"jsonrpc":"2.0","id":70,"method":"log.info","params":{"file":"a.gps.dat","version":"0000200000000000","count":1}})" "\n");
+    check("log_record_invalid",R"({"jsonrpc":"2.0","id":71,"method":"log.record","params":{"file":"a.gps.dat","version":"0000200000000000","index":0,"count":0}})" "\n");
+    check("log_record_pending",records);
+    if (!browser.requested || browser.request.kind!=BleLogBrowseKind::LogRecords ||
+        browser.request.index!=3 || browser.request.length!=260 || !requests.readingFile()) return 1;
+    browser.request.bulk->total_bytes=259*LogRecordBytes;
+    browser.request.bulk->eof=true;
+    fill(BleBulkChunkBytes,0x17);
+    if (!browser.requested || browser.request.kind!=BleLogBrowseKind::BulkNext) return 1;
+    fill(3*LogRecordBytes,0x37);
+    wire("log_record_wire");
+
+    check("log_record_eof_pending",records);
+    *browser.request.bulk={};
+    browser.request.bulk->eof=true;
+    browser.finish();
+    check("log_record_eof");
+    check("log_record_range_pending",records);
+    browser.finish(LogReadError::Range);
+    check("log_record_range");
+
     const auto block_read=R"({"jsonrpc":"2.0","id":52,"method":"geo.block","params":{"lat":123,"lon":456}})" "\n";
     check("block_pending",block_read);
+    if (requests.readingFile()) return 1;
     if (!browser.requested || browser.request.kind!=BleLogBrowseKind::GeoBlock ||
         browser.request.latitude!=123 || browser.request.longitude!=456) return 1;
     auto& bulk=*browser.request.bulk;
@@ -508,10 +550,10 @@ int main() {
     wire("block_wire");
     check("block_outside_pending",block_read);
     bulk.total_bytes=0;
-    browser.reply={};browser.ready=true;
+    browser.reply={};browser.finish();
     check("block_outside");
     check("block_overlap_pending",block_read);
-    browser.reply.error=LogReadError::Unsupported;browser.ready=true;
+    browser.finish(LogReadError::Unsupported);
     check("block_overlap");
 
     check("file_break_pending",file_read);
@@ -519,10 +561,55 @@ int main() {
     fill(BleBulkChunkBytes,0x0a);
     if (!browser.requested || browser.request.kind!=BleLogBrowseKind::BulkNext) return 1;
     browser.cancelled=false;
-    browser.reply.error=LogReadError::Io;browser.ready=true;
+    browser.finish(LogReadError::Io);
     pump();
     if (connection || !browser.cancelled) return 1;
     wire("file_cut_off");
     connection=9;
     check("file_reconnect","/sys.info\n");
+
+    check("file_stall_pending",file_read);
+    bulk.total_bytes=16382;
+    stall=true;
+    fill(BleBulkChunkBytes,0x0a);
+    state.now+=14'999;
+    pump();
+    if (!connection || !requests.readingFile()) return 1;
+    state.now+=1;
+    pump();
+    if (connection || requests.readingFile()) return 1;
+    stall=false;
+    connection=10;
+    state.files_write=true;
+    check("manage_capability","/sys.info\n");
+    check("manage_list_wait",R"({"jsonrpc":"2.0","id":61,"method":"fs.list","params":{"directory":"/geoputer/dataset"}})" "\n");
+    if (!browser.requested || browser.request.folder != ManagedFolder::Datasets) return 1;
+    browser.reply={};
+    browser.reply.count=1;
+    browser.reply.files[0].directory=true;
+    std::strcpy(browser.reply.files[0].name,"new-map");
+    browser.finish();
+    check("manage_list");
+    const auto write=R"({"jsonrpc":"2.0","id":62,"method":"fs.write","params":{"path":"/geoputer/dataset/new-map/map.glc","offset":0,"total":6,"data":"YWJj"}})" "\n";
+    state.file_transfer_busy=true;
+    check("manage_busy",write);
+    if (browser.requested) return 1;
+    state.file_transfer_busy=false;
+    check("manage_write_wait",write);
+    if (!browser.requested || !browser.request.mutation || browser.request.mutation->size!=3 ||
+        std::memcmp(browser.request.mutation->bytes,"abc",3)) return 1;
+    *browser.request.upload_open=true;
+    browser.finish();
+    check("manage_write");
+    if (!requests.storageBusy()) return 1;
+    check("manage_cancel_wait",R"({"jsonrpc":"2.0","id":63,"method":"fs.cancel"})" "\n");
+    if (!browser.requested || browser.request.mutation->operation != BleFileMutation::Operation::Cancel) return 1;
+    *browser.request.upload_open=false;
+    browser.finish();
+    check("manage_cancel");
+    if (requests.storageBusy()) return 1;
+    check("manage_remove_wait",R"({"jsonrpc":"2.0","id":64,"method":"fs.remove","params":{"path":"/geoputer/dataset"}})" "\n");
+    if (!browser.requested) return 1;
+    browser.finish(LogReadError::Active);
+    check("manage_protected");
 }

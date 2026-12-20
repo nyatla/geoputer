@@ -451,7 +451,7 @@ void GpsStorageTask::completeDatasetJob() {
 void GpsStorageTask::measureDatasetRegions(DatasetView& view) {
     const auto directory=DatasetCatalog{}.directory(view.id.view());
     DatasetMetadata metadata;
-    readDatasetMetadataInto(directory.view(),state_.settings.language,"",metadata,this);
+    readDatasetMetadataInto(directory.view(),state_.settings.language,"",metadata,this,{}, {drive_,work().files().tryAvailable()});
     view.error=metadata.error;
     if(view.error!=DatasetError::None)return;
     StorageIndexLease workspace(gpsState().code_images_.map,gpsState().screen_resources_);
@@ -484,7 +484,7 @@ void GpsStorageTask::maintainDatasetIndex(DatasetView& view) {
     if(active)gpsState().place_lookup_.close();
     const auto directory=DatasetCatalog{}.directory(gpsState().dataset_request_.id.view());
     DatasetMetadata metadata;
-    readDatasetMetadataInto(directory.view(),state_.settings.language,"",metadata,this);
+    readDatasetMetadataInto(directory.view(),state_.settings.language,"",metadata,this,{}, {drive_,work().files().tryAvailable()});
     view.error=metadata.error;
     if(view.error==DatasetError::None) {
         DatasetIndex index(drive_,this,indexProgress,this,&work().files(),workspace.work());
@@ -505,7 +505,8 @@ void GpsStorageTask::applyDatasetSelection(DatasetView& view) {
     const DatasetCatalog catalog(config::DatasetRoot,this,drive_);
     const auto directory = catalog.directory(gpsState().dataset_request_.id.view());
     DatasetMetadata metadata;
-    readDatasetMetadataInto(directory.view(),candidate.language,candidate.wordbook_language,metadata,this);
+    readDatasetMetadataInto(directory.view(),candidate.language,candidate.wordbook_language,metadata,this,
+                            {}, {drive_,work().files().tryAvailable()});
     if (metadata.error != DatasetError::None) view.error = metadata.error;
     else {
         StorageIndexLease workspace(gpsState().code_images_.map,gpsState().screen_resources_);

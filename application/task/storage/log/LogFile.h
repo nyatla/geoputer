@@ -18,6 +18,7 @@ namespace geoputer {
 class LogFile {
 public:
     void setDrive(uint8_t drive) { drive_ = drive; }
+    uint8_t drive() const { return drive_; }
     bool opened() const { return opened_; }
     bool open(std::string_view path, bool exclusive) {
         try {
@@ -87,17 +88,20 @@ public:
         return std::fflush(file_) == 0 && ::fsync(fileno(file_)) == 0;
 #endif
     }
-    bool close() {
+    bool close(bool retain_on_failure = true) {
         if (!opened_) return true;
 #ifdef ARDUINO_ARCH_ESP32
         // FatFs keeps the object valid after a failed f_close; retain it to retry.
-        if (f_close(&file_) != FR_OK) return false;
+        const bool ok = f_close(&file_) == FR_OK;
+        if (!ok && retain_on_failure) return false;
+        opened_ = false;
+        return ok;
 #else
+        (void)retain_on_failure;
         const int result = std::fclose(file_); file_ = nullptr;
         opened_ = false;
         return result == 0;
 #endif
-        opened_ = false; return true;
     }
 private:
     uint8_t drive_ = 0;

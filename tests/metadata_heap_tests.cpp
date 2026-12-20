@@ -1,4 +1,5 @@
 #include "task/storage/dataset/DatasetMetadata.h"
+#include "task/storage/ReadFile.h"
 #include "utils/Ellipsis.h"
 #include <cstdio>
 #include <cstdlib>
@@ -30,13 +31,15 @@ int main() {
     const auto path=std::string(folder)+"/dataset.ini";
     auto write=[&](const std::string& text) {std::ofstream(path,std::ios::binary)<<text;};
     DatasetMetadata result;DatasetLanguages languages;Observer observer;char title[64],description[256];
+    ReadFileSlot slot;
     auto read=[&](const char* selected="") {
         allocations=0;tracking=true;
         readDatasetMetadataInto(folder,UiLanguage::English,selected,result,&observer,
-            {title,sizeof(title),description,sizeof(description)},&languages);
+            {title,sizeof(title),description,sizeof(description)},languages,{0,&slot});
         tracking=false;
         check(!allocations,"INI parser must perform no C++ dynamic allocations");
         check(!observer.depth,"all file access scopes must finish");
+        check(!slot.inUse(),"the INI file slot is returned on success and failure");
     };
     const std::string id(31,'a');
     std::string ini="[dataset]\nversion=1\nmap="+std::string(123,'m')+".glc\ndefault_language="+id+"\n";
@@ -62,6 +65,21 @@ int main() {
     tracking=false;check(!allocations && result.error==DatasetError::None,"execution-only request needs no display output or retained list");
     write("[dataset]\nversion=1\nmap=map.glc\ndefault_language=ja\n[ja]\ntitle=\xc0\x80\nwordbook=names.giswordbook\n");read();
     check(result.error==DatasetError::Metadata,"invalid UTF-8 is rejected without heap use");
+    const std::string tail="[dataset]\r\nversion=1\r\nmap=map.glc\r\ndefault_language=ja\r\n"
+                           "[ja]\r\ntitle=Name\r\nwordbook=names.giswordbook";
+    const std::string comment="#"+std::string(254,'x');
+    write(comment+"\r\n"+tail);read();
+    check(result.error==DatasetError::None,"maximum CRLF line across reads and a final line without LF");
+    write("\xef\xbb\xbf"+comment+"\r\n"+tail);read();
+    check(result.error==DatasetError::None && std::string_view(title)=="Name","BOM does not use the line limit");
+    write(comment+"x\r\n"+tail);read();
+    check(result.error==DatasetError::Metadata,"oversized line is rejected across reads");
+    write(std::string("#\0\n",3)+tail);read();
+    check(result.error==DatasetError::Metadata,"embedded NUL is rejected");
+    ReadFile held(0,&slot);
+    check(held.openRead(path),"open fixture on the borrowed slot");
+    readDatasetMetadataInto(folder,UiLanguage::Japanese,"",result,&observer,{}, {0,&slot});
+    check(result.error==DatasetError::Busy && slot.inUse() && held.close(),"the INI reader cannot replace an existing loan");
     std::filesystem::remove_all(folder);
     std::puts("PASS: INI C++ allocations=0; 16/17 languages, duplicates, long IDs/names, direct UTF-8 output, explicit selection, reset and failures");
 }

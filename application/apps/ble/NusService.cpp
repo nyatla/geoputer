@@ -50,26 +50,30 @@ void NusService::onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo& i
     const auto handle = info.getConnHandle();
     const auto connection = stack_.state();
     if (connection.handle != handle || !connection.authenticated) return;
-    const auto value = characteristic->getValue();
-    if (value.size() == 0) return;
-    bool overflow = false;
+    size_t received = 0;
+    bool accepted;
     {
         ShortLock::Guard guard(lock_);
         if (subscriber_ != handle || failed_) return;
-        if (value.size() <= RxCapacity - rx_size_) {
+        accepted = characteristic->copyValueTo([&](const uint8_t* data, size_t size) {
+            if (!size) return true;
+            if (size > RxCapacity - rx_size_) return false;
             const auto tail = (rx_head_ + rx_size_) % RxCapacity;
-            const auto first = std::min<size_t>(value.size(), RxCapacity - tail);
-            std::memcpy(rx_.data() + tail, value.data(), first);
-            std::memcpy(rx_.data(), value.data() + first, value.size() - first);
-            rx_size_ += value.size();
-        } else {
+            const auto first = std::min(size, RxCapacity - tail);
+            std::memcpy(rx_.data() + tail, data, first);
+            std::memcpy(rx_.data(), data + first, size - first);
+            rx_size_ += size;
+            received = size;
+            return true;
+        });
+        if (!accepted) {
             // Losing even one fragment invalidates the whole byte stream.
             resetStream(NoConnection);
-            overflow = failed_ = true;
+            failed_ = true;
         }
     }
-    if (overflow) server_->disconnect(handle);
-    else stack_.activity(handle, taskTimeMs());
+    if (!accepted) server_->disconnect(handle);
+    else if (received) stack_.activity(handle, taskTimeMs());
 }
 
 void NusService::close(Session session) {

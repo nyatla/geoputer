@@ -1,4 +1,5 @@
 #include "BleRecorder.h"
+#include "BleFileMutationSession.h"
 #include "NusService.h"
 #include "BleLogBrowser.h"
 #include "../../hardware/CardSpi.h"
@@ -70,18 +71,20 @@ void BleLogStorage::sdEnd() {
 void BleLogStorage::run() {
     initializeCardSpi(spi_);
     card_.store(mount());
-    BleLogBrowser browser(drive_,this);
+    BleLogBrowser browser(read_file_,drive_,this);
     auto& writer = session_.writer();
+    BleFileMutationSession files(read_file_, drive_, geo_.datasetId());
     struct Session {
         uint32_t connection = 0, nus = 0;
         explicit operator bool() const { return connection != 0; }
-    } browse_session, stream_session;
+    } browse_session, stream_session, upload_session;
     const auto cancelled = [this](Session session) {
         if (browse_cancelled_.load()) return true;
         const auto connection = stack_->state();
         return !connection.authenticated || session.connection != connection.generation ||
                (session.nus && session.nus != nus_->session());
     };
+    BleLogBrowseRequest browse_request;
     for (;;) {
         BleLogWork work{};
         if (inbox().receive(work,browse_session ? 0 : pdMS_TO_TICKS(20))) {
@@ -95,59 +98,89 @@ void BleLogStorage::run() {
         }
         const auto log = snapshot();
         if (card() == CardState::Mounted) session_.flush(log,taskTimeMs(),flush_ms_.load());
+        if (upload_session && cancelled(upload_session)) {
+            SdAccessScope access(this);
+            files.abort();
+            upload_session = {};
+        }
         if (!browse_session && stream_session && cancelled(stream_session)) {
             browser.closeStream();
             stream_session = {};
         }
-        BleLogBrowseRequest browse_request;
+        auto error = LogReadError::None;
         if (!browse_session && browse_inbox_.receive(browse_request)) {
             const Session session{browse_request.connection,browse_request.session};
             const bool continuation = browse_request.kind == BleLogBrowseKind::BulkNext ||
                                       browse_request.kind == BleLogBrowseKind::TransferListNext;
+            const bool geo = browse_request.band || browse_request.geo ||
+                             browse_request.kind == BleLogBrowseKind::GeoBlock;
             if (stream_session && (!continuation || stream_session.connection != session.connection ||
                                    stream_session.nus != session.nus)) {
                 browser.closeStream();
                 stream_session = {};
             }
+            if (upload_session && (!browse_request.mutation || upload_session.connection != session.connection ||
+                                   upload_session.nus != session.nus)) {
+                SdAccessScope access(this);
+                files.abort();
+                upload_session = {};
+            }
             if (card() != CardState::Mounted || cancelled(session)) {
-                BleLogBrowseReply reply;
-                reply.error = card() != CardState::Mounted ? LogReadError::NoCard : LogReadError::Cancelled;
-                browse_results_.send(reply);
+                error = card() != CardState::Mounted ? LogReadError::NoCard : LogReadError::Cancelled;
+                browse_results_.send(error);
+            } else if (browse_request.mutation) {
+                SdAccessScope access(this);
+                auto serviceLog = [&] {
+                    session_.flush(snapshot(),taskTimeMs(),flush_ms_.load());
+                    return cancelled(session);
+                };
+                if (!browser.releaseReadSlot()) error = LogReadError::Io;
+                else error = files.execute(*browse_request.mutation, [](void* work) {
+                    return (*static_cast<const decltype(serviceLog)*>(work))();
+                }, &serviceLog);
+                *browse_request.upload_open = files.uploading();
+                upload_session = files.uploading() ? session : Session{};
+                browse_results_.send(error);
+            } else if (geo && !browser.releaseReadSlot()) {
+                browse_results_.send(LogReadError::Io);
             } else if (browse_request.bulk) {
-                BleLogBrowseReply reply;
                 auto& bulk = *browse_request.bulk;
                 if (browse_request.kind == BleLogBrowseKind::BulkNext)
-                    reply.error = browser.readBulk(bulk,browse_request.bytes);
+                    error = browser.readBulk(bulk,browse_request.bytes);
+                else if (browse_request.kind == BleLogBrowseKind::LogRecords)
+                    error = browser.openRecords(browse_request,writer);
                 else if (browse_request.kind == BleLogBrowseKind::FileRead ||
                          browse_request.kind == BleLogBrowseKind::FileStream)
-                    reply.error = browser.openFile(browse_request,writer);
+                    error = browser.openFile(browse_request,writer);
                 else {
                     bulk = {};
                     uint32_t offset = 0;
-                    reply.error = geo_.locateBlock(bulk.block,offset,bulk.total_bytes,browse_request.latitude,
-                                                    browse_request.longitude,drive_,*this);
-                    if (reply.error == LogReadError::None && bulk.total_bytes) {
-                        reply.error = cancelled(session) ? LogReadError::Cancelled :
+                    error = geo_.locateBlock(bulk.block,offset,bulk.total_bytes,browse_request.latitude,
+                                             browse_request.longitude,drive_,*this);
+                    if (error == LogReadError::None && bulk.total_bytes) {
+                        error = cancelled(session) ? LogReadError::Cancelled :
                             browser.openRange(geo_.mapPath(),offset,bulk.total_bytes,bulk,browse_request.bytes);
                     }
                 }
                 stream_session = browser.hasStream() ? session : Session{};
-                browse_results_.send(reply);
+                browse_results_.send(error);
+            } else if (browse_request.kind == BleLogBrowseKind::LogInfo) {
+                browse_results_.send(browser.readLogInfo(browse_request,writer));
             } else if (browse_request.band) {
                 geo_.readRect(*browse_request.band,browse_request.rect,drive_,*this);
-                browse_results_.send({});
+                browse_results_.send(LogReadError::None);
             } else if (browse_request.geo) {
                 geo_.read(*browse_request.geo,browse_request,drive_,*this);
-                browse_results_.send({});
+                browse_results_.send(LogReadError::None);
             } else {
-                if (browser.begin(browse_request,writer)) browse_session = session;
-                else browse_results_.send(browser.result());
+                if (browser.begin(browse_request,writer,error)) browse_session = session;
+                else browse_results_.send(error);
             }
         }
-        if (browse_session && browser.step(writer,cancelled(browse_session))) {
+        if (browse_session && browser.step(browse_request,writer,cancelled(browse_session),error)) {
             stream_session = browser.hasStream() ? browse_session : Session{};
             browse_session = {};
-            browse_results_.send(browser.result());
+            browse_results_.send(error);
         }
         if (browse_session) vTaskDelay(1);
     }

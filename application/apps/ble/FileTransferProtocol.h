@@ -31,11 +31,17 @@ inline void writeLe(uint8_t* bytes, uint64_t value, unsigned length) {
 struct Command {
     Op op{};
     uint32_t offset = 0, length = 0;
-    std::array<char, BleFileNameBytes + 8> path{};
-    uint16_t path_size = 0;
+    std::array<char, 2 * ManagedPathBytes + 1> path{};
+    uint16_t path_size = 0, source_size = 0;
     bool path_truncated = false;
 
-    std::string_view pathView() const { return {path.data(),path_size}; }
+    std::string_view pathView() const {
+        return {path.data(), op == Op::Move ? std::min(source_size, path_size) : path_size};
+    }
+    std::string_view destination() const {
+        return op == Op::Move && path_size > source_size ?
+            std::string_view(path.data() + source_size + 1, path_size - source_size - 1) : std::string_view{};
+    }
 };
 
 inline bool decodeHeader(Command& command, const uint8_t*& data, size_t& size, uint64_t& body) {
@@ -58,21 +64,28 @@ inline bool decodeHeader(Command& command, const uint8_t*& data, size_t& size, u
             command.length = readLe(data + 8,4);
             if (command.op == Op::ReadNext && data[1] != uint8_t(Status::Ok)) command.length = 0;
             break;
-        case Op::Write: command.offset = readLe(data + 4,4); break;
+        case Op::Write:
+            command.offset = readLe(data + 4,4);
+            command.length = readLe(data + 16,4);
+            break;
         case Op::WriteData:
             command.offset = readLe(data + 4,4);
-            body = readLe(data + 8,4);
+            body = command.length = readLe(data + 8,4);
+            if (data[1] != uint8_t(Status::Ok)) command.path_truncated = true;
             break;
-        case Op::Move: body += 1 + readLe(data + 4,2); break;
+        case Op::Move:
+            command.source_size = static_cast<uint16_t>(body);
+            body += 1 + readLe(data + 4,2);
+            break;
         default: break;
     }
+    if (command.op == Op::WriteData ? body > BleBulkChunkBytes : body > command.path.size()) return false;
     data += header;
     size -= header;
     return true;
 }
 
-// Paths may span writes. Retain only the supported path prefix and basename.
-// Write payload and paths for rejected mutations are consumed without buffering.
+// Paths can span writes. Write data goes directly into the App's granted buffer.
 class Receiver {
 public:
     bool append(const uint8_t* data, size_t size) {
@@ -80,7 +93,11 @@ public:
             if (ready_) return false;
             if (!body_ && !decodeHeader(command_,data,size,body_)) return false;
             const auto count = static_cast<size_t>(std::min<uint64_t>(body_,size));
-            if (command_.op == Op::Read || command_.op == Op::List) {
+            if (command_.op == Op::WriteData) {
+                const auto offset = command_.length - body_;
+                if (!destination_ || command_.length > capacity_ || command_.path_truncated) command_.path_truncated = true;
+                else if (count) std::memcpy(destination_ + offset,data,count);
+            } else {
                 const auto stored = std::min(count,command_.path.size() - command_.path_size);
                 std::memcpy(command_.path.data() + command_.path_size,data,stored);
                 command_.path_size += stored;
@@ -98,34 +115,23 @@ public:
         if (!ready_) return false;
         command = command_;
         ready_ = false;
+        if (command.op == Op::WriteData) grant(nullptr,0);
         return true;
     }
 
-    void reset() { body_ = 0; ready_ = false; }
+    void grant(uint8_t* destination, size_t capacity) { destination_ = destination; capacity_ = capacity; }
+    void reset() { body_ = 0; ready_ = false; grant(nullptr,0); }
 
 private:
     Command command_{};
+    uint8_t* destination_ = nullptr;
+    size_t capacity_ = 0;
     uint64_t body_ = 0;
     bool ready_ = false;
 };
 
-struct Path {
-    enum class Kind : uint8_t { Invalid, Root, Directory, File } kind = Kind::Invalid;
-    bool exported = false;
-    std::string_view name;
-};
-
-inline Path parsePath(const Command& command) {
-    auto path = command.pathView();
-    if (command.path_truncated || path.find('\0') != path.npos) return {};
-    if (path == "/") return {Path::Kind::Root,false,{}};
-    if (path == "/logs" || path == "/logs/") return {Path::Kind::Directory,false,{}};
-    if (path == "/export" || path == "/export/") return {Path::Kind::Directory,true,{}};
-    const bool exported = path.substr(0,8) == "/export/";
-    if (!exported && path.substr(0,6) != "/logs/") return {};
-    path.remove_prefix(exported ? 8 : 6);
-    if (!validBleFileName(path)) return {};
-    return {Path::Kind::File,exported,path};
+inline ManagedPath parsePath(const Command& command) {
+    return command.path_truncated ? ManagedPath{} : managedPath(command.pathView());
 }
 
 inline void readHeader(uint8_t* bytes, Status status, uint32_t offset, uint32_t total, uint32_t chunk) {
@@ -154,7 +160,7 @@ inline size_t listEntry(uint8_t* bytes, Status status, uint32_t index, uint32_t 
     return ListHeaderBytes + name.size();
 }
 
-inline size_t readOnlyReply(uint8_t* bytes, const Command& command) {
+inline size_t mutationReply(uint8_t* bytes, const Command& command, Status status, uint32_t offset = 0, uint32_t free = 0) {
     size_t size = 2;
     switch (command.op) {
         case Op::Write: case Op::WriteData: size = 20; break;
@@ -163,8 +169,11 @@ inline size_t readOnlyReply(uint8_t* bytes, const Command& command) {
     }
     std::memset(bytes,0,size);
     bytes[0] = command.op == Op::WriteData ? 0x21 : uint8_t(command.op) + 1;
-    bytes[1] = uint8_t(Status::ReadOnly);
-    if (size == 20) writeLe(bytes + 4,command.offset,4);
+    bytes[1] = uint8_t(status);
+    if (size == 20) {
+        writeLe(bytes + 4,offset,4);
+        writeLe(bytes + 16,free,4);
+    }
     return size;
 }
 

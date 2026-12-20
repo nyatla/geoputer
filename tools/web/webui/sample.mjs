@@ -96,7 +96,7 @@ export class SampleDevice {
   }
 
   async exchange(line, options = {}) {
-    const request = line === "/sys.info" ? { method: "sys.info" } : JSON.parse(line);
+    const request = JSON.parse(line);
     const { method, params = {}, id = null } = request;
     const reply = result => ({ id, result });
     const error = reason => ({ id, error: { message: reason, data: { reason } } });

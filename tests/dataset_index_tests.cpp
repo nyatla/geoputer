@@ -317,7 +317,8 @@ int main(int argc,char** argv) {
         const auto root=directory.parent_path().string();
         DatasetId dataset{};
         check(dataset.assign(directory.filename().string()),"fixture dataset ID");
-        BleGeo geo(root);
+        ReadFileSlot read_slot;
+        BleGeo geo(read_slot,root);
         geo.configure(dataset,"ja");
         BleGeoReply reply;
         const auto ini=directory/"dataset.ini";

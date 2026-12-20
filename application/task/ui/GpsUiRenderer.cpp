@@ -129,7 +129,7 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
             if(dialog.actionEnabled()) {detail=target_detail;detail_role=TextRole::UI;}
             else detail=datasetErrorText(datasetCacheBlock(model.data()),japanese);
             accept=japanese?"実行":"Run";break;
-        case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::ExitBleMode: case DialogKind::ForgetBlePeer: case DialogKind::RegenerateWifi: case DialogKind::DisconnectUsbForExport:
+        case DialogKind::ExitUsbMode: case DialogKind::ExitWifiMode: case DialogKind::ExitBleMode: case DialogKind::ForgetBlePeer: case DialogKind::DisconnectBle: case DialogKind::RegenerateWifi: case DialogKind::DisconnectUsbForExport:
         case DialogKind::GpsControl: case DialogKind::None: return;
     }
     // Details are either a 16-dot scope message, or an ASCII filename wrapped

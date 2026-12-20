@@ -52,7 +52,12 @@ function renderNotice(){const text=tr(currentNotice.key,currentNotice.args)+(cur
 function notice(key,error=false,detail=''){currentNotice={key,args:{},error,detail};renderNotice();}
 function failure(e){notice(e.messageKey||'operationFailed',true,e.detail||(!e.messageKey?e.message:''));}
 function error(key,detail=''){return Object.assign(new Error(tr(key)),{messageKey:key,detail});}
-function updateControls(){for(const id of ['upload','mkdir','prev','next','exit','save','closeEditor','refreshInfo','tabInfo','tabFiles','tabDatasets','quickLogs','quickExport','quickDataset','language'])$(id).disabled=busy;for(const b of $('breadcrumbs').querySelectorAll('button'))b.disabled=busy||!usable;for(const b of $('entries').querySelectorAll('button'))b.disabled=busy||!usable;for(const a of $('entries').querySelectorAll('a.download-ready')){a.setAttribute('aria-disabled',busy||!usable?'true':'false');a.tabIndex=busy||!usable?-1:0;}if(!busy){$('prev').disabled=offset===0||!usable;$('next').disabled=!more||!usable;$('save').disabled=$('text').value===original;$('upload').disabled=$('mkdir').disabled=!usable;for(const id of ['quickLogs','quickExport','quickDataset'])$(id).disabled=!usable;$('exit').disabled=!connected;}}
+function lockedDataset(path){
+ const id=statusData?.selectedDataset;if(!id)return false;
+ const root='/geoputer/dataset/'+id.toLowerCase(),target=path.toLowerCase();
+ return target===root||target.startsWith(root+'/');
+}
+function updateControls(){for(const id of ['upload','mkdir','prev','next','exit','save','closeEditor','refreshInfo','tabInfo','tabFiles','tabDatasets','quickLogs','quickExport','quickDataset','language'])$(id).disabled=busy;for(const b of $('breadcrumbs').querySelectorAll('button'))b.disabled=busy||!usable;for(const b of $('entries').querySelectorAll('button'))b.disabled=busy||!usable;for(const a of $('entries').querySelectorAll('a.download-ready')){a.setAttribute('aria-disabled',busy||!usable?'true':'false');a.tabIndex=busy||!usable?-1:0;}if(!busy){$('prev').disabled=offset===0||!usable;$('next').disabled=!more||!usable;$('save').disabled=$('text').value===original||lockedDataset(editPath);$('upload').disabled=$('mkdir').disabled=!usable||lockedDataset(directory);for(const id of ['quickLogs','quickExport','quickDataset'])$(id).disabled=!usable;$('exit').disabled=!connected;}}
 function lock(value){busy=value;updateControls();}
 function join(name){return directory==='/'?'/'+name:directory+'/'+name;}
 function renderBreadcrumbs(){
@@ -102,7 +107,7 @@ function renderEntries(){
    actions.append(link);
   }
   const editable=!row.directory&&/\.(ini|txt|csv|md|log|json)$/i.test(row.name);
-  const deletable=path.toLowerCase()!=='/geoputer';
+  const deletable=!lockedDataset(path)&&!['/geoputer','/geoputer/dataset','/geoputer/logs','/geoputer/export'].includes(path.toLowerCase());
   if(editable||deletable){
    const options=document.createElement('div');
    options.id='entry-options-'+index;
@@ -177,7 +182,7 @@ const quickFolders=[['quickLogs','/geoputer/logs'],['quickExport','/geoputer/exp
 for(const [id,path] of quickFolders)$(id).onclick=()=>list(path,0);
 async function list(path=directory,start=offset){
  if(busy||!usable)return;lock(true);
- try{const data=await request('/api/list?path='+encodeURIComponent(path)+'&offset='+start);if(data.error)throw error('deviceError',data.error);directory=path;offset=start;more=data.more;rows=data.entries;loaded=true;renderBreadcrumbs();for(const [id,folder] of quickFolders){if(directory===folder)$(id).setAttribute('aria-current','location');else $(id).removeAttribute('aria-current');}renderEntries();notice('ready');}
+ try{const data=await request('/api/list?path='+encodeURIComponent(path)+'&offset='+start);if(data.error)throw error('deviceError',data.error);directory=path;offset=start;more=data.more;rows=data.entries;loaded=true;renderBreadcrumbs();for(const [id,folder] of quickFolders){if(directory===folder)$(id).setAttribute('aria-current','location');else $(id).removeAttribute('aria-current');}renderEntries();updateControls();notice('ready');}
  catch(e){failure(e);}finally{lock(false);}
 }
 async function mutate(uri,path){return request(uri,{method:'POST',headers:{'X-Session':session,'X-Path':encodeURIComponent(path)}});}
@@ -193,7 +198,7 @@ function sendBlob(url,path,blob,replace,version){
 async function transfer(url,path,blob,replace,version){lock(true);$('transfer').hidden=false;$('progress').value=0;$('transferLabel').textContent='';notice('transferring');try{await sendBlob(url,path,blob,replace,version);notice('savedNotice');return true;}catch(e){failure(e);return false;}finally{xhr=null;$('transfer').hidden=true;lock(false);}}
 async function openText(path){
  if(busy)return;lock(true);
- try{const r=await fetch('/api/text?path='+encodeURIComponent(path),{cache:'no-store'});if(!r.ok){let detail='';try{detail=(await r.json()).error||'';}catch{}throw error('openFailed',detail);}const data=await r.arrayBuffer();try{original=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data).replace(/\r\n?/g,'\n');}catch{throw error('invalidUtf8');}editVersion=r.headers.get('X-File-Version');editPath=path;savedText=false;$('editorNotice').textContent='';$('editorNotice').className='';$('editorTitle').textContent=path;$('text').value=original;dirtyLabel();$('editor').showModal();}
+ try{const r=await fetch('/api/text?path='+encodeURIComponent(path),{cache:'no-store'});if(!r.ok){let detail='';try{detail=(await r.json()).error||'';}catch{}throw error('openFailed',detail);}const data=await r.arrayBuffer();try{original=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data).replace(/\r\n?/g,'\n');}catch{throw error('invalidUtf8');}editVersion=r.headers.get('X-File-Version');editPath=path;$('text').readOnly=lockedDataset(path);savedText=false;$('editorNotice').textContent='';$('editorNotice').className='';$('editorTitle').textContent=path;$('text').value=original;dirtyLabel();$('editor').showModal();}
  catch(e){failure(e);}finally{lock(false);}
 }
 $('save').onclick=async()=>{

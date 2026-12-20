@@ -1,5 +1,6 @@
 #include "BleStack.h"
 
+#include <atomic>
 #include <esp_system.h>
 #include "../../Config.h"
 #include "../../utils/SyncClientBase.h"
@@ -10,9 +11,15 @@ extern "C" int __wrap_ble_gap_repeat_pairing_event(const struct ble_gap_repeat_p
     return BLE_GAP_REPEAT_PAIRING_IGNORE;
 }
 
+extern "C" bool geoputer_ble_accept_pair_request(uint16_t handle) {
+    return geoputer::ble::BleStack::pairingRequestAllowed(handle);
+}
+
 namespace geoputer::ble {
 namespace {
 constexpr uint32_t AdvertisingRetryMs = 250;
+constexpr uint32_t PairingWindowMs = 60'000;
+std::atomic<BleStack*> pairing_stack{nullptr};
 constexpr uint32_t PhyDelayAfterAuthMs = 2500;
 static_assert(MaxBonds == CONFIG_BT_NIMBLE_MAX_BONDS);
 static_assert(CONFIG_BT_NIMBLE_NVS_PERSIST);
@@ -63,6 +70,7 @@ bool BleStack::begin(const Services& services, BlePhy phy, int32_t idle_timeout_
     advertising_->enableScanResponse(true);
     if (!server_->start() || !advertising_->setAdvertisementData(advertisement) ||
         !advertising_->setScanResponseData(scan_response)) return false;
+    pairing_stack.store(this);
     if (advertising_->start()) {
         phase_ = Phase::Advertising;
     } else {
@@ -73,10 +81,60 @@ bool BleStack::begin(const Services& services, BlePhy phy, int32_t idle_timeout_
 }
 
 BleStack::State BleStack::state() {
+    const auto now = taskTimeMs();
     ShortLock::Guard guard(lock_);
     auto result = state_;
-    if (result.disconnecting) result.authenticated = false;
+    result.pairing_timed_out = pairing_timed_out_;
+    if (pairingOpen(now)) result.pairing_seconds = (pairing_deadline_ - now + 999) / 1000;
+    if (result.disconnecting) {
+        result.authenticated = false;
+        result.passkey = NoPasskey;
+    }
     return result;
+}
+
+// Call with lock_ held.
+bool BleStack::pairingOpen(uint32_t now) const {
+    return pairing_deadline_ && static_cast<int32_t>(pairing_deadline_ - now) > 0;
+}
+
+bool BleStack::startPairing(uint32_t now) {
+    if (phase_ != Phase::Advertising || NimBLEDevice::getNumBonds() >= static_cast<int>(MaxBonds)) return false;
+    ShortLock::Guard guard(lock_);
+    if (state_.handle != NoConnection || pairing_deadline_) return false;
+    pairing_timed_out_ = false;
+    pairing_deadline_ = now + PairingWindowMs;
+    if (!pairing_deadline_) pairing_deadline_ = 1;
+    return true;
+}
+
+bool BleStack::closePairing(uint32_t now, bool expired_only) {
+    uint32_t connection = 0;
+    {
+        ShortLock::Guard guard(lock_);
+        if (!pairing_deadline_ || (expired_only && pairingOpen(now))) return true;
+        pairing_deadline_ = 0;
+        pairing_timed_out_ = expired_only;
+        if (state_.new_pairing) {
+            connection = state_.generation;
+            state_.passkey = NoPasskey;
+        }
+    }
+    return !connection || disconnect(connection);
+}
+
+bool BleStack::cancelPairing() {
+    return closePairing(taskTimeMs(), false);
+}
+
+bool BleStack::pairingRequestAllowed(uint16_t handle) {
+    auto* stack = pairing_stack.load();
+    if (!stack) return false;
+    const auto now = taskTimeMs();
+    ShortLock::Guard guard(stack->lock_);
+    const auto& connection = stack->state_;
+    return connection.handle == handle && connection.new_pairing && !connection.disconnecting &&
+           stack->pairingOpen(now);
 }
 
 void BleStack::activity(uint16_t handle, uint32_t now) {
@@ -87,12 +145,15 @@ void BleStack::activity(uint16_t handle, uint32_t now) {
 
 void BleStack::poll(uint32_t now) {
     if (stopping_ || phase_ == Phase::Failed || !advertising_) return;
+    closePairing(now, true);
     const auto current = state();
     if (current.handle != NoConnection) {
         phase_ = current.authenticated ? Phase::Connected : Phase::Pairing;
-        if (idle_timeout_ms_ > 0 &&
+        if (current.new_pairing && !current.pairing_seconds) {
+            disconnect(current.generation);
+        } else if (idle_timeout_ms_ > 0 &&
             static_cast<int32_t>(now - current.activity_at) >= idle_timeout_ms_) {
-            server_->disconnect(current.handle);
+            disconnect(current.generation);
         } else if (phy_ == BlePhy::TwoM && current.authenticated && !current.phy_requested) {
             requestPhy(current, now);
         }
@@ -116,14 +177,18 @@ void BleStack::poll(uint32_t now) {
 
 void BleStack::stop() {
     stopping_ = true;
+    pairing_stack.store(nullptr);
+    cancelPairing();
     if (advertising_) advertising_->stop();
     disconnect();
 }
 
-bool BleStack::disconnect() {
+bool BleStack::disconnect(uint32_t generation) {
     uint16_t handle;
     {
         ShortLock::Guard guard(lock_);
+        if (generation && state_.generation != generation) return true;
+        generation = state_.generation;
         handle = state_.handle;
         if (handle == NoConnection || state_.disconnecting) return true;
         if (!server_) return false;
@@ -131,7 +196,7 @@ bool BleStack::disconnect() {
     }
     if (server_->disconnect(handle)) return true;
     ShortLock::Guard guard(lock_);
-    if (state_.handle != handle) return true;
+    if (state_.generation != generation) return true;
     state_.disconnecting = false;
     return false;
 }
@@ -158,56 +223,88 @@ bool BleStack::forget(PeerId peer) {
 void BleStack::onConnect(NimBLEServer*, NimBLEConnInfo& info) {
     const auto handle = info.getConnHandle();
     const uint32_t now = taskTimeMs();
+    const bool registered = NimBLEDevice::isBonded(info.getIdAddress());
     bool accepted = false;
+    bool request_security = false;
+    uint32_t generation = 0;
     {
         ShortLock::Guard guard(lock_);
         accepted = state_.handle == NoConnection;
         if (accepted) {
             if (!++generation_) ++generation_;
             state_ = {handle, false, NoPasskey, now, peerId(info.getIdAddress())};
-            state_.generation = generation_;
+            generation = state_.generation = generation_;
+            state_.new_pairing = !registered && pairingOpen(now);
+            request_security = registered || state_.new_pairing;
         }
     }
-    // A protected GATT operation lets the client initiate pairing with its own PIN prompt.
-    if (!accepted) server_->disconnect(handle);
+    if (!accepted) {
+        server_->disconnect(handle);
+        return;
+    }
+    if (!request_security) {
+        disconnect(generation);
+        return;
+    }
+    // The central restores encryption with its saved key or starts pairing.
+    int result = 0;
+    if (!NimBLEDevice::startSecurity(handle, &result)) {
+        Console.printf("[BLE] security request failed: %d\n", result);
+        disconnect(generation);
+    }
 }
 
 void BleStack::onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int reason) {
     const auto handle = info.getConnHandle();
-    const auto current = state();
-    if (current.handle != handle) return;
-    if (config::DetailedDiagnostics && phy_ == BlePhy::TwoM)
-        Console.printf("[BLE] disconnect reason=0x%x phy_requested=%u\n",reason,current.phy_requested);
+    State current;
     {
         ShortLock::Guard guard(lock_);
-        state_ = {};
+        if (state_.handle != handle) return;
+        current = state_;
+        state_.disconnecting = true;
     }
+    if (config::DetailedDiagnostics && phy_ == BlePhy::TwoM)
+        Console.printf("[BLE] disconnect reason=0x%x phy_requested=%u\n",reason,current.phy_requested);
+    // A canceled registration can race with NimBLE persisting its keys.
+    if (current.new_pairing && NimBLEDevice::isBonded(info.getIdAddress()))
+        NimBLEDevice::deleteBond(info.getIdAddress());
     for (auto* service : services_) {
         if (service) service->disconnected(handle);
     }
+    ShortLock::Guard guard(lock_);
+    state_ = {};
 }
 
 uint32_t BleStack::onPassKeyDisplay() {
     const auto passkey = esp_random() % 1'000'000;
+    const auto now = taskTimeMs();
     ShortLock::Guard guard(lock_);
-    state_.passkey = passkey;
+    if (state_.new_pairing && !state_.disconnecting && pairingOpen(now)) state_.passkey = passkey;
     return passkey;
 }
 
 void BleStack::onAuthenticationComplete(NimBLEConnInfo& info) {
     const auto handle = info.getConnHandle();
-    const bool authenticated = info.isEncrypted() && info.isAuthenticated();
+    const bool authenticated = info.isEncrypted() && info.isAuthenticated() && NimBLEDevice::isBonded(info.getIdAddress());
+    bool allowed = false;
+    uint32_t generation = 0;
     const uint32_t now = taskTimeMs();
     {
         ShortLock::Guard guard(lock_);
         if (state_.handle != handle || state_.disconnecting) return;
-        if (authenticated && !state_.authenticated) state_.authenticated_at = now;
-        state_.authenticated = authenticated;
+        generation = state_.generation;
+        allowed = authenticated && (!state_.new_pairing || pairingOpen(now));
+        if (allowed) {
+            if (!state_.authenticated) state_.authenticated_at = now;
+            pairing_deadline_ = 0;
+            state_.new_pairing = false;
+        }
+        state_.authenticated = allowed;
         state_.peer = peerId(info.getIdAddress());
         state_.passkey = NoPasskey;
         state_.activity_at = now;
     }
-    if (!authenticated) server_->disconnect(handle);
+    if (!allowed) disconnect(generation);
 }
 
 void BleStack::requestPhy(const State& connection, uint32_t now) {
@@ -228,6 +325,82 @@ void BleStack::requestPhy(const State& connection, uint32_t now) {
 void BleStack::onPhyUpdate(NimBLEConnInfo&, uint8_t tx, uint8_t rx) {
     if (config::DetailedDiagnostics && phy_ == BlePhy::TwoM)
         Console.printf("[BLE] PHY tx=%u rx=%u\n",tx,rx);
+}
+
+void BleStack::serviceFileInterval(bool transferring, uint32_t now) {
+    constexpr uint16_t FastInterval = 12; // 15 ms, in 1.25 ms units.
+    constexpr uint32_t RestoreDelayMs = 750;
+    const auto connection = state();
+    if (!connection.authenticated || file_interval_.generation != connection.generation) {
+        file_interval_ = {};
+        file_interval_.generation = connection.generation;
+    }
+    if (!connection.authenticated) return;
+    auto& file = file_interval_;
+    if (transferring) file.last_transfer_at = now;
+    if (connection.interval_pending) return;
+
+    if (transferring) {
+        // Let encryption and the optional PHY update finish their early exchanges.
+        const auto settle_ms = phy_ == BlePhy::TwoM ? PhyDelayAfterAuthMs + 500 : 1000u;
+        if ((file.original && !file.restoring) || now - connection.authenticated_at < settle_ms) return;
+    } else if (!file.original || file.restoring || now - file.last_transfer_at < RestoreDelayMs) {
+        return;
+    }
+
+    const auto peer = server_->getPeerInfoByHandle(connection.handle);
+    const auto actual = peer.getConnInterval();
+    if (!actual) return;
+    const bool at_original = actual >= file.original &&
+        peer.getConnLatency() == file.latency && peer.getConnTimeout() == file.timeout;
+    if (transferring) {
+        // A new transfer may start while an earlier restore is completing.
+        file.restoring = false;
+        if (file.original && !at_original) return;
+        file.original = actual;
+        file.latency = peer.getConnLatency();
+        file.timeout = peer.getConnTimeout();
+        if (actual > FastInterval)
+            requestInterval(connection,{FastInterval, FastInterval, 0, file.timeout,
+                                        BLE_GAP_INITIAL_CONN_MIN_CE_LEN, BLE_GAP_INITIAL_CONN_MAX_CE_LEN});
+    } else if (at_original) {
+        file.original = 0;
+    } else {
+        file.restoring = true;
+        requestInterval(connection,{file.original, file.original, file.latency, file.timeout,
+                                    BLE_GAP_INITIAL_CONN_MIN_CE_LEN, BLE_GAP_INITIAL_CONN_MAX_CE_LEN});
+    }
+}
+
+void BleStack::requestInterval(const State& connection, const ble_gap_upd_params& params) {
+    {
+        ShortLock::Guard guard(lock_);
+        if (state_.generation != connection.generation || !state_.authenticated ||
+            state_.disconnecting || state_.interval_pending) return;
+        state_.interval_pending = true;
+    }
+    const int result = ble_gap_update_params(connection.handle,&params);
+    if (result) {
+        ShortLock::Guard guard(lock_);
+        if (state_.generation == connection.generation) state_.interval_pending = false;
+    }
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    Console.printf("[BLE INTERVAL] requested_us=%u max_us=%u rc=%d\n",
+        unsigned(params.itvl_min) * 1250, unsigned(params.itvl_max) * 1250,result);
+#endif
+}
+
+void BleStack::onConnParamsUpdate(NimBLEConnInfo& info) {
+    {
+        ShortLock::Guard guard(lock_);
+        if (state_.handle != info.getConnHandle()) return;
+        state_.interval_pending = false;
+    }
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    Console.printf("[BLE INTERVAL] actual_us=%u latency=%u timeout_ms=%u\n",
+        unsigned(info.getConnInterval()) * 1250, unsigned(info.getConnLatency()),
+        unsigned(info.getConnTimeout()) * 10);
+#endif
 }
 
 } // namespace geoputer::ble

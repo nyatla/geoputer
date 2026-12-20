@@ -34,19 +34,27 @@ public:
         PeerId peer = 0;
         bool disconnecting = false;
         bool phy_requested = false;
+        bool interval_pending = false;
         uint32_t authenticated_at = 0;
         uint32_t generation = 0;
+        uint8_t pairing_seconds = 0;
+        bool new_pairing = false;
+        bool pairing_timed_out = false;
     };
 
     bool begin(const Services& services, BlePhy phy, int32_t idle_timeout_ms = 0);
     void poll(uint32_t now);
     void stop();
-    bool disconnect();
+    bool disconnect(uint32_t generation = 0);
+    bool startPairing(uint32_t now);
+    bool cancelPairing();
+    static bool pairingRequestAllowed(uint16_t handle);
     bool forget(PeerId peer);
     BondList bonds() const;
     State state();
     Phase phase() const { return phase_; }
     void activity(uint16_t handle, uint32_t now);
+    void serviceFileInterval(bool transferring, uint32_t now);
 
 private:
     void onConnect(NimBLEServer*, NimBLEConnInfo& info) override;
@@ -55,6 +63,16 @@ private:
     void onAuthenticationComplete(NimBLEConnInfo& info) override;
     void onPhyUpdate(NimBLEConnInfo& info, uint8_t tx, uint8_t rx) override;
     void requestPhy(const State& connection, uint32_t now);
+    void onConnParamsUpdate(NimBLEConnInfo& info) override;
+    void requestInterval(const State& connection, const ble_gap_upd_params& params);
+    bool pairingOpen(uint32_t now) const;
+    bool closePairing(uint32_t now, bool expired_only);
+
+    struct FileInterval {
+        uint32_t generation = 0, last_transfer_at = 0;
+        uint16_t original = 0, latency = 0, timeout = 0;
+        bool restoring = false;
+    } file_interval_;
 
     Services services_{};
     NimBLEServer* server_ = nullptr;
@@ -63,9 +81,11 @@ private:
     State state_{};
     uint32_t generation_ = 0;
     uint32_t advertise_retry_at_ = 0;
+    uint32_t pairing_deadline_ = 0;
     int32_t idle_timeout_ms_ = 0;
     Phase phase_ = Phase::Starting;
     bool stopping_ = false;
+    bool pairing_timed_out_ = false;
     BlePhy phy_ = BlePhy::OneM;
 };
 

@@ -30,7 +30,7 @@ struct MetadataSnapshot {
 };
 MetadataSnapshot readMetadata(std::string_view directory,UiLanguage ui,const char* language="",StorageObserver* observer=nullptr) {
     DatasetMetadata fixed;MetadataSnapshot snapshot;char title[256]{},description[256]{};
-    readDatasetMetadataInto(directory,ui,language,fixed,observer,{title,sizeof(title),description,sizeof(description)},&snapshot.languages);
+    readDatasetMetadataInto(directory,ui,language,fixed,observer,{title,sizeof(title),description,sizeof(description)},snapshot.languages);
     snapshot.map=fixed.map;snapshot.wordbook=fixed.wordbook;snapshot.language=fixed.language;
     snapshot.title=title;snapshot.description=description;snapshot.display=fixed.display;snapshot.error=fixed.error;
     return snapshot;

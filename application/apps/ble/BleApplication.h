@@ -28,6 +28,7 @@ private:
     void updateSettingsView();
     void updateClockView(StartupPhase phase);
     void updateRecordingView();
+    void updateConnectionView(const ble::BleStack::State& connection, GpsReception reception, bool subscribed);
     ActionResult execute(const BleAction& action);
 
     BleChannels::Events events_;

@@ -407,6 +407,7 @@ void GpsUiModel::acceptDialog(DialogKind kind) {
             datasetAction(kind==DialogKind::RebuildIndex?DatasetAction::RebuildIndex:DatasetAction::VerifyIndex);
             screen_resources_.settings.page=SettingsPage::DatasetIndex;changed();break;
         case DialogKind::GpsControl: case DialogKind::BootFormat: case DialogKind::BootDirectories:
+        case DialogKind::DisconnectBle:
         case DialogKind::None: return;
     }
     action_.confirmed = true;

@@ -91,8 +91,8 @@ assert one("log_closed")["result"]["state"]["logger"]["state"] == "stopped"
 assert one("log_stale_restart")["error"]["data"]["reason"] == "stale_state"
 print("PASS: NUS commands, state snapshots, single subscription, fragmentation, overflow and disconnect")
 
-assert one("browse_capability")["result"]["major"] == 4 and one("browse_capability")["result"]["minor"] == 0
-assert {"log_points", "files_read"} <= set(one("browse_capability")["result"]["capabilities"])
+assert one("browse_capability")["result"]["major"] == 4 and one("browse_capability")["result"]["minor"] == 2
+assert {"log_points", "log_records", "files_read"} <= set(one("browse_capability")["result"]["capabilities"])
 assert one("browse_capability")["result"]["limits"]["entries"] == 3
 assert one("invalid_limit")["error"]["data"]["reason"] == "invalid_params"
 assert one("invalid_live_param")["error"]["code"] == -32602
@@ -260,5 +260,28 @@ assert not messages["geo_names_resume_wait"] and not messages["geo_names_old_com
 item, complete, next_request = messages["geo_names_reconnected"]
 assert item["params"] == {"index": 0, "place": place_item}
 assert complete["id"] == 61 and complete["result"]["count"] == 1
-assert next_request["id"] is None and next_request["result"]["minor"] == 0
+assert next_request["id"] is None and next_request["result"]["minor"] == 2
 print("PASS: Wordbook lookup by region, batch order, stale map, missing region and reconnect")
+
+assert not messages["log_info_pending"] and not messages["log_record_pending"]
+assert one("log_info")["result"] == {"format": 1, "records": 262, "started": 1781654400123}
+assert one("log_info_unknown")["result"]["started"] is None
+for label in ("log_info_invalid", "log_record_invalid"):
+    assert one(label)["error"]["code"] == -32602
+header, payload = split_binary("log_record_wire")
+assert header == {"id": 71, "params": {"index": 0, "binary": {"mode": "single"}}}
+chunks, final = chunks_and_final(payload)
+assert chunks == [bytes([0x17])*8192, bytes([0x37])*96]
+assert final["id"] == 71 and final["result"] == {"count": 259, "eof": True}
+assert one("log_record_eof")["result"] == {"count": 0, "eof": True}
+assert one("log_record_range")["error"]["data"]["reason"] == "invalid_params"
+print("PASS: DAT metadata and binary record ranges, including EOF and invalid parameters")
+
+assert "files_write" in one("manage_capability")["result"]["capabilities"]
+assert one("manage_list")["result"]["files"][0]["id"] == "/geoputer/dataset/new-map"
+assert one("manage_list")["result"]["files"][0]["directory"]
+assert one("manage_busy")["error"]["data"]["reason"] == "busy"
+assert one("manage_write")["result"] == {"offset": 3, "complete": False}
+assert one("manage_cancel")["result"]["ok"]
+assert one("manage_protected")["error"]["data"]["reason"] == "read_only"
+print("PASS: canonical paths, upload data and cancellation, protected mutation errors")

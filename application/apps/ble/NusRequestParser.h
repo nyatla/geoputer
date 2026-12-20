@@ -16,10 +16,12 @@ public:
     struct Request {
         struct Parameters {
             struct File {
-                std::string_view directory, cursor, limit, id, version, index, offset, length;
+                std::string_view directory, cursor, limit, id, version, index, offset, length, count;
+                std::string_view path, to, total, data;
+                bool mutationEmpty() const { return path.empty() && to.empty() && total.empty() && data.empty(); }
                 bool empty() const {
-                    return directory.empty() && cursor.empty() && limit.empty() &&
-                           id.empty() && version.empty() && index.empty() && offset.empty() && length.empty();
+                    return mutationEmpty() && directory.empty() && cursor.empty() && limit.empty() &&
+                           id.empty() && version.empty() && index.empty() && offset.empty() && length.empty() && count.empty();
                 }
             } file;
             struct Dataset {

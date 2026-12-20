@@ -28,10 +28,16 @@ public:
     bool submit(const BleLogWork& work) { return inbox().send(work); }
     bool receive(LogError& result) { return results_.receive(result); }
     bool browse(const BleLogBrowseRequest& request) {
+        if (browse_pending_) return false;
         browse_cancelled_.store(false);
-        return browse_inbox_.send(request);
+        browse_pending_ = browse_inbox_.send(request);
+        return browse_pending_;
     }
-    bool browseResult(BleLogBrowseReply& reply) { return browse_results_.receive(reply); }
+    bool browseResult(LogReadError& error) {
+        if (!browse_results_.receive(error)) return false;
+        browse_pending_ = false;
+        return true;
+    }
     void cancelBrowse() { browse_cancelled_.store(true); }
     void flushInterval(unsigned seconds) { flush_ms_.store(seconds * 1000); }
 private:
@@ -43,12 +49,14 @@ private:
 
     ble::BleStack* stack_ = nullptr;
     ble::NusService* nus_ = nullptr;
-    BleGeo geo_;
+    ReadFileSlot read_file_;
+    BleGeo geo_{read_file_};
     SPIClass spi_{FSPI};
     StorageLogSession session_{this};
     Queue<LogError,1> results_;
     Queue<BleLogBrowseRequest,1> browse_inbox_;
-    Queue<BleLogBrowseReply,1> browse_results_;
+    Queue<LogReadError,1> browse_results_;
+    bool browse_pending_ = false; // App task only. Cancel keeps the loan until completion.
     std::atomic<bool> browse_cancelled_{false};
     uint8_t drive_ = 0xff;
     std::atomic<CardState> card_{CardState::Unknown};
@@ -67,7 +75,7 @@ public:
     const BleLogView& view() const { return view_; }
     bool available() const { return ready_; }
     bool browse(const BleLogBrowseRequest& request) { return ready_ && storage_.browse(request); }
-    bool browseResult(BleLogBrowseReply& reply) { return storage_.browseResult(reply); }
+    bool browseResult(LogReadError& error) { return storage_.browseResult(error); }
     void cancelBrowse() { storage_.cancelBrowse(); }
 private:
     bool queue(LogAction action);

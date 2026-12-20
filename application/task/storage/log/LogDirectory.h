@@ -21,7 +21,6 @@ public:
         if(root_==config::LogDirectory && mkdir(config::DataRoot,0775) && errno!=EEXIST)return false;
         return !mkdir(TemporaryPath(root_).c_str(),0775) || errno==EEXIST;
     }
-    [[gnu::noinline]] FILE* openStream(std::string_view name)const {return std::fopen(path(name).c_str(),"rb");}
     [[gnu::noinline]] int stat(std::string_view name,struct stat& result)const {return ::stat(path(name).c_str(),&result);}
     [[gnu::noinline]] int remove(std::string_view name)const {return std::remove(path(name).c_str());}
     template<class File> [[gnu::noinline]] bool openRead(File& file,std::string_view name)const {

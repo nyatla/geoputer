@@ -25,6 +25,14 @@ public:
     ReadFileSlot(const ReadFileSlot&)=delete;
     ReadFileSlot& operator=(const ReadFileSlot&)=delete;
     bool inUse()const{return used_;}
+#ifdef ARDUINO_ARCH_ESP32
+    FIL& borrowNative() {
+        assert(!used_);
+        used_ = true;
+        return file_;
+    }
+    void returnNative() { assert(used_); used_ = false; }
+#endif
 private:
     friend class ReadFile;
 #ifdef ARDUINO_ARCH_ESP32
@@ -37,8 +45,12 @@ class ReadFileSlots {
 public:
     ReadFileSlot& primary() {return slots_[0];}
     ReadFileSlot& secondary() {return slots_[1];}
+    ReadFileSlot* tryAvailable() {
+        for (auto& slot : slots_) if (!slot.inUse()) return &slot;
+        return nullptr;
+    }
     ReadFileSlot* available() {
-        for(auto& slot:slots_)if(!slot.inUse())return &slot;
+        if (auto* slot = tryAvailable()) return slot;
         throw std::logic_error("Storage file slots exhausted");
     }
     bool inUse()const {return slots_[0].inUse() || slots_[1].inUse();}
@@ -56,18 +68,29 @@ public:
     bool opened()const{return opened_;}
     void setDrive(uint8_t drive) {assert(!opened_);drive_=drive;}
     bool openRead(FileReadPath path) {
+#ifdef ARDUINO_ARCH_ESP32
+        return openNativeRead(path) == FR_OK;
+#else
         acquire();
         try {
-#ifdef ARDUINO_ARCH_ESP32
-            file_=&slot_->file_;
-            opened_=f_open(file_,fatFsPath(drive_,path).c_str(),FA_READ)==FR_OK;
-#else
             file_=std::fopen(path.resolve().c_str(),"rb");opened_=file_!=nullptr;
-#endif
             if(!opened_)release();
             return opened_;
         } catch(...) {release();throw;}
+#endif
     }
+#ifdef ARDUINO_ARCH_ESP32
+    FRESULT openNativeRead(FileReadPath path) {
+        acquire();
+        try {
+            file_ = &slot_->file_;
+            const auto result = f_open(file_,fatFsPath(drive_,path).c_str(),FA_READ);
+            opened_ = result == FR_OK;
+            if (!opened_) release();
+            return result;
+        } catch (...) { release(); throw; }
+    }
+#endif
     bool openStaging(FileReadPath path) {
         acquire();
         try {

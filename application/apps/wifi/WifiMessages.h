@@ -16,6 +16,7 @@ struct WifiCommand {
         const Settings* startup_settings=nullptr;
         ScreenshotWrite* screenshot;
     };
+    const DatasetId* selected_dataset=nullptr;
 };
 using WifiChannels=PanelChannels<WifiUiData,WifiAction,WifiCommand,WifiState>;
 }

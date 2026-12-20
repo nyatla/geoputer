@@ -1,11 +1,9 @@
 #include "DatasetMetadata.h"
-#include "../StoragePath.h"
+#include "../ReadFile.h"
 #include "../../../utils/Utf8.h"
 #include "../../../utils/Ellipsis.h"
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
-#include <memory>
 #include <cerrno>
 
 namespace geoputer {
@@ -18,19 +16,96 @@ bool filename(std::string_view name,const char* extension) {
     const size_t n=std::strlen(extension);
     return name.size()>n && name.size()<config::DatasetFilenameBytes && name.find_first_of("/\\:")==std::string_view::npos && name.compare(name.size()-n,n,extension)==0;
 }
-// 1 = line, 0 = EOF, -1 = invalid/I/O. CRLF and BOM do not consume payload bytes.
-int line(FILE* file,char (&buffer)[config::DatasetLineBytes],StorageObserver* observer) {
-    SdAccessScope access(observer);
-    size_t n=0; int ch;
-    while((ch=std::fgetc(file))!=EOF && ch!='\n') {
-        if(ch=='\r') { if(std::fgetc(file)!='\n') return -1; break; }
-        if(!ch || n+1>=sizeof(buffer)) return -1;
-        buffer[n++]=static_cast<char>(ch);
+
+// The existing line buffer also holds the unread part of the last block.
+class MetadataInput {
+public:
+    MetadataInput(DatasetMetadataSource source,StorageObserver* observer)
+        : file_(source.drive,source.file),observer_(observer) {}
+    ~MetadataInput() {
+        if (file_.opened()) {
+            SdAccessScope access(observer_);
+            file_.close();
+        }
     }
-    if(std::ferror(file)) return -1;
-    buffer[n]='\0';
-    return ch==EOF && n==0?0:1;
-}
+    [[gnu::noinline]] DatasetError open(std::string_view directory) {
+        if (!TemporaryPath::fits({directory,"/dataset.ini"})) return DatasetError::Data;
+        const TemporaryPath path({directory,"/dataset.ini"});
+        SdAccessScope access(observer_);
+#ifdef ARDUINO_ARCH_ESP32
+        const auto status = file_.openNativeRead(path.view());
+        if (status == FR_OK) return DatasetError::None;
+        return status == FR_NO_FILE || status == FR_NO_PATH ? DatasetError::Missing : DatasetError::Data;
+#else
+        if (file_.openRead(path.view())) return DatasetError::None;
+        return errno == ENOENT || errno == ENOTDIR ? DatasetError::Missing : DatasetError::Data;
+#endif
+    }
+    DatasetError rewind() {
+        {
+            SdAccessScope access(observer_);
+            if (!file_.seek(0)) return DatasetError::Data;
+        }
+        begin_ = end_ = 0;
+        eof_ = false;
+        if (!refill()) return DatasetError::Data;
+        if (end_ && static_cast<uint8_t>(bytes_[0]) == 0xef) {
+            if (end_ < 3 || std::memcmp(bytes_,"\xef\xbb\xbf",3)) return DatasetError::Metadata;
+            begin_ = 3;
+        }
+        return DatasetError::None;
+    }
+    // 1 = line, 0 = EOF, -1 = invalid/I/O.
+    int line(std::string_view& value) {
+        for (;;) {
+            value = {bytes_ + begin_,end_ - begin_};
+            const auto newline = value.find('\n');
+            if (newline != value.npos) {
+                begin_ += newline + 1;
+                value = value.substr(0,newline);
+                if (!value.empty() && value.back() == '\r') value.remove_suffix(1);
+                return validLine(value) ? 1 : -1;
+            }
+            if (eof_) {
+                begin_ = end_;
+                if (value.empty()) return 0;
+                return validLine(value) ? 1 : -1;
+            }
+            if (value.size() == sizeof(bytes_)) {
+                // A maximum-length line may fill the buffer with its trailing CR.
+                if (value.back() != '\r') return -1;
+                uint8_t lf = 0;
+                SdAccessScope access(observer_);
+                if (!file_.read(&lf,1) || lf != '\n') return -1;
+                begin_ = end_ = 0;
+                value.remove_suffix(1);
+                return validLine(value) ? 1 : -1;
+            }
+            if (!refill()) return -1;
+        }
+    }
+private:
+    static bool validLine(std::string_view value) {
+        return value.size() < config::DatasetLineBytes && value.find('\r') == value.npos && value.find('\0') == value.npos;
+    }
+    bool refill() {
+        const auto retained = end_ - begin_;
+        if (retained && begin_) std::memmove(bytes_,bytes_ + begin_,retained);
+        begin_ = 0;
+        const auto available = sizeof(bytes_) - retained;
+        size_t read = 0;
+        SdAccessScope access(observer_);
+        if (!file_.read(reinterpret_cast<uint8_t*>(bytes_ + retained),available,read)) return false;
+        end_ = retained + read;
+        eof_ = read < available;
+        return true;
+    }
+    ReadFile file_;
+    StorageObserver* observer_;
+    char bytes_[config::DatasetLineBytes];
+    size_t begin_ = 0, end_ = 0;
+    bool eof_ = false;
+};
 }
 void datasetCopyText(char* target,size_t capacity,std::string_view source) {
     if(!target || !capacity) return;
@@ -42,36 +117,31 @@ void datasetCopyText(char* target,size_t capacity,std::string_view source) {
     target[bytes]='\0';
 }
 void readDatasetMetadataInto(std::string_view directory,UiLanguage ui,const char* requested,
-    DatasetMetadata& result,StorageObserver* observer,DatasetMetadataText text,DatasetLanguages* languages) {
+    DatasetMetadata& result,StorageObserver* observer,DatasetMetadataText text,DatasetLanguages& choices,
+    DatasetMetadataSource source) {
     result={};
     datasetCopyText(text.title,text.title_capacity,{});datasetCopyText(text.description,text.description_capacity,{});
-    if(languages)*languages={};
-    DatasetLanguages choices;
+    choices={};
+#ifndef ARDUINO_ARCH_ESP32
+    ReadFileSlot host_file;
+    if (!source.file) source.file = &host_file;
+#endif
+    if (!source.file || source.file->inUse()) { result.error=DatasetError::Busy; return; }
+    MetadataInput file(source,observer);
+    result.error = file.open(directory);
+    if (result.error != DatasetError::None) return;
     char default_language[config::DatasetLanguageBytes]{};
-    struct Close {StorageObserver* observer;void operator()(FILE* file) const {SdAccessScope access(observer);std::fclose(file);}};
-    auto open=[&]()->FILE* {
-        if(!TemporaryPath::fits({directory,"/dataset.ini"})) {errno=ENAMETOOLONG;return nullptr;}
-        SdAccessScope access(observer);return std::fopen(TemporaryPath({directory,"/dataset.ini"}).c_str(),"rb");
-    };
-    std::unique_ptr<FILE,Close> file(open(),Close{observer});
-    if(!file) {result.error=(errno==ENOENT || errno==ENOTDIR)?DatasetError::Missing:DatasetError::Data;return;}
-    char buffer[config::DatasetLineBytes];
     char section_storage[config::DatasetLanguageBytes]{};
     std::string_view section; unsigned common=0,fields=0; bool common_seen=false,title_present=false;
     auto fail=[&](DatasetError e=DatasetError::Metadata) {
         result.error=e;
+        choices={};
         datasetCopyText(text.title,text.title_capacity,{});datasetCopyText(text.description,text.description_capacity,{});
     };
     auto finish=[&]() {return section.empty() || section=="dataset" || (fields&5)==5;};
     // Pass one validates every section but retains only common values and language IDs.
     for(unsigned pass=0;pass<2;++pass) {
-        {
-        SdAccessScope access(observer);
-        if(std::fseek(file.get(),0,SEEK_SET)) return fail(DatasetError::Data);
-        const int first=std::fgetc(file.get());
-        if(first==0xef) { if(std::fgetc(file.get())!=0xbb || std::fgetc(file.get())!=0xbf) return fail(); }
-        else if(first!=EOF) std::ungetc(first,file.get());
-        }
+        if (const auto error = file.rewind(); error != DatasetError::None) return fail(error);
         section={}; fields=0;
         std::string_view display_language;
         if(pass) {
@@ -79,8 +149,8 @@ void readDatasetMetadataInto(std::string_view directory,UiLanguage ui,const char
             if(choices.find(display_language)==choices.count) display_language=default_language;
         }
         int status;
-        while((status=line(file.get(),buffer,observer))>0) {
-            std::string_view value(buffer);
+        std::string_view value;
+        while((status=file.line(value))>0) {
             if(!validUtf8(value)) return fail();
             trim(value);if(value.empty() || value[0]=='#') continue;
             if(value[0]=='[') {
@@ -93,7 +163,7 @@ void readDatasetMetadataInto(std::string_view directory,UiLanguage ui,const char
                 else if(!pass) {
                     if(choices.find(section)!=choices.count) return fail();
                     if(choices.count==choices.ids.size())return fail();
-                    std::memcpy(choices.ids[choices.count++].data(),section_storage,sizeof(section_storage));
+                    std::memcpy(choices.ids[choices.count++].data(),section_storage,next.size()+1);
                 }
                 continue;
             }
@@ -139,8 +209,12 @@ void readDatasetMetadataInto(std::string_view directory,UiLanguage ui,const char
         }
     }
     if(!title_present || !result.wordbook[0])return fail();
-    if(languages)*languages=choices;
-    return;
+}
+
+void readDatasetMetadataInto(std::string_view directory,UiLanguage ui,const char* requested,
+    DatasetMetadata& result,StorageObserver* observer,DatasetMetadataText text,DatasetMetadataSource source) {
+    DatasetLanguages choices;
+    readDatasetMetadataInto(directory,ui,requested,result,observer,text,choices,source);
 }
 
 } // namespace geoputer

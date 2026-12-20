@@ -3,17 +3,18 @@
 #include "../../task/storage/log/LogReadTypes.h"
 #include "../../task/storage/log/LogFormat.h"
 #include "../../Settings.h"
+#include "../../task/storage/ManagedFilePath.h"
 #include <array>
 
 namespace geoputer {
 
 inline constexpr unsigned BleLogPageSize = 3;
-inline constexpr unsigned BleFileNameBytes = ExportNameBytes;
+inline constexpr unsigned BleFileNameBytes = ManagedNameBytes;
 inline constexpr uint32_t BleFileRangeMaxBytes = UINT32_MAX;
 inline constexpr uint32_t BleBlockMaxBytes = UINT32_MAX;
 
 inline bool validBleFileName(std::string_view name) {
-    if (name.empty() || name.size() >= BleFileNameBytes || name.front() == '.' ||
+    if (name.empty() || name.size() >= ExportNameBytes || name.front() == '.' ||
         name.find("..") != name.npos) return false;
     for (const char ch : name) {
         if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
@@ -74,7 +75,19 @@ struct BleBulkTransfer {
     bool eof = false;
 };
 
-enum class BleLogBrowseKind : uint8_t { List, Point, GeoDataset, GeoPoint, GeoRegion, FileRead, GeoBlock, BulkNext, GeoLivePoint, FileStream, TransferList, TransferListNext };
+enum class BleLogBrowseKind : uint8_t { List, Point, GeoDataset, GeoPoint, GeoRegion, FileRead, GeoBlock, BulkNext, GeoLivePoint, FileStream, TransferList, TransferListNext, LogInfo, LogRecords, Mutation };
+
+struct BleLogBrowseReply;
+struct BleTransferListEntry;
+
+struct BleFileMutation {
+    enum class Operation : uint8_t { Mkdir, Remove, Move, Begin, Append, Write, Cancel };
+    Operation operation{};
+    char path[ManagedPathBytes]{}, target[ManagedPathBytes]{};
+    uint32_t offset = 0, size = 0, total = 0;
+    const uint8_t* bytes = nullptr;
+};
+
 
 struct BleRegionRequest {
     DatasetId dataset{};
@@ -93,11 +106,18 @@ struct BleLogBrowseRequest {
     UiLanguage title_language = UiLanguage::Japanese;
     char name[BleFileNameBytes]{};
     uint64_t version = 0;
-    uint32_t index = 0, length = 0; // Offset for FileRead, record index for Point.
+    uint32_t index = 0, length = 0; // Bytes for file reads, records for Point and LogRecords.
     bool exported = false;
+    ManagedFolder folder = ManagedFolder::Invalid;
+    DatasetId dataset{};
+    const BleFileMutation* mutation = nullptr;
+    bool* upload_open = nullptr;
     // Borrowed until completion, as for tile and geo.
     BleBulkTransfer* bulk = nullptr;
     uint8_t* bytes = nullptr;
+    // Results stay borrowed until the completion is consumed, including cancellation.
+    BleLogBrowseReply* log = nullptr;
+    BleTransferListEntry* transfer_entry = nullptr;
     int8_t utc_offset_hours = 0;
     uint8_t limit = BleLogPageSize;
     BleLogBrowseKind kind = BleLogBrowseKind::List;
@@ -108,16 +128,29 @@ struct BleLogFileInfo {
     uint64_t modified_utc_ms = UINT64_MAX;
     uint64_t version = 0;
     uint32_t size_bytes = 0;
-    bool readable = false;
+    bool readable = false, directory = false;
+};
+
+struct BleLogMetadata {
+    uint64_t started = UINT64_MAX;
+    uint32_t records = 0;
+    uint16_t format = 0;
 };
 
 struct BleLogBrowseReply {
     BleLogFileInfo files[BleLogPageSize]{};
     uint8_t record[LogRecordBytes]{};
-    LogReadError error = LogReadError::None;
+    BleLogMetadata metadata{};
     uint8_t count = 0;
     bool has_older = false;
-    uint32_t total = 0; // Entry count for the Adafruit directory stream.
+};
+
+struct BleTransferListEntry {
+    char name[BleFileNameBytes]{};
+    uint64_t modified_utc_ms = UINT64_MAX;
+    uint32_t size_bytes = 0;
+    uint32_t total = 0;
+    bool directory = false;
 };
 
 } // namespace geoputer

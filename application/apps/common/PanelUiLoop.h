@@ -46,6 +46,7 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
     case UiKey::ZoomOut: pressed|=1u<<8;break;
     case UiKey::OpenSettings: if(mode==BootMode::BleRemote)pressed|=1u<<9;break;
     case UiKey::GpsControl: if(mode==BootMode::BleRemote)pressed|=1u<<10;break;
+    case UiKey::DeleteLog: if(mode==BootMode::BleRemote)pressed|=1u<<11;break;
     case UiKey::ScreenOff: screen_off=true;break;
     default: break;
    }
@@ -57,7 +58,7 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
   const bool serial_key=serial_input.kind==SerialUiInput::Kind::Key;
   const bool serial_capture=serial_input.kind==SerialUiInput::Kind::Screenshot;
   const bool serial_off=serial_key && serial_input.key==UiKey::ScreenOff;
-  constexpr UiKey keys[]={UiKey::Escape,UiKey::Left,UiKey::Right,UiKey::Up,UiKey::Down,UiKey::Enter,UiKey::Recalculate,UiKey::ZoomIn,UiKey::ZoomOut,UiKey::OpenSettings,UiKey::GpsControl};
+  constexpr UiKey keys[]={UiKey::Escape,UiKey::Left,UiKey::Right,UiKey::Up,UiKey::Down,UiKey::Enter,UiKey::Recalculate,UiKey::ZoomIn,UiKey::ZoomOut,UiKey::OpenSettings,UiKey::GpsControl,UiKey::DeleteLog};
   const bool any=keyboard.isPressed() || state.fn || state.shift || state.ctrl || state.alt;
   const bool was_dark=task.model_.screenOff();
   const bool keep_screen_on=task.model_.keepScreenOn();
@@ -86,7 +87,7 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
    else {
     const auto key=serial_input.key==UiKey::Back ? UiKey::Escape : serial_input.key;
     for(const auto allowed : keys)
-     if(key==allowed && (mode==BootMode::BleRemote || (key!=UiKey::OpenSettings && key!=UiKey::GpsControl))){
+     if(key==allowed && (mode==BootMode::BleRemote || (key!=UiKey::OpenSettings && key!=UiKey::GpsControl && key!=UiKey::DeleteLog))){
       task.model_.key(key);
       break;
      }

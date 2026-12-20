@@ -1,4 +1,5 @@
 #include "wifi/WifiFiles.h"
+#include "apps/ble/BleFileMutationSession.h"
 #include "task/storage/ScreenshotFile.h"
 #include "task/ui/UiFrameBuffer.h"
 #include <SD_FatFs.h>
@@ -42,7 +43,7 @@ int main(){
  assert(sd_fatfs_bind_device(0,&device)==SD_FATFS_FR_OK);uint8_t work[4096];
  assert(sd_fatfs_f_mkfs("0:",SD_FATFS_FM_FAT32|SD_FATFS_FM_SFD,512,work,sizeof(work))==SD_FATFS_FR_OK);
  SD_FATFS_FATFS fs{};assert(sd_fatfs_f_mount(&fs,"0:",1)==SD_FATFS_FR_OK);
- Files files;files.attach(0);assert(files.recover());
+ BufferedFiles files;files.attach(0);assert(files.recover());
  {
   geoputer::UiFrameBuffer screenshot{};
   screenshot.data[0]=0x56;
@@ -76,7 +77,7 @@ int main(){
  // Inject a power loss after journaling and after moving the old target aside.
  assert(files.beginWrite(name,3,true));assert(files.write("new",3));assert(f_sync(&files.file_)==FR_OK);assert(files.close());files.writing_=false;assert(files.journal());
  assert(sd_fatfs_f_rename("0:/geoputer/dataset/01/日本語.ini","0:/geoputer/.rgp-wifi/backup")==SD_FATFS_FR_OK);
- {Files rebooted;rebooted.attach(0);assert(rebooted.recover());assert(load(rebooted,name)=="changed");}
+ {BufferedFiles rebooted;rebooted.attach(0);assert(rebooted.recover());assert(load(rebooted,name)=="changed");}
  // If the new name was published before reset, recovery retains the new file.
  assert(files.beginWrite(name,3,true));assert(files.write("new",3));assert(f_sync(&files.file_)==FR_OK);assert(files.close());files.writing_=false;assert(files.journal());
  assert(sd_fatfs_f_rename("0:/geoputer/dataset/01/日本語.ini","0:/geoputer/.rgp-wifi/backup")==SD_FATFS_FR_OK);
@@ -85,6 +86,67 @@ int main(){
  assert(files.mkdir("/geoputer/dataset/01/child"));save(files,"/geoputer/dataset/01/child/test.txt","ok");
  assert(!files.remove("/"));assert(!files.remove("/geoputer"));assert(!files.remove("/GEOPUTER"));
  assert(!files.remove("/geoputer/dataset/01",[](void*){return true;}));
- assert(files.remove("/geoputer/dataset"));SD_FATFS_FILINFO info{};assert(sd_fatfs_f_stat("0:/geoputer/dataset",&info)==SD_FATFS_FR_NO_FILE);
- std::puts("PASS Wi-Fi files: real FAT32/UTF-8, traversal, chunked binary writes, stale edit rejection, abort, sync failure, overwrite recovery, recursive deletion/cancel");
+ assert(files.mkdir("/geoputer/logs"));assert(files.mkdir("/geoputer/export"));
+ assert(!files.remove("/GEOPUTER/DATASET") && !files.remove("/geoputer/logs") && !files.remove("/geoputer/export"));
+ assert(!files.move("/geoputer/dataset","/geoputer/other"));
+ assert(files.mkdir("/geoputer/dataset/locked-dataset"));
+ const char* selected="/geoputer/dataset/locked-dataset/map.glc";
+ save(files,selected,"unchanged");
+ files.protectDataset("locked-dataset");
+ assert(!files.beginWrite(selected,3,true) && !files.remove(selected));
+ assert(!files.mkdir("/geoputer/dataset/Locked-Dataset/child"));
+ assert(!files.move("/geoputer/dataset/locked-dataset","/geoputer/dataset/renamed"));
+ assert(!files.move(name,"/geoputer/dataset/LOCKED-DATASET/rename.ini"));
+ SD_FATFS_FILINFO info{};
+ assert(sd_fatfs_f_stat("0:/geoputer/dataset/locked-dataset",&info)==SD_FATFS_FR_OK);
+ if(info.altname[0]) {
+  const auto alias=std::string("/geoputer/dataset/")+info.altname;
+  assert(!files.remove(alias.c_str()) && !files.beginWrite((alias+"/map.glc").c_str(),3,true));
+ }
+ assert(load(files,selected)=="unchanged");
+ assert(files.remove("/geoputer/dataset/01"));
+ assert(sd_fatfs_f_stat("0:/geoputer/dataset/01",&info)==SD_FATFS_FR_NO_FILE);
+ {
+  using namespace geoputer;
+  using Op=BleFileMutation::Operation;
+  ReadFileSlot slot;
+  DatasetId active{};
+  assert(active.assign("locked-dataset"));
+  BleFileMutationSession remote(slot,0,active);
+  bool cancelled=false;
+  const auto isCancelled=[](void* ctx){return *static_cast<bool*>(ctx);};
+  const auto apply=[&](const BleFileMutation& mutation){return remote.execute(mutation,isCancelled,&cancelled);};
+  BleFileMutation job{};
+  job.operation=Op::Begin;
+  std::strcpy(job.path,selected);
+  job.total=6;
+  assert(apply(job)==LogReadError::Active && !slot.inUse());
+  std::strcpy(job.path,"/geoputer/dataset/new-set/map.glc");
+  assert(apply(job)==LogReadError::NotFound && !slot.inUse());
+  assert(files.mkdir("/geoputer/dataset/new-set"));
+  assert(apply(job)==LogReadError::None && remote.uploading() && slot.inUse());
+  assert(files.stat(job.path,info)==FR_NO_FILE);
+  BleFileMutation chunk{};
+  chunk.operation=Op::Append;
+  chunk.bytes=reinterpret_cast<const uint8_t*>("abc");
+  chunk.size=3;
+  assert(apply(chunk)==LogReadError::None && remote.uploading());
+  remote.abort();
+  assert(!slot.inUse() && files.stat(job.path,info)==FR_NO_FILE);
+  assert(apply(job)==LogReadError::None && apply(chunk)==LogReadError::None);
+  chunk.offset=3;
+  chunk.bytes=reinterpret_cast<const uint8_t*>("def");
+  assert(apply(chunk)==LogReadError::None && !slot.inUse() && load(files,job.path)=="abcdef");
+  assert(apply(job)==LogReadError::None);
+  cancelled=true;
+  assert(apply(chunk)==LogReadError::Cancelled && !slot.inUse() && load(files,job.path)=="abcdef");
+  cancelled=false;
+  job.operation=Op::Move;
+  std::strcpy(job.target,"/geoputer/dataset/new-set/data.glc");
+  assert(apply(job)==LogReadError::None && load(files,job.target)=="abcdef");
+  job.operation=Op::Remove;
+  std::strcpy(job.path,"/geoputer/dataset/new-set");
+  assert(apply(job)==LogReadError::None && files.stat(job.path,info)==FR_NO_FILE);
+ }
+ std::puts("PASS Wi-Fi files: real FAT32/UTF-8, traversal, chunked binary writes, stale edit rejection, abort, sync failure, overwrite recovery, recursive deletion/cancel, protected paths and shared BLE staging");
 }

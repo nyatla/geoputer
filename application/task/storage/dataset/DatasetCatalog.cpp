@@ -1,5 +1,6 @@
 #include "DatasetCatalog.h"
 #include "DatasetIndex.h"
+#include "../ReadFile.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -78,10 +79,11 @@ void DatasetCatalog::readListInto(const DatasetRequest& request,UiLanguage ui,Da
         view.has_newer=std::strcmp(maximum.c_str(),view.rows[view.count-1].id.c_str())>0;
         view.selected=reverse?view.count-1:0;
     }
+    const DatasetMetadataSource source{drive_,files_ ? files_->tryAvailable() : nullptr};
     for(unsigned i=0;i<view.count;++i) {
         auto& row=view.rows[i];if(!row.id)continue;
         DatasetMetadata metadata;
-        readDatasetMetadataInto(directory(row.id.view()).view(),ui,"",metadata,observer_);
+        readDatasetMetadataInto(directory(row.id.view()).view(),ui,"",metadata,observer_,{},source);
         row.error=metadata.error;
     }
     return;
@@ -92,8 +94,9 @@ void DatasetCatalog::readDetailInto(const DatasetRequest& request,UiLanguage ui,
     if(!request.id.valid()) {view.error=DatasetError::Missing;return;}
     DatasetMetadata metadata;
     DatasetLanguages wordbook_types;
+    const DatasetMetadataSource source{drive_,files_ ? files_->tryAvailable() : nullptr};
     readDatasetMetadataInto(directory(request.id.view()).view(),ui,request.language,metadata,observer_,
-        {view.info.title,sizeof(view.info.title),view.info.description,sizeof(view.info.description)},&wordbook_types);
+        {view.info.title,sizeof(view.info.title),view.info.description,sizeof(view.info.description)},wordbook_types,source);
     if(metadata.error!=DatasetError::None) {view.error=metadata.error;return;}
     datasetCopyText(view.info.language,sizeof(view.info.language),metadata.language);
     view.info.language_count=metadata.language_count;view.info.language_index=metadata.language_index;
@@ -121,7 +124,7 @@ void DatasetCatalog::readDetailInto(const DatasetRequest& request,UiLanguage ui,
     for(unsigned i=0;i<wordbook_types.count;++i) {
         if(i==metadata.language_index)continue;
         DatasetMetadata book;
-        readDatasetMetadataInto(base.view(),ui,wordbook_types.ids[i].data(),book,observer_);
+        readDatasetMetadataInto(base.view(),ui,wordbook_types.ids[i].data(),book,observer_,{},source);
         if(book.error!=DatasetError::None)continue;
         try {
             view.info.books[i]=reader.inspectWordBook(TemporaryPath({base.view(),"/",book.wordbook}).view());

@@ -15,7 +15,7 @@ Geoputerの測位、地名、記録、SD、設定の状態を取得し、スマ�
 - 手動診断用に `/sys.info`、`/live.get`、`/log.get` を用意する。`/sys.info` と `/live.get` は同名のJSON-RPC要求、`/log.get` は記録状態を取得する `log.get` の別名として同じ処理を通す。最終応答は `id: null` とする。手動診断時も最終応答を待ってから次を送る。
 - `sys.info` でAPIの版、対応機能、上限を取得する。アプリケーションが処理できる上限を超えた要求にはアプリケーションエラーを返す。整数の範囲は各項目の単位と上限に従う。
 
-仕様書のJSON例は読みやすさのために改行とインデントを付けている。送信時は1行にまとめ、本文の末尾にLFを1個付ける。接続時に `sys.info` の `major` と対応機能を確認する。API 4.0で矩形転送と地名・ログ・ファイルの応答項目を更新した。
+仕様書のJSON例は読みやすさのために改行とインデントを付けている。送信時は1行にまとめ、本文の末尾にLFを1個付ける。接続時に `sys.info` の `major` と対応機能を確認する。API 4.0で矩形転送と地名・ログ・ファイルの応答項目を更新した。4.1では保存済みログの情報とバイナリレコードの取得を追加した。4.2ではSD内の絶対パスとデータセットのファイル操作に対応した。
 
 ## 接続と状態購読
 
@@ -28,7 +28,7 @@ Geoputerの測位、地名、記録、SD、設定の状態を取得し、スマ�
 | [`live.sub`](controller-api/live.sub.md) | `topics`、省略可の `interval` | `subscription`、`revision`、初期 `state`、適用した `interval` |
 | [`live.unsub`](controller-api/live.unsub.md) | `subscription` | `unsubscribed`。解除済みの同一IDに再要求した場合は `false` |
 
-`capabilities` は `live`、`geo_lookup`、`geo_names`、`geo_rect`、`geo_block`、`logger`、`files_read`、`settings_read`、`log_points`、`reboot` などの機能名の配列とする。`limits` は `request`、`interval`、対応する場合は `lookups`、`segment`、`range`、`entries` を返す。現在の実装は `live`、`settings_read`、`logger`、`log_points`、`files_read`、`geo_lookup`、`geo_names`、`geo_rect`、`geo_block`、`reboot` を提供する。既定と最小の通知周期は1000 ms。対応トピックは `gps`、`system`、`logger`、`place` で、空の配列や未対応のトピックを明示指定した場合は `-32602 Invalid params` を返す。
+`capabilities` は `live`、`geo_lookup`、`geo_names`、`geo_rect`、`geo_block`、`logger`、`files_read`、`files_write`、`settings_read`、`log_points`、`log_records`、`reboot` などの機能名の配列とする。`limits` は `request`、`interval`、対応する場合は `lookups`、`segment`、`range`、`entries`、`upload` を返す。現在の実装は `live`、`settings_read`、`logger`、`log_points`、`log_records`、`files_read`、`files_write`、`geo_lookup`、`geo_names`、`geo_rect`、`geo_block`、`reboot` を提供する。既定と最小の通知周期は1000 ms。対応トピックは `gps`、`system`、`logger`、`place` で、空の配列や未対応のトピックを明示指定した場合は `-32602 Invalid params` を返す。
 
 ### 状態の項目
 
@@ -189,13 +189,17 @@ APIのセッション番号 `session` は符号なし32ビットのJSON整数。
 | --- | --- | --- |
 | [`fs.list`](controller-api/fs.list.md) | `directory`、`cursor`、`limit` | ページ内の項目と次の `cursor`。最終ページは `null`。`logs` の項目には算出可能な記録点数を含める |
 | [`log.point`](controller-api/log.point.md) | `file`、`version`、`index` | 指定点の時刻・測位データ |
+| [`log.info`](controller-api/log.info.md) | `file`、`version` | DAT形式、件数、記録開始時刻 |
+| [`log.record`](controller-api/log.record.md) | `file`、`version`、`index`、`count` | 指定範囲のDATレコード。最終応答に送信件数とEOFを返す |
 | [`fs.read`](controller-api/fs.read.md) | `file`、`version`、`offset`、`length` | 要求範囲のバイナリ電文。最終応答に送信済みバイト数とEOFを返す |
 
-ファイルダウンロードは `files_read` 対応時に使える。ログの1点取得は独立した機能とする。ファイルの公開範囲は `logs` と `export`。ディレクトリ名を列挙値にし、ファイルは一覧を通じて受け取ったIDで指定する。転送再開のため、変更されていないファイルのIDと版は再接続後も使えるようにする。ファイルの同一性を確認できないときは、再開を拒否して一覧を取り直せるようにする。SDが利用できない場合は `unavailable`。存在しないファイルは `not_found`、版の不一致は `stale_state`、ロガーが使用中のファイルは `busy` とする。一時停止中や終了処理中も、ロガーがファイルを保持している間は使用中に含める。他のログは通常どおり取得できる。オフセットは0始まりで、ファイル末尾と等しい場合は0バイトの正常応答、末尾を超える場合は `invalid_params`。長さは1以上とし、末尾にかかる場合は返却分だけ短くする。ファイル版の照合は名前・サイズ・FAT更新日時に基づく。これらが一致する内容差し替えは検出できない。アップロード、削除、ディレクトリ作成は将来の拡張とする。
+`log_records` 対応時は `log.info` と `log.record` を使える。ファイルダウンロードは `files_read` 対応時に使える。ログの1点取得は独立した機能とする。公開パスはFile Gliderと共通で、`/geoputer/dataset`、`/geoputer/logs`、`/geoputer/export` を使う。ファイルの取得は一覧で返るIDと版を指定する。版の照合は名前、サイズ、FAT更新日時に基づく。これらが一致する差し替えは検出できない。
+
+`files_write` 対応時は、未使用のデータセットに対して [ファイル操作](controller-api/fs.write.md) を行える。
 
 ## バイナリ単一モード
 
-ファイル範囲と地図データは、途中結果の `params.binary` に `mode: "single"` を付ける。`format` を明示する場合は `chunk_u16le` から始め、追加のエンコーディングとデータの種類をセミコロンで連結する。省略時は各転送APIの既定値を使う。総バイト数を先に求める必要はなく、ゼロ長チャンクでテキストストリームに戻る。チャンクヘッダ・終端・エラーの規則は [NUS電文仕様](nus-protocol.md#単一モードのチャンク転送) に従う。
+ファイル範囲、ログレコード、地図データは、途中結果の `params.binary` に `mode: "single"` を付ける。`format` を明示する場合は `chunk_u16le` から始め、追加のエンコーディングとデータの種類をセミコロンで連結する。省略時は各転送APIの既定値を使う。総バイト数を先に求める必要はなく、ゼロ長チャンクでテキストストリームに戻る。チャンクヘッダ・終端・エラーの規則は [NUS電文仕様](nus-protocol.md#単一モードのチャンク転送) に従う。
 
 1要求に複数の単一バイナリ電文を使う場合は、各途中結果に `params.index` を付け、各電文を閉じてから次へ進む。`geo.rect` は矩形全体を1件の単一バイナリ電文で送る。途中結果と最終応答は同じ `id` を使う。Notifyは同方向のバイナリ電文の合間に送れる。
 
@@ -218,4 +222,4 @@ APIのセッション番号 `session` は符号なし32ビットのJSON整数。
 
 ## 実装状況
 
-状態取得と購読、逆ジオコーディング、複数点検索、区域コードの地名変換、記録制御・閲覧、設定参照、再起動を実装済み。地図転送は `geo.rect` と `geo.block`、ファイル参照は `fs.list` と `fs.read` を提供する。
+状態取得と購読、逆ジオコーディング、複数点検索、区域コードの地名変換、記録制御・閲覧、設定参照、再起動を実装済み。地図転送は `geo.rect` と `geo.block`、ファイル参照は `fs.list` と `fs.read` を提供する。データセットの配置には `fs.mkdir` と `fs.write` を使える。

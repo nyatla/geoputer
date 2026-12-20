@@ -9,12 +9,6 @@
 #include <unistd.h>
 
 namespace geoputer {
-namespace {
-[[gnu::noinline]] bool sameSession(FILE* file,uint64_t session) {
-    uint8_t header[LogHeaderBytes];const auto count=std::fread(header,1,sizeof(header),file);
-    return count==sizeof(header) && validLogHeader(header) && logGet(header+16,8)==session;
-}
-}
 std::string_view LogWriter::retainedName() const {
     // Storage-only reference. App changes record counters, never filename bytes.
     ShortLock::Guard guard(lock_);
@@ -24,23 +18,52 @@ bool LogWriter::matches(const LogDirectory& directory,std::string_view name,bool
     const auto retained=retainedName();
     return !retained.empty() && directory_.same(directory,fold) && LogDirectory::equal(retained,name,fold);
 }
-bool LogWriter::sameSessionExists(uint64_t session, bool& io_error) {
+LogError LogWriter::checkSession(uint64_t session) {
     SdAccessScope scope(observer_);
-    if(!directory_.valid()) {io_error=true;errno=ENAMETOOLONG;return false;}
+    if (!directory_.valid()) return LogError::Io;
+#ifdef ARDUINO_ARCH_ESP32
+    FF_DIR dir{};
+    const auto status = f_opendir(&dir,fatFsPath(file_.drive(),directory_.root()).c_str());
+    if (status == FR_NO_PATH || status == FR_NO_FILE) return LogError::None;
+    if (status != FR_OK) return LogError::Io;
+#else
     DIR* dir=directory_.open();
-    if (!dir) { io_error=errno!=ENOENT; return false; }
-    bool found=false;
-    while (auto* entry=readdir(dir)) {
-        const std::string_view name=entry->d_name;
-        if (name.size()<8 || name.compare(name.size()-8,8,".gps.dat")) continue;
-        if(!directory_.fits(name)) {io_error=true;errno=ENAMETOOLONG;break;}
-        auto* file=directory_.openStream(name);
-        if (!file) { io_error=true; break; }
-        found=sameSession(file,session);std::fclose(file);
-        if(found)break;
+    if (!dir) return errno == ENOENT ? LogError::None : LogError::Io;
+#endif
+    // The session is still closed, so append cannot write into the recording ring.
+    static_assert(sizeof(records_) >= LogHeaderBytes);
+    auto* header = reinterpret_cast<uint8_t*>(&records_);
+    auto result = LogError::None;
+    for (;;) {
+#ifdef ARDUINO_ARCH_ESP32
+        FILINFO entry{};
+        if (f_readdir(&dir,&entry) != FR_OK) { result = LogError::Io; break; }
+        if (!entry.fname[0]) break;
+        if (entry.fattrib & AM_DIR) continue;
+        const std::string_view name(entry.fname);
+#else
+        errno = 0;
+        const auto* entry = readdir(dir);
+        if (!entry) { if (errno) result = LogError::Io; break; }
+        if (entry->d_type == DT_DIR) continue;
+        const std::string_view name(entry->d_name);
+#endif
+        if (name.size()<8 || name.substr(name.size()-8)!=".gps.dat") continue;
+        if (!directory_.fits(name) || !directory_.openRead(file_,name)) { result = LogError::Io; break; }
+        uint64_t bytes = 0;
+        if (!file_.size(bytes) || (bytes >= LogHeaderBytes && !file_.read(header,LogHeaderBytes)))
+            result = LogError::Io;
+        else if (bytes >= LogHeaderBytes && validLogHeader(header) && logGet(header+16,8)==session)
+            result = LogError::SessionExists;
+        if (!file_.close(false)) result = LogError::Io;
+        if (result != LogError::None) break;
     }
-    closedir(dir);
-    return found;
+#ifdef ARDUINO_ARCH_ESP32
+    if (f_closedir(&dir) != FR_OK) return LogError::Io;
+#else
+    if (closedir(dir) != 0) return LogError::Io;
+#endif
+    return result;
 }
 LogSnapshot LogWriter::snapshot() const {
     ShortLock::Guard guard(lock_);
@@ -60,9 +83,7 @@ LogError LogWriter::open(uint64_t session, uint64_t created, int8_t utc_offset_h
     if (!session) return LogError::Invalid;
     char filename_time[32];
     if (!formatLocalFilenameTime(created, utc_offset_hours, filename_time, sizeof(filename_time))) return LogError::Invalid;
-    bool io_error=false;
-    if (sameSessionExists(session,io_error)) return LogError::SessionExists;
-    if (io_error) return LogError::Io;
+    if (const auto result = checkSession(session); result != LogError::None) return result;
     header_saved_=false;
     ShortLock::Guard guard(lock_);
     const auto revision=state_.revision;

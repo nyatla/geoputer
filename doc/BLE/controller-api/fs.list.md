@@ -8,11 +8,13 @@ FATは時差を保持しないため、`modified` の換算では書込み元と
 
 `id` と `version` は、後続要求の `file` と `version` に渡す。ファイルの版はファイルサイズとFAT更新日時から決まる。同じ名前・サイズ・FAT更新日時で置き換えたファイルは区別できない。ロガーが保持しているファイルは `readable: false` で一覧に含める。
 
+`directory` にSD内の絶対パスを指定できる。`/`、`/geoputer`、`/geoputer/dataset`、`/geoputer/dataset/<識別名>`、`/geoputer/logs`、`/geoputer/export` が列挙対象。絶対パスを使った場合は `id` も絶対パスになり、`directory` でディレクトリかどうかを返す。従来の `logs` と `export` の指定も利用できる。
+
 ## 要求の引数
 
 | 項目 | 意味・単位 |
 | --- | --- |
-| `directory` | 公開ディレクトリ。 `logs` または `export` |
+| `directory` | 公開ディレクトリのパス。例 `/geoputer/dataset` |
 | `cursor` | 続きから取得する際に直前の `continuation` を指定。初回は省略または `null` |
 | `limit` | 取得する最大件数。省略時は端末の既定値 |
 

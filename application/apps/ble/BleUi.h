@@ -35,6 +35,10 @@ struct BleUiState {
     bool subscribed = false;
     bool connected = false;
     ble::PeerId peer = 0;
+    uint32_t generation = 0;
+    uint8_t pairing_seconds = 0;
+    bool disconnecting = false;
+    bool pairing_timed_out = false;
 };
 struct BleUiData {
     struct { SdAccessSnapshot sd{}; CardState card = CardState::Unknown; } storage;
@@ -58,7 +62,7 @@ struct BleUiData {
     BlePhy phy = BlePhy::OneM;
     BlePhy active_phy = BlePhy::OneM;
 };
-enum class BleActionKind : uint8_t { None, Exit, Restart, Clock, SaveSetting, Logging, ForgetPeer, SaveBootMode, SavePhy };
+enum class BleActionKind : uint8_t { None, Exit, Restart, Clock, SaveSetting, Logging, ForgetPeer, SaveBootMode, SavePhy, StartPairing, CancelPairing, Disconnect };
 struct BleAction {
     BleActionKind kind = BleActionKind::None;
     BootMode mode = BootMode::GpsLogger;
@@ -70,12 +74,14 @@ struct BleAction {
     LogAction log_action = LogAction::Start;
     uint32_t log_session = 0;
     ble::PeerId peer = 0;
+    uint32_t connection = 0;
 };
 using BleChannels = PanelChannels<BleUiData,BleAction,BleAction,BleUiState>;
 
 class BleUiModel final : public PanelModel<BleUiData,BleAction> {
 public:
     enum class Page : uint8_t { Status, Settings, Clock, Bluetooth, Bonds };
+    enum class PairingView : uint8_t { None, Waiting, Authenticating, Pin };
     void update(const BleUiData& data, uint32_t processed, ActionResult result);
     void tick(uint32_t now);
     void key(UiKey key);
@@ -83,9 +89,22 @@ public:
     BatteryStatus batterySample();
     bool needsBatteryWhileScreenOff() const { return data_.ble.connected; }
     bool showingPasskey() const {
-        return data_.ble.phase == ble::BleStack::Phase::Pairing && data_.ble.passkey != ble::NoPasskey;
+        return pairingMode() && data_.ble.connected && data_.ble.passkey != ble::NoPasskey;
     }
+    PairingView pairingView() const {
+        if (!pairingMode()) return PairingView::None;
+        if (showingPasskey()) return PairingView::Pin;
+        return data_.ble.connected ? PairingView::Authenticating : PairingView::Waiting;
+    }
+    // A PIN must stay visible and cancellable even if a result arrived in the background.
+    const char* resultError() const { return showingPasskey() ? nullptr : PanelModel::resultError(); }
     bool keepScreenOn() const { return showingPasskey(); }
+    bool pairingMode() const { return data_.ble.pairing_seconds != 0; }
+    bool canPair() const {
+        return !pairingMode() && !data_.ble.connected && !data_.ble.disconnecting &&
+               data_.ble.phase == ble::BleStack::Phase::Advertising && data_.bondCount() < ble::MaxBonds;
+    }
+    bool canDisconnect() const { return data_.ble.connected && !pairingMode(); }
     uint8_t brightness() const { return data_.settings.brightness; }
     const ClockEntryModel& clockEntry() const { return boot_clock_; }
     Page page() const { return page_; }
@@ -120,6 +139,7 @@ private:
     uint8_t row_ = 0, choice_ = 0, saved_row_ = 0;
     bool editing_ = false;
     ble::PeerId confirmation_peer_ = 0;
+    uint32_t confirmation_connection_ = 0;
     ShortLock battery_lock_;
     BatteryStatus battery_sample_{};
 };

@@ -97,34 +97,65 @@ void BleScreen::draw(ScreenPainter& painter, const BleUiModel& model) {
     }
     painter.text(4, SettingsLayout::HeaderTextY, "BLE REMOTE");
 
-    const auto row = [&](int y, const char* label, const char* value, uint16_t color = TFT_WHITE) {
-        painter.text(8, y + 4, label, TFT_LIGHTGREY);
-        painter.drawText(88, y, value, TextRole::Ascii8x16, color);
+    if (model.pairingMode() || model.dialog().kind() == DialogKind::DisconnectBle) return;
+
+    constexpr int StateY = 28;
+    constexpr int DetailY = 48;
+    constexpr int ActionY = 76;
+    constexpr int ActivityY = 105;
+    constexpr auto ascii = TextRole::Ascii8x16;
+    const auto& data = model.data();
+    const bool ja = data.settings.language == UiLanguage::Japanese;
+    const auto message = [&](int y, const char* value, uint16_t ink = TFT_WHITE) {
+        painter.drawText(16, y, value, ascii, ink);
     };
 
-    const char* status = "STARTING";
-    uint16_t color = TFT_LIGHTGREY;
-    switch (state.phase) {
-        case Phase::Starting: break;
-        case Phase::Advertising: status = "ADVERTISING"; color = TFT_CYAN; break;
-        case Phase::Pairing: status = "PAIRING"; color = TFT_YELLOW; break;
-        case Phase::Connected: status = state.subscribed ? "SENDING LOCATION" : "CONNECTED"; color = TFT_GREEN; break;
-        case Phase::Failed: status = "BLE INIT ERROR"; color = TFT_RED; break;
-        case Phase::ResumingAdvertising: status = "ADV RESTART"; color = TFT_YELLOW; break;
+    if (state.disconnecting) {
+        message(StateY, ja ? "切断中" : "Disconnecting", TFT_YELLOW);
+    } else {
+        switch (state.phase) {
+            case Phase::Advertising: message(StateY, ja ? "接続待ち" : "Waiting for connection"); break;
+            case Phase::Pairing: message(StateY, ja ? "認証中" : "Authenticating", TFT_YELLOW); break;
+            case Phase::Connected: message(StateY, ja ? "接続中" : "Connected", TFT_GREEN); break;
+            case Phase::Failed: message(StateY, ja ? "BLE利用不可" : "BLE unavailable", TFT_LIGHTGREY); break;
+            case Phase::Starting:
+            case Phase::ResumingAdvertising:
+                message(StateY, ja ? "準備中" : "Getting ready", TFT_LIGHTGREY);
+                break;
+        }
     }
 
-    constexpr auto first = SettingsLayout::FirstRowY;
-    constexpr auto step = SettingsLayout::RowStep;
-    row(first, "DEVICE", ble::DeviceName);
-    row(first + step, "STATUS", status, color);
-    row(first + 2 * step, "GPS", gpsReceptionName(state.gps),
-        state.gps == GpsReception::Fix ? TFT_GREEN :
-        state.gps == GpsReception::Unavailable ? TFT_RED : TFT_LIGHTGREY);
-    const auto& log = model.data().recording;
-    row(first+3*step,"LOGGER",log.stopping?"STOPPING":
-             log.state==RecordingState::Recording?"REC":
-             log.state==RecordingState::Starting?"WAIT FIX":log.state==RecordingState::Paused?"PAUSE":"STOP",
-             log.state==RecordingState::Recording ? TFT_GREEN : TFT_LIGHTGREY);
+    const auto count = data.bondCount();
+    if (count) {
+        char bonds[32];
+        std::snprintf(bonds, sizeof(bonds), ja ? "登録済み %u/%u台" : "Paired devices %u/%u", unsigned(count), ble::MaxBonds);
+        message(DetailY, bonds, TFT_LIGHTGREY);
+    } else if (state.phase == Phase::Advertising) {
+        message(DetailY, ja ? "登録済み端末なし" : "No paired devices", TFT_LIGHTGREY);
+    }
+    if (state.subscribed) painter.drawText(208, DetailY, "LNS", ascii, TFT_GREEN);
+
+    auto& canvas = painter.canvas();
+    if (state.phase == Phase::Advertising) {
+        canvas.drawFastHLine(8,70,224,TFT_DARKGREY);
+        const bool enabled = model.canPair();
+        if (enabled) painter.drawText(8, ActionY, ">", ascii, TFT_CYAN);
+        painter.drawText(24, ActionY, ja ? "新規ペアリング" : "New pairing", ascii,
+                         enabled ? TFT_CYAN : TFT_DARKGREY);
+    }
+
+    const auto& log = data.recording;
+    const char* logger = log.stopping ? "STOPPING" :
+                         log.state == RecordingState::Recording ? "REC" :
+                         log.state == RecordingState::Starting ? "WAIT FIX" :
+                         log.state == RecordingState::Paused ? "PAUSE" : "STOP";
+    canvas.drawFastHLine(8,98,224,TFT_DARKGREY);
+    painter.text(8, ActivityY, "GPS", TFT_LIGHTGREY);
+    painter.text(40, ActivityY, gpsReceptionName(state.gps),
+                 state.gps == GpsReception::Fix ? TFT_GREEN :
+                 state.gps == GpsReception::Unavailable ? TFT_RED : TFT_LIGHTGREY);
+    painter.text(130, ActivityY, "LOG", TFT_LIGHTGREY);
+    painter.text(162, ActivityY, logger, log.state == RecordingState::Recording ? TFT_GREEN : TFT_LIGHTGREY);
 }
 
 } // namespace geoputer

@@ -23,6 +23,7 @@ bool WifiApplication::beginMode(){
  if(!storage_started_){if(!storage_.initialize()||!storage_.start("WifiStorage",12288,1))return false;storage_started_=true;data_.clock.tasks_ready=true;}
  Channels::StorageRequest request{};request.kind=MessageKind::InitializeStorage;Channels::Result result{};
  request.command.startup_settings=&clock_.settings();
+ request.command.selected_dataset=&clock_.dataset();
  if(!call(TaskId::Storage,storage_.inbox(),request,result))return false;
  if(result.status!=OperationStatus::Ok)return false;
  apply(result.storage);

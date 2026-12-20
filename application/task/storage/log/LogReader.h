@@ -38,4 +38,5 @@ private:
     bool done_=true, started_=false;
 };
 bool validLogName(const char* name);
+int compareLogNames(const char* a,const char* b); // Dated names precede undated names in newest-first lists.
 } // namespace geoputer

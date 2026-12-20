@@ -1,5 +1,8 @@
 #include "FileTransferService.h"
 #include "../../utils/SyncClientBase.h"
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+#include <esp_timer.h>
+#endif
 
 namespace geoputer::ble {
 
@@ -43,13 +46,20 @@ void FileTransferService::onSubscribe(NimBLECharacteristic*, NimBLEConnInfo& inf
 void FileTransferService::onWrite(NimBLECharacteristic* attribute, NimBLEConnInfo& info) {
     const auto connection = stack_.state();
     if (!connection.authenticated || connection.handle != info.getConnHandle()) return;
-    const auto value = attribute->getValue();
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    const auto received_at = static_cast<uint32_t>(esp_timer_get_time());
+#endif
     bool accepted;
     {
         ShortLock::Guard guard(lock_);
         if (subscriber_ != connection.handle) return;
-        accepted = receiver_.append(value.data(),value.size());
+        accepted = attribute->copyValueTo([this](const uint8_t* data, size_t size) {
+            return receiver_.append(data,size);
+        });
         if (!accepted) reset(NoConnection);
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+        else received_at_us_ = received_at;
+#endif
     }
     if (accepted) stack_.activity(connection.handle,taskTimeMs());
     else stack_.disconnect();
@@ -74,13 +84,30 @@ uint32_t FileTransferService::connection(uint32_t session) {
 
 bool FileTransferService::receive(uint32_t session, file_transfer::Command& command) {
     ShortLock::Guard guard(lock_);
-    return session && session_ == session && receiver_.take(command);
+    if (!session || session_ != session || !receiver_.take(command)) return false;
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    taken_at_us_ = received_at_us_;
+#endif
+    return true;
 }
 
-size_t FileTransferService::notifyLimit(uint32_t session) {
+void FileTransferService::grant(uint32_t session, uint8_t* destination, size_t capacity) {
+    ShortLock::Guard guard(lock_);
+    if (session && session == session_) receiver_.grant(destination,capacity);
+}
+
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+uint16_t FileTransferService::connectionInterval(uint32_t session) {
+    const auto state = peer(session);
+    return state.authenticated ? server_->getPeerInfoByHandle(state.handle).getConnInterval() : 0;
+}
+#endif
+
+size_t FileTransferService::notifyLimit(uint32_t session, uint16_t* peer_mtu) {
     const auto state = peer(session);
     if (!state.authenticated) return 0;
     const auto mtu = server_->getPeerMTU(state.handle);
+    if (peer_mtu) *peer_mtu = mtu;
     return mtu > 3 ? std::min<size_t>(file_transfer::NotifyBytes,mtu - 3) : 0;
 }
 

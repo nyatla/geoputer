@@ -23,29 +23,37 @@ struct NusState {
     void* log_owner = nullptr;
     LogControlResult (*log_set)(void*, LogTarget, uint32_t, bool, bool) = nullptr;
     bool (*browse)(void*, const BleLogBrowseRequest&) = nullptr;
-    bool (*browse_result)(void*, BleLogBrowseReply&) = nullptr;
+    bool (*browse_result)(void*, LogReadError&) = nullptr;
     void (*cancel_browse)(void*) = nullptr;
     bool geo = false;
     void (*reboot)(void*) = nullptr;
     bool rect = false;
+    bool file_transfer_busy = false;
+    bool files_write = false;
 };
 
 class NusRequests {
 public:
     static constexpr uint32_t MinIntervalMs = 1000;
     void poll(NusService& service, const NusState& state);
-    bool storageBusy() const { return browse_session_ || transferring(); }
+    bool storageBusy() const { return browse_session_ || transferring() || upload_open_; }
     uint8_t* transferBytes() { return rect_band_.bytes(); }
     bool transferring() const { return rect_.width != 0 || bulk_kind_ != BulkKind::None; }
+    bool readingFile() const {
+        return upload_open_ || bulk_kind_ == BulkKind::File || bulk_kind_ == BulkKind::Records ||
+               response_ == Response::FileDone || response_ == Response::RecordsDone;
+    }
 
 private:
     void execute(NusService& service, NusRequestParser::Result result, const NusState& state);
+    void mutate(const NusRequestParser::Request& request, const NusState& state);
     void notify(const NusState& state);
     void pollBrowse(NusService& service,const NusState& state);
-    enum class BulkKind : uint8_t { None, File, Block };
+    enum class BulkKind : uint8_t { None, File, Block, Records };
     bool requestBulk(const NusState& state,BleLogBrowseRequest& work);
     void bulkReply(NusService& service,const NusState& state,LogReadError error);
     void sendBulk(NusService& service,const NusState& state);
+    void finishBulk();
     void writeBulkHeader(NusJsonWriter& json) const;
     void nextRect(NusService& service,const NusState& state);
     void rectReply(NusService& service,LogReadError error);
@@ -58,7 +66,7 @@ private:
     enum class Response : uint8_t {
         None, Error, Info, Config, Live, Notification, LogControl, Reboot, Unsubscribe,
         LogPoint, LogList, Dataset, Lookup, BatchItem, BatchDone, RectHeader, RectDone,
-        FileHeader, FileDone, BlockHeader, BlockDone
+        FileHeader, FileDone, BlockHeader, BlockDone, LogInfo, RecordsDone, Mutation, Upload
     };
     struct LiveSnapshot {
         GpsSnapshot gps;
@@ -85,7 +93,7 @@ private:
     bool systemChanged(const NusState& state) const;
     void rememberLogger(const BleLogView& log);
     bool loggerChanged(const BleLogView& log) const;
-    void sendResponse(NusService& service);
+    void sendResponse(NusService& service, uint32_t now);
 
     struct Subscription {
         uint32_t interval = 0, gps_at = 0, clock_revision = 0, log_revision = 0, log_id = 0, dropped = 0;
@@ -100,7 +108,7 @@ private:
         bool log_pending = false, stopping = false;
     } subscription_;
     static constexpr unsigned MaxLookupPoints = 16;
-    enum class Browse { Log, Geo, Batch, Live, DatasetState, Rect, Bulk };
+    enum class Browse { Log, Geo, Batch, Live, DatasetState, Rect, Bulk, Mutation };
     Browse browse_kind_ = Browse::Log;
     BleGeoReply geo_reply_{}, live_place_{};
     DatasetId dataset_{};
@@ -123,7 +131,7 @@ private:
     bool rect_started_ = false, rect_rle_ = true, rect_ready_ = false, rect_end_ = false;
     BleBulkTransfer bulk_{};
     BulkKind bulk_kind_ = BulkKind::None;
-    uint32_t bulk_sent_ = 0;
+    uint32_t bulk_sent_ = 0, file_progress_at_ = 0;
     uint16_t bulk_pos_ = 0;
     bool bulk_started_ = false;
     NusRequestParser parser_;
@@ -150,7 +158,11 @@ private:
         bool gps_clock;
     };
     // The current response retains its data until its LF is sent.
-    std::variant<LiveSnapshot,BleLogBrowseReply,ConfigValues,NusService::LinkInfo> response_data_{};
+    std::variant<LiveSnapshot,ConfigValues,NusService::LinkInfo> response_data_{};
+    // Storage writes here while live notifications can still use response_data_.
+    BleLogBrowseReply log_reply_{};
+    BleFileMutation mutation_{};
+    bool upload_open_ = false, upload_open_reply_ = false;
 };
 
 } // namespace geoputer::ble

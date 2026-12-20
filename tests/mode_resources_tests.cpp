@@ -24,6 +24,7 @@ void BleStack::onDisconnect(NimBLEServer*,NimBLEConnInfo&,int) {}
 uint32_t BleStack::onPassKeyDisplay() { return NoPasskey; }
 void BleStack::onAuthenticationComplete(NimBLEConnInfo&) {}
 void BleStack::onPhyUpdate(NimBLEConnInfo&,uint8_t,uint8_t) {}
+void BleStack::onConnParamsUpdate(NimBLEConnInfo&) {}
 bool BatteryService::install(NimBLEServer&) { return false; }
 bool LocationService::install(NimBLEServer&) { return false; }
 void LocationService::disconnected(uint16_t) {}

@@ -18,11 +18,9 @@ bool validLogName(const char* name) {
     }
     return name[0]!='.';
 }
-namespace {
-int order(const char* a,const char* b) {
+int compareLogNames(const char* a,const char* b) {
     const bool ua=std::strncmp(a,"undated_",8)==0,ub=std::strncmp(b,"undated_",8)==0;
     return ua!=ub ? (ua?-1:1) : std::strcmp(a,b);
-}
 }
 bool LogReader::begin(const LogReadRequest& request) {
     if(!done_ || directory_handle_) return false;
@@ -96,7 +94,7 @@ bool LogReader::step(LogWriter* writer) {
             std::min<uint64_t>((bytes-LogHeaderBytes)/LogRecordBytes,UINT32_MAX));
         const auto direction=result_.request.direction;
         if(direction!=LogListDirection::Newest) {
-            const int cmp=order(entry->d_name,result_.request.anchor);
+            const int cmp=compareLogNames(entry->d_name,result_.request.anchor);
             if(direction==LogListDirection::FromAnchor && cmp>0) {result_.has_newer=true;continue;}
             if((direction==LogListDirection::Older && cmp>=0)||(direction==LogListDirection::Newer && cmp<=0)) continue;
         }
@@ -105,14 +103,14 @@ bool LogReader::step(LogWriter* writer) {
         auto& names=result_.data.list.names;
         if(count==rows) {
             if(direction==LogListDirection::Newer) {
-                if(order(entry->d_name,names[0])>=0) continue;
+                if(compareLogNames(entry->d_name,names[0])>=0) continue;
                 std::memmove(names[0],names[1],(rows-1)*LogNameBytes);
                 std::memmove(list.records,list.records+1,(rows-1)*sizeof(uint32_t));
-            } else if(order(entry->d_name,names[count-1])<=0) continue;
+            } else if(compareLogNames(entry->d_name,names[count-1])<=0) continue;
             --count;
         }
         unsigned position=0;
-        while(position<count && order(names[position],entry->d_name)>0) ++position;
+        while(position<count && compareLogNames(names[position],entry->d_name)>0) ++position;
         if(position<count) {
             std::memmove(names[position+1],names[position],(count-position)*LogNameBytes);
             std::memmove(list.records+position+1,list.records+position,(count-position)*sizeof(uint32_t));

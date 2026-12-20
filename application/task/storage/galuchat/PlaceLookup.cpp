@@ -40,7 +40,8 @@ PlaceState PlaceLookup::reject(PlaceState state) {
 
 PlaceState PlaceLookup::readSelection() {
     DatasetMetadata metadata;
-    readDatasetMetadataInto(datasetDirectory(selected_.id.view(),root_).view(),UiLanguage::Japanese,selected_.language,metadata,observer_);
+    readDatasetMetadataInto(datasetDirectory(selected_.id.view(),root_).view(),UiLanguage::Japanese,selected_.language,
+                            metadata,observer_,{}, {drive_,files_ ? files_->tryAvailable() : nullptr});
     if (metadata.error != DatasetError::None) {
         switch (metadata.error) {
             case DatasetError::Missing: return PlaceState::DatasetMissing;

@@ -405,9 +405,10 @@ private:
 void readBookSources(uint8_t drive,std::string_view directory,const DatasetMetadata& metadata,
     IndexBookTable& result,StorageObserver* observer,ReadFileSlots* files,DatasetIndexWork* work=nullptr) {
     DatasetLanguages languages;
+    const DatasetMetadataSource source{drive,files ? files->tryAvailable() : nullptr};
     if(metadata.language_count) {
         DatasetMetadata selected;
-        readDatasetMetadataInto(directory,UiLanguage::Japanese,metadata.language,selected,observer,{},&languages);
+        readDatasetMetadataInto(directory,UiLanguage::Japanese,metadata.language,selected,observer,{},languages,source);
         require(selected.error==DatasetError::None && std::string_view(selected.map)==metadata.map);
     } else {
         require(validDatasetLanguage(metadata.language));
@@ -422,7 +423,7 @@ void readBookSources(uint8_t drive,std::string_view directory,const DatasetMetad
         // The parsed metadata is consumed before fingerprint's Reader is entered.
         DatasetMetadata selected;
         if(std::string_view(language)==metadata.language)selected=metadata;
-        else readDatasetMetadataInto(directory,UiLanguage::Japanese,language,selected,observer);
+        else readDatasetMetadataInto(directory,UiLanguage::Japanese,language,selected,observer,{},source);
         require(selected.error==DatasetError::None && std::string_view(selected.map)==metadata.map && selected.wordbook[0]);
         auto& book=result.records[result.count];
         std::memcpy(book.language,language,sizeof(book.language));

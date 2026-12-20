@@ -59,7 +59,7 @@ function setup(events = {}, readFeature, onWrite) {
     },
   }, events);
   return {
-    client, writes, device, operations, chooserOptions,
+    client, writes, device, tx, operations, chooserOptions,
     receive(text) {
       const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text;
       // One byte per notification, including split UTF-8 characters.
@@ -257,12 +257,16 @@ test("waits for the protected LN Feature before opening NUS on the same connecti
   client.disconnect();
 });
 
-test("confirms direct NUS authentication on the same GATT connection", async () => {
+test("confirms NUS with the documented JSON-RPC request and never reads TX", async () => {
   let authenticated = false;
-  const { client, device, operations, writes, receive } = setup({}, undefined, () => {
+  let received = "";
+  const { client, device, tx, operations, receive } = setup({}, undefined, bytes => {
     if (!authenticated) throw new DOMException("GATT operation not authorized", "SecurityError");
-    receive('{"jsonrpc":"2.0","id":null,"result":{"major":4}}\n');
+    received += new TextDecoder().decode(bytes);
+    if (received.endsWith("\n")) receive('{"jsonrpc":"2.0","id":42,"result":{"major":4}}\n');
   });
+  tx.properties.read = true;
+  tx.readValue = async () => assert.fail("Do not read TX even if cached GATT properties say it is readable");
   const getService = device.gatt.getPrimaryService.bind(device.gatt);
   let first = true;
   device.gatt.getPrimaryService = async uuid => {
@@ -278,7 +282,7 @@ test("confirms direct NUS authentication on the same GATT connection", async () 
   await client.connect({ firstService: NUS, waitForPin: true });
   assert.deepEqual(operations, ["connect"]);
   const retries = [];
-  const reply = await client.confirmNusAuthentication({ retryMs: 1, onRetry(error) {
+  const reply = await client.confirmNusAuthentication(42, { retryMs: 1, onRetry(error) {
     assert.equal(device.gatt.connected, true);
     retries.push(error.name);
     if (error.name === "SecurityError") authenticated = true;
@@ -286,8 +290,18 @@ test("confirms direct NUS authentication on the same GATT connection", async () 
   assert.equal(reply.result.major, 4);
   assert.deepEqual(retries, ["NetworkError", "SecurityError"]);
   assert.deepEqual(operations, ["connect", "nus denied", "nus", "subscribe"]);
-  assert.deepEqual(writes.map(bytes => new TextDecoder().decode(bytes)), ["/sys.info\n", "/sys.info\n"]);
+  assert.equal(received, '{"jsonrpc":"2.0","id":42,"method":"sys.info"}\n');
   client.disconnect();
+});
+
+test("does not retry a partially written JSON-RPC probe on the same stream", async () => {
+  const { client, device, writes } = setup({}, undefined, () => {
+    if (writes.length === 2) throw new DOMException("Write failed", "NetworkError");
+  });
+  await client.connect({ firstService: NUS, waitForPin: true });
+  await assert.rejects(client.confirmNusAuthentication(42, { onRetry: assert.fail }), { name: "NetworkError" });
+  assert.equal(writes.length, 2);
+  assert.equal(device.gatt.connected, false);
 });
 
 test("cancelling LN Feature authentication prevents another attempt", async () => {

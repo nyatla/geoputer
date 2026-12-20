@@ -19,7 +19,7 @@ bool sameClockInput(const ClockEditor& a, const ClockEditor& b) {
 void BleUiModel::update(const BleUiData& data, uint32_t processed, ActionResult result) {
     const bool acknowledged = pending() && action_.id == processed;
     const bool rejected = acknowledged && result == ActionResult::Rejected;
-    if (data.recording.error == LogError::Io && data_.recording.error != LogError::Io && !resultError())
+    if (data.recording.error == LogError::Io && data_.recording.error != LogError::Io && !PanelModel::resultError())
         showResultError("ログを保存できません","Could not save log",data.settings.language);
     if (data.clock.required || data.clock.phase != StartupPhase::Running) {
         updateClock(boot_clock_, data, rejected);
@@ -44,6 +44,10 @@ void BleUiModel::update(const BleUiData& data, uint32_t processed, ActionResult 
         showResultError("再起動できません", "Cannot restart", data.settings.language);
     } else if (rejected && action_.kind == BleActionKind::Logging) {
         showResultError("記録操作を実行できません","Logger operation unavailable",data.settings.language);
+    } else if (rejected && action_.kind == BleActionKind::StartPairing) {
+        showResultError("ペアリングを開始できません","Could not start pairing",data.settings.language);
+    } else if (rejected && (action_.kind == BleActionKind::CancelPairing || action_.kind == BleActionKind::Disconnect)) {
+        showResultError("接続を切断できません","Could not disconnect",data.settings.language);
     } else if (acknowledged && action_.kind == BleActionKind::ForgetPeer) {
         if (rejected) showResultError("登録を解除できません", "Could not remove pairing", data.settings.language);
         if (page_ == Page::Bonds && row_ && row_ >= data.bondCount())
@@ -73,6 +77,14 @@ void BleUiModel::update(const BleUiData& data, uint32_t processed, ActionResult 
                     break;
                 default: break;
             }
+        }
+    }
+    if (data.clock.phase == StartupPhase::Running && !PanelModel::resultError()) {
+        using Phase = ble::BleStack::Phase;
+        if (data.ble.phase == Phase::Failed && data_.ble.phase != Phase::Failed) {
+            showResultError("BLEを初期化できません", "Could not initialize BLE", data.settings.language);
+        } else if (data.ble.pairing_timed_out && !data_.ble.pairing_timed_out) {
+            showResult("受付時間が終了しました", "Pairing window ended", data.settings.language, ResultTone::Information);
         }
     }
     updateData(data, processed);
@@ -131,6 +143,8 @@ bool BleUiModel::rowEnabled(unsigned row) const {
 void BleUiModel::updateDialogState() {
     if (dialog_.kind() == DialogKind::ExitBleMode || dialog_.kind() == DialogKind::RestartSystem) {
         dialog_.setActionEnabled(data_.recording.can_restart);
+    } else if (dialog_.kind() == DialogKind::DisconnectBle) {
+        if (!canDisconnect() || data_.ble.generation != confirmation_connection_) dialog_.close();
     } else if (dialog_.kind() == DialogKind::ForgetBlePeer) {
         const bool same_connected_peer = rowEnabled(BluetoothForgetPeer) && data_.ble.peer == confirmation_peer_;
         dialog_.setActionEnabled(page_ == Page::Bluetooth ? same_connected_peer : data_.hasBond(confirmation_peer_));
@@ -143,7 +157,8 @@ void BleUiModel::updateDialogState() {
 }
 
 void BleUiModel::key(UiKey key) {
-    if (showingPasskey() || dismissResultError() || pending()) return;
+    if (pending()) return;
+    if (!showingPasskey() && dismissResultError()) return;
     if (key == UiKey::Back) key = UiKey::Escape;
     if (data_.clock.phase == StartupPhase::Hardware) return;
     if (data_.clock.required) {
@@ -156,6 +171,13 @@ void BleUiModel::key(UiKey key) {
         return;
     }
     if (data_.clock.phase != StartupPhase::Running) return;
+    if (pairingMode() || showingPasskey()) {
+        if (key == UiKey::Escape) {
+            beginAction();
+            action_.kind = BleActionKind::CancelPairing;
+        }
+        return;
+    }
     if (confirming()) {
         const auto kind = dialog_.kind();
         const auto choice = dialog_.choice();
@@ -166,6 +188,9 @@ void BleUiModel::key(UiKey key) {
                 action_.kind = BleActionKind::Logging;
                 action_.log_action = gpsControlAction(log_dialog_state_,choice);
                 action_.log_session = action_.log_action == LogAction::Start ? 0 : log_dialog_session_;
+            } else if (kind == DialogKind::DisconnectBle) {
+                action_.kind = BleActionKind::Disconnect;
+                action_.connection = confirmation_connection_;
             } else if (kind == DialogKind::ForgetBlePeer) {
                 action_.kind = BleActionKind::ForgetPeer;
                 action_.peer = confirmation_peer_;
@@ -185,6 +210,13 @@ void BleUiModel::key(UiKey key) {
         settingsKey(key);
     } else if (page_ == Page::Bluetooth || page_ == Page::Bonds) {
         bluetoothKey(key);
+    } else if (key == UiKey::DeleteLog && canDisconnect()) {
+        confirmation_connection_ = data_.ble.generation;
+        dialog_.open(DialogKind::DisconnectBle);
+        requestRedraw();
+    } else if (key == UiKey::Enter && canPair()) {
+        beginAction();
+        action_.kind = BleActionKind::StartPairing;
     } else if (key == UiKey::OpenSettings) {
         page_ = Page::Settings;
         settings_page_ = SettingsPage::Root;
@@ -341,11 +373,16 @@ void BleUiModel::clockKeyPressed(UiKey key) {
 }
 
 UiShortcutGuide BleUiModel::shortcutGuide() const {
-    if (showingPasskey() || resultError() || data_.clock.phase == StartupPhase::Hardware) return {};
+    if (resultError() || data_.clock.phase == StartupPhase::Hardware) return {};
     if (data_.clock.required) return boot_clock_.guide(!pending());
     if (data_.clock.phase != StartupPhase::Running) return {};
-    if (confirming()) return dialog_.shortcutGuide(!pending(), screenOffAvailable());
     UiShortcutGuide guide;
+    if (pairingMode() || showingPasskey()) {
+        if (!pending()) guide.key(UiKey::Escape);
+        if (!showingPasskey()) guide.key(UiKey::ScreenOff);
+        return guide;
+    }
+    if (confirming()) return dialog_.shortcutGuide(!pending(), screenOffAvailable());
     guide.key(UiKey::Escape, !pending());
     const bool clock = page_ == Page::Clock;
     if (clock && data_.clock.acquisition == ClockAcquireState::Waiting) return guide;
@@ -354,6 +391,10 @@ UiShortcutGuide BleUiModel::shortcutGuide() const {
     if (page_ == Page::Status) {
         guide.group();
         guide.key(UiKey::OpenSettings, !pending());
+        if (!pending() && (canPair() || canDisconnect())) {
+            guide.group();
+            guide.key(canDisconnect() ? UiKey::DeleteLog : UiKey::Enter);
+        }
         return guide;
     }
     if (!clock && settings_page_ == SettingsPage::About) return guide;

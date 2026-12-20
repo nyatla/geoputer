@@ -39,7 +39,7 @@ public:
 private:
     bool createFile(uint64_t created);
     [[gnu::noinline]] bool writeHeader(uint64_t session,uint64_t created);
-    bool sameSessionExists(uint64_t session, bool& io_error);
+    LogError checkSession(uint64_t session);
     void changed() { if (!++state_.revision) ++state_.revision; }  // Caller holds lock_.
     mutable ShortLock lock_;
     uint8_t records_[LogBufferCount][LogRecordBytes]{};
