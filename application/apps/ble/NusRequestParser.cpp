@@ -14,7 +14,7 @@ bool lower(char ch) { return ch >= 'a' && ch <= 'z'; }
 
 class JsonRequestReader {
 public:
-    explicit JsonRequestReader(std::string_view text) : text_(text) {}
+    JsonRequestReader(std::string_view text, std::string_view* dataset_wordbook) : text_(text), dataset_wordbook_(dataset_wordbook) {}
 
     Result read(Request& request) {
         if (!object(1, &request)) return Result::ParseError;
@@ -78,7 +78,7 @@ private:
     }
 
     bool array(unsigned depth) {
-        if (depth > NusRequestParser::MaxDepth || !take('[')) return false;
+        if (depth > maxDepth() || !take('[')) return false;
         skipWhitespace();
         if (take(']')) return true;
         do {
@@ -90,8 +90,8 @@ private:
     }
 
     bool object(unsigned depth, Request* request, Request::Parameters* params = nullptr,
-                bool dataset_fields = false) {
-        if (depth > NusRequestParser::MaxDepth || !take('{')) return false;
+                bool dataset_fields = false, Request::Parameters::Binary* binary = nullptr) {
+        if (depth > maxDepth() || !take('{')) return false;
         skipWhitespace();
         if (take('}')) return true;
         const auto first_key = key_count_;
@@ -112,12 +112,24 @@ private:
                 if (!object(depth + 1, nullptr, params, true)) return false;
                 skipWhitespace();
                 continue;
+            } else if (params && !dataset_fields && key == "binary") {
+                params->binary.present = true;
+                if (peek() == '{') {
+                    if (!object(depth + 1, nullptr, nullptr, false, &params->binary)) return false;
+                } else if (!value(depth)) return false;
+                skipWhitespace();
+                continue;
             } else if (!value(depth)) return false;
             const auto token = text_.substr(value_start, pos_ - value_start);
             if (request) readField(*request, key, token);
-            if (dataset_fields) {
+            if (binary) {
+                if (key == "mode") binary->mode = token;
+                else if (key == "format") binary->format = token;
+                else binary->other = true;
+            } else if (dataset_fields) {
                 if (key == "id") params->dataset.id = token;
                 else if (key == "rev") params->dataset.rev = token;
+                else if (key == "wordbook" && dataset_wordbook_) *dataset_wordbook_ = token;
                 else params->other = true;
             } else if (params) {
                 if (key == "codes") params->codes = token;
@@ -129,7 +141,6 @@ private:
                 else if (key == "path") params->file.path = token;
                 else if (key == "to") params->file.to = token;
                 else if (key == "total") params->file.total = token;
-                else if (key == "data") params->file.data = token;
                 else if (key == "directory") params->file.directory = token;
                 else if (key == "cursor") params->file.cursor = token;
                 else if (key == "limit") params->file.limit = token;
@@ -152,6 +163,9 @@ private:
         key_count_ = first_key;
         return take('}');
     }
+
+    // CDC accepts only a shallow command envelope on the UI task's stack.
+    unsigned maxDepth() const { return dataset_wordbook_ ? 4 : NusRequestParser::MaxDepth; }
 
     bool rememberKey(size_t first, size_t offset, std::string_view key) {
         if (key.empty() || !lower(key.front()) || key_count_ == keys_.size()) return false;
@@ -181,6 +195,7 @@ private:
     std::array<uint16_t, NusRequestParser::MaxOpenObjectKeys> keys_;
     size_t pos_ = 0;
     size_t key_count_ = 0;
+    std::string_view* dataset_wordbook_;
     bool version_ok_ = false;
     bool params_ok_ = true;
 };
@@ -212,12 +227,20 @@ NusRequestParser::Result NusRequestParser::feed(char byte) {
     return Result::Waiting;
 }
 
+NusRequestParser::Result NusRequestParser::parseJson(std::string_view text, Request& request, std::string_view* dataset_wordbook) {
+    request = {};
+    if (dataset_wordbook) *dataset_wordbook = {};
+    if (text.size() > MaxRequestBytes) return Result::TooLong;
+    if (!validUtf8(text)) return Result::ParseError;
+    return JsonRequestReader(text, dataset_wordbook).read(request);
+}
+
 NusRequestParser::Result NusRequestParser::parse() {
     auto text = std::string_view(line_.data(), size_);
     while (!text.empty() && blank(text.front())) text.remove_prefix(1);
     if (text.empty()) return Result::Empty;
+    if (text.front() == '{') return parseJson(text, request_);
     if (!validUtf8(text)) return Result::ParseError;
-    if (text.front() == '{') return JsonRequestReader(text).read(request_);
     if (text.front() != '/') return Result::ParseError;
 
     text.remove_prefix(1);

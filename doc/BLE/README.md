@@ -2,7 +2,7 @@
 
 GeoputerはBLEペリフェラルとして、制御・データ取得の電文をNordic UART Service（NUS）で、現在の測位情報をBluetooth SIGのLocation and Navigation Service（LNS）で提供する。保存済みファイルはAdafruit File Transfer、電池残量はBattery Serviceで取得できる。各サービスは同じBLE接続上で利用できる。
 
-BLEはシステム設定から選ぶ独立した起動モードである。本体で時刻確定後にLNS、NUS、Adafruit File Transfer、Battery Serviceを広告する。未登録のクライアントが認証を要する操作を行うと、パスキーを本体に表示する。LNSクライアントは `Location and Speed` を購読して現在位置を受け取る。NUSでは `sys.info`、`cfg.get`、`live.get`、`live.sub`、`live.unsub`、`log.get`、`log.set`、`fs.list`（`logs`・`export`）、`fs.read`、`log.point`、`geo.dataset`、`geo.lookup`、`geo.batch`、`geo.names`、`geo.rect`、`geo.block`、`sys.reboot` を利用できる。Liveの対応トピックは `gps`、`system`、`logger`、`place`。本体の `G` とNUSの記録操作は同じログを制御する。「時刻を設定」はログの停止と保存が完了しているときに使える。時刻編集中にNUSから記録を開始すると、入力とGPS時刻の取得待ちを取り消して動作設定に戻る。試験手順は[BLEテスター](../../tools/web/README.md)を参照。本体のEscまたはDelから終了を確定すると、GPSロガーモードに切り替えて再起動する。
+BLEはシステム設定から選ぶ独立した起動モードである。本体で時刻確定後にLNS、NUS、Adafruit File Transfer、Battery Serviceを広告する。未登録のクライアントが認証を要する操作を行うと、パスキーを本体に表示する。LNSクライアントは `Location and Speed` を購読して現在位置を受け取る。NUSとUSB CDCで利用できるコマンドは[モード別コマンド対応表](../dev/remote-commands.md)を参照。Liveの対応トピックは `gps`、`system`、`logger`、`place`。本体の `G` とNUSの記録操作は同じログを制御する。「時刻を設定」はログの停止と保存が完了しているときに使える。時刻編集中にNUSから記録を開始すると、入力とGPS時刻の取得待ちを取り消して動作設定に戻る。試験手順は[BLEテスター](../../tools/web/README.md)を参照。本体のEscまたはDelから終了を確定すると、GPSロガーモードに切り替えて再起動する。
 
 「0 → システム設定 → BLE PHY」で1M（既定）／2Mを選ぶ。左右キーで値を変更し、別の行へ移動するかEnterを押すと保存する。編集中にEscまたはDelを押すと元の値に戻す。起動中の設定と異なる値を保存すると、再起動後に有効になる旨を表示する。
 

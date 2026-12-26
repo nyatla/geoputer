@@ -26,6 +26,7 @@ struct DatasetRequest {
     DatasetId id;
     uint16_t page;
     bool reset_settings;
+    bool remote = false;
     char language[config::DatasetLanguageBytes];
     uint32_t screen_generation=0;
     map::BufferLease buffer{};
@@ -78,10 +79,13 @@ inline bool datasetExclusive(DatasetAction action) {
 }
 inline bool sameDatasetRequest(const DatasetRequest& a,const DatasetRequest& b) {
     return a.token && a.token==b.token && a.screen_generation==b.screen_generation &&
-        a.action==b.action && a.purpose==b.purpose && a.id==b.id && a.page==b.page && map::sameBuffer(a.buffer,b.buffer);
+        a.remote==b.remote && a.action==b.action && a.purpose==b.purpose && a.id==b.id && a.page==b.page && map::sameBuffer(a.buffer,b.buffer);
 }
 inline bool datasetLogStopped(const RecordingSnapshot& recording,const LogSnapshot& log) {
     return loggerStopped(recording, log);
+}
+inline bool datasetApplyDuringRecording(const RecordingSnapshot& recording,const LogSnapshot& log) {
+    return recording.state == RecordingState::Recording && log.open && !log.closing;
 }
 inline bool datasetRecoverable(DatasetError error) {
     return error==DatasetError::None || error==DatasetError::NotStopped || error==DatasetError::SaveFailed || error==DatasetError::IndexFailed || error==DatasetError::IndexRestoreFailed;

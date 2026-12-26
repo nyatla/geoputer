@@ -6,6 +6,8 @@
 #include "map/MapTracking.h"
 #include "utils/SyncClient.h"
 #include "task/ui/GpsUiTask.h"
+#include "task/ui/AppUiCdc.h"
+#include "utils/CdcCommandTransport.h"
 #include "task/gps/GpsTask.h"
 #include "task/storage/GpsStorageTask.h"
 #include "task/storage/PlaceSearchFlow.h"
@@ -26,6 +28,8 @@ public:
 
 private:
     [[gnu::noinline]] void saveScreenshot();
+    static void wakeForCdc(void* context);
+    void serviceCdc(uint32_t now);
     void processAlarm();
     void completeAlarmSample(const PlaceRequest&,PlaceState,const alarm::Observation&);
     bool alarmAvailable()const;
@@ -92,16 +96,21 @@ private:
     void completeBrowser(const LogReadReply& reply);
     bool showCachedPoint();
     bool operateDataset(const UiAction& action);
+    bool remoteDatasetActive() const;
     bool requestDataset(DatasetRequest request);
     void completeDataset(const DatasetCompletion& completion);
     void processDataset();
     [[gnu::noinline]] bool datasetUiCommand(MessageKind,const DatasetCompletion&,map::BufferLease* =nullptr,const IndexProgress* =nullptr);
     bool datasetChangeReady() const;
+    bool datasetOperationReady(DatasetAction action) const;
 
     Queue<AppNotification, 8> notifications_;
     Queue<ReturnMessage, 1> results_;
     SyncClient sync_;
     GpsUiTask ui_;
+    AppUiCdc cdc_commands_{BootMode::GpsLogger};
+    std::atomic<bool> cdc_wake_pending_{false};
+    bool cdc_file_borrowed_ = false;
     GpsStorageTask storage_;
     ScreenId screen_ = ScreenId::LivePlace;
     uint32_t generation_ = 0;

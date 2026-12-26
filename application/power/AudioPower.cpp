@@ -1,5 +1,5 @@
 #include "AudioPower.h"
-#include "../utils/Console.h"
+#include "../utils/CdcDiagnostic.h"
 #include <M5Cardputer.h>
 namespace geoputer::power {
 namespace {
@@ -31,20 +31,20 @@ bool AudioPower::fail(){
     M5.Speaker.stop();state_=State::Fault;
     // Best effort mute. Do not restart or repeatedly hit a failed I2C bus.
     if(adv_ && captured_)mute(true);
-    Console.println("[POWER] audio=ERROR");return false;
+    writeCdcDiagnostic([&](ConsoleText& text) { text.append("[POWER] audio=ERROR"); });return false;
 }
 bool AudioPower::begin(Policy policy,uint32_t now){
     policy_=policy;adv_=M5.getBoard()==m5::board_t::board_M5CardputerADV;
     if(!policy_.audio_available){
         if(!capture() || !codec(false,true))return fail();
-        state_=State::Standby;Console.println("[POWER] audio=UNUSED STANDBY");return true;
+        state_=State::Standby;writeCdcDiagnostic([&](ConsoleText& text) { text.append("[POWER] audio=UNUSED STANDBY"); });return true;
     }
     state_=State::Ready;return tick(false,now);
 }
 bool AudioPower::startClocks(uint32_t now){
     if(!capture() || !mute(true) || !M5.Speaker.playRaw(Silence,64,16000,false,UINT32_MAX,0,true))return fail();
     state_=State::ClockWarm;next_at_=now+AudioClockWarmMs;
-    Console.println("[POWER] audio=CLOCK WARM");return true;
+    writeCdcDiagnostic([&](ConsoleText& text) { text.append("[POWER] audio=CLOCK WARM"); });return true;
 }
 bool AudioPower::tick(bool playing,uint32_t now){
     if(state_==State::Fault)return false;
@@ -60,14 +60,14 @@ bool AudioPower::tick(bool playing,uint32_t now){
     }else if(state_==State::DacWarm && expired(now)){
         if(!mute(false))return fail();
         state_=State::Ready;if(!playing)M5.Speaker.stop();
-        Console.println("[POWER] audio=READY");
+        writeCdcDiagnostic([&](ConsoleText& text) { text.append("[POWER] audio=READY"); });
     }else if(state_==State::Drain){
         if(M5.Speaker.isPlaying(0)){drain_clock_=false;return true;}
         // isPlaying() describes source buffers; allow the DMA tail to drain too.
         if(!drain_clock_){next_at_=now+AudioDrainMs;drain_clock_=true;}
         else if(expired(now)){
             if(!capture() || !codec(false,true))return fail();
-            state_=State::Standby;Console.println("[POWER] audio=STANDBY (DAC/output)");
+            state_=State::Standby;writeCdcDiagnostic([&](ConsoleText& text) { text.append("[POWER] audio=STANDBY (DAC/output)"); });
         }
     }
     return true;

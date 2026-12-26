@@ -78,7 +78,21 @@ int main() {
         {StorageIndexLease lease(images.map,screens);check(!lease && !images.map.indexing(),"pending map read rejects maintenance");}
         map_job->fail(map::Error::ReadError);
         {StorageIndexLease lease(images.map,screens);check(!lease,"unreturned map completion also rejects maintenance");}
+        check(!screens.beginFile(images.map,false),"an outstanding map loan excludes file transfer");
         check(map_job->release(map_request),"return map write ownership");
+        allocations=0;track=true;
+        auto* file = screens.beginFile(images.map,false);
+        check(file && images.map.sendingFile() && !screens.live_map.pixels && !screens.log_map.pixels,
+              "CDC borrows the existing map reservation and detaches both map sessions");
+        check(!screens.beginFile(images.map,false),"nested file transfer is rejected");
+        { StorageIndexLease duringFile(images.map,screens);check(!duringFile,"index cannot reuse a CDC loan"); }
+        file->data.bytes[CdcFileRange-1]=0x8a;
+        check(file->data.bytes[CdcFileRange-1]==0x8a && images.point[0]==0x11223344,
+              "CDC loan uses the map reservation and leaves the current-position cache alone");
+        screens.endFile(images.map);
+        track=false;
+        check(!allocations && screens.live_map.pixels==address && screens.log_map.pixels==address,
+              "CDC returns the map reservation without allocating");
         {StorageIndexLease lease(images.map,screens);check(bool(lease),"maintenance resumes after map acknowledgement");}
     }
     {

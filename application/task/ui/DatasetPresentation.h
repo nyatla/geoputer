@@ -29,14 +29,15 @@ inline bool datasetWordbookChanged(const UiData& data,unsigned index) {
 inline const char* datasetCacheLabel(unsigned row,bool ja) {
     return row==0 ? (ja?"再生成":"Rebuild") : (ja?"検証":"Verify");
 }
-inline DatasetError datasetMutationBlock(const UiData& data,bool requires_card) {
+inline DatasetError datasetMutationBlock(const UiData& data,bool requires_card,bool applying_selection = false) {
     if(data.storage.busy || data.datasets().loading || data.datasets().applying) return DatasetError::Busy;
-    if(!datasetLogStopped(data.recording,data.storage.log)) return DatasetError::NotStopped;
+    if (!datasetLogStopped(data.recording,data.storage.log) &&
+        !(applying_selection && datasetApplyDuringRecording(data.recording,data.storage.log))) return DatasetError::NotStopped;
     if(requires_card && data.storage.card_state!=CardState::Mounted) return DatasetError::CardUnavailable;
     return DatasetError::None;
 }
-inline DatasetError datasetSelectionBlock(const UiData& data,bool requires_card) {
-    const auto reason=datasetMutationBlock(data,requires_card);
+inline DatasetError datasetSelectionBlock(const UiData& data,bool requires_card,bool applying_selection = false) {
+    const auto reason=datasetMutationBlock(data,requires_card,applying_selection);
     return reason!=DatasetError::None?reason:data.storage.settings_state==SettingsState::Unavailable?DatasetError::SettingsUnavailable:DatasetError::None;
 }
 inline DatasetError datasetCacheBlock(const UiData& data) {
@@ -61,7 +62,7 @@ inline bool datasetViewReady(const UiData& data) {
 inline DatasetError datasetChoiceApplyBlock(const UiData& data) {
     const auto error = data.datasets().error;
     if (!data.datasets().detail || !data.datasets().info.language_count) return error==DatasetError::None ? DatasetError::Metadata : error;
-    return datasetRecoverable(error) ? datasetSelectionBlock(data, true) : error;
+    return datasetRecoverable(error) ? datasetSelectionBlock(data, true, true) : error;
 }
 inline bool datasetChoiceCanApply(const UiData& data,unsigned index) {
     return datasetChoiceApplyBlock(data)==DatasetError::None &&

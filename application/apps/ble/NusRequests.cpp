@@ -1,11 +1,12 @@
 #include "NusRequests.h"
 
-#include "../../Version.h"
+#include "../common/CommandProtocol.h"
 #include "../../task/storage/log/LogFormat.h"
 #include "../../task/storage/StoragePath.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 
 namespace geoputer::ble {
 namespace {
@@ -13,6 +14,7 @@ using Result = NusRequestParser::Result;
 constexpr uint8_t GpsTopic = 1, SystemTopic = 2, LoggerTopic = 4, PlaceTopic = 8;
 constexpr uint32_t InfoLogger = 1, InfoBrowse = 2, InfoGeo = 4, InfoReboot = 8, InfoRect = 16, InfoWrite = 32;
 constexpr uint32_t UploadChunkBytes = 2048;
+static_assert(UploadChunkBytes <= BleBulkChunkBytes);
 constexpr uint32_t InitialSubscription = 16;
 
 void skipSpace(std::string_view& text) {
@@ -163,25 +165,6 @@ bool readManagedPath(std::string_view token, BleLogBrowseRequest& work, bool dir
     return true;
 }
 
-bool decodeUpload(std::string_view token, uint8_t* out, uint32_t& length) {
-    std::string_view data;
-    if (!stringToken(token,data) || data.size() % 4 || data.size() > ((UploadChunkBytes + 2) / 3) * 4) return false;
-    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (size_t i = 0; i < data.size(); i += 4) {
-        const auto a = alphabet.find(data[i]), b = alphabet.find(data[i+1]);
-        const auto c = alphabet.find(data[i+2]), d = alphabet.find(data[i+3]);
-        const bool last = i + 4 == data.size(), two = c != alphabet.npos, three = d != alphabet.npos;
-        if (a == alphabet.npos || b == alphabet.npos ||
-            (!two && (!last || data[i+2] != '=' || three || (b & 15))) ||
-            (!three && (!last || data[i+3] != '=' || (two && (c & 3))))) return false;
-        if (length + 1 + two + three > UploadChunkBytes) return false;
-        out[length++] = (a << 2) | (b >> 4);
-        if (two) out[length++] = (b << 4) | (c >> 2);
-        if (three) out[length++] = (c << 6) | d;
-    }
-    return true;
-}
-
 bool readFileVersion(std::string_view token, uint64_t& version) {
     if (token.size() != 18 || token.front() != '"' || token.back() != '"') return false;
     for (const auto ch : token.substr(1,16)) {
@@ -257,8 +240,8 @@ const char* logFault(LogError error) {
 
 }
 
-void NusRequests::poll(NusService& service, const NusState& state) {
-    const auto current = service.session();
+void NusRequests::poll(CommandTransport& transport, const NusState& state) {
+    const auto current = transport.session();
     if (current != session_) {
         if ((browse_session_ && browse_session_ == session_) || bulk_kind_ != BulkKind::None || upload_open_)
             state.cancel_browse(state.log_owner);
@@ -273,29 +256,34 @@ void NusRequests::poll(NusService& service, const NusState& state) {
         rect_.width = 0;
         bulk_kind_ = BulkKind::None;
         upload_open_ = false;
+        upload_ = {};
         place_requested_ = place_sampled_ = reboot_pending_ = false;
         dataset_known_ = dataset_unavailable_ = dataset_requested_ = false;
         place_status_ = "unavailable";
         state_rev_ = 0;
     }
     if (browse_session_ && !sending()) {
-        pollBrowse(service,state);
-        if (service.session() != session_) return;
+        pollBrowse(transport,state);
+        if (transport.session() != session_) return;
     }
     if (!session_) return;
     if (readingFile() && state.now - file_progress_at_ >= 15'000) {
-        service.close(session_);
+        transport.close(session_);
+        return;
+    }
+    if (upload_.active) {
+        receiveUpload(transport,state);
         return;
     }
     if (state.geo && !sending()) pollPlace(state,false);
 
     if (transferring()) {
-        if (sending()) sendResponse(service,state.now);
+        if (sending()) sendResponse(transport,state.now);
         else if (bulk_kind_ != BulkKind::None) {
-            if (!browse_session_ && bulk_started_) sendBulk(service,state);
+            if (!browse_session_ && bulk_started_) sendBulk(transport,state);
         } else if (!browse_session_) {
-            if (rect_ready_ || rect_.y == rect_.height || packet_pos_ != packet_size_) sendRect(service);
-            else nextRect(service,state);
+            if (rect_ready_ || rect_.y == rect_.height || packet_pos_ != packet_size_) sendRect(transport);
+            else if (const auto* reason = requestRectBand(state)) failRect(transport,reason);
         }
         return;
     }
@@ -318,22 +306,25 @@ void NusRequests::poll(NusService& service, const NusState& state) {
         }
         if (!sending() && batch_.empty() && browse_session_ != session_ && input_offset_ == input_size_) {
             input_offset_ = 0;
-            input_size_ = service.read(session_, input_.data(), input_.size());
+            input_size_ = transport.read(session_, input_.data(), input_.size());
         }
         while (!sending() && batch_.empty() && browse_session_ != session_ && input_offset_ < input_size_) {
             const auto result = parser_.feed(static_cast<char>(input_[input_offset_++]));
             if (result == Result::TooLong) {
-                service.close(session_);
+                transport.close(session_);
                 return;
             }
             if (result != Result::Waiting && result != Result::Empty) {
-                execute(service, result, state);
+                // Input can already be buffered when the transport revokes this session.
+                if (transport.session() != session_) return;
+                acceptRequest(transport, result, state);
+                if (upload_.active || transport.session() != session_) return;
                 break;
             }
         }
         if (!sending()) notify(state);
     }
-    if (sending()) sendResponse(service,state.now);
+    if (sending()) sendResponse(transport,state.now);
     if (!sending() && reboot_pending_) {
         reboot_pending_ = false;
         state.reboot(state.log_owner);
@@ -342,14 +333,33 @@ void NusRequests::poll(NusService& service, const NusState& state) {
     if (state.geo && !sending() && input_offset_ == input_size_) pollPlace(state,true);
 }
 
-void NusRequests::execute(NusService& service, Result result, const NusState& state) {
+void NusRequests::acceptRequest(CommandTransport& transport, Result result, const NusState& state) {
     const auto& request = parser_.request();
     const auto id = (result == Result::Ready || result == Result::InvalidParams) && !request.id.empty()
         ? request.id : std::string_view("null");
-    const auto error = [&](int code, const char* message, const char* reason = nullptr) {
-        replyError(id, code, message, reason);
-    };
+    const auto& binary = request.parameters.binary;
+    if (binary.present) {
+        if (result == Result::ParseError) return transport.close(session_);
+        if (binary.mode.empty()) return replyError(id,-32602, "Invalid params");
+        std::string_view format = "chunk_u16le;file";
+        if (binary.mode != "\"single\"" ||
+            (!binary.format.empty() && !stringToken(binary.format,format)) ||
+            format.substr(0,format.find(';')) != "chunk_u16le")
+            return transport.close(session_);
+        upload_.active = true;
+        file_progress_at_ = state.now;
+        if (format != "chunk_u16le;file") return replyError(id,-32010,"unsupported","unsupported");
+        if (binary.other || request.method != "fs.write") return replyError(id,-32602,"Invalid params");
+    }
 
+    execute(result,id,state);
+}
+
+void NusRequests::execute(Result result, std::string_view id, const NusState& state) {
+    const auto& request = parser_.request();
+    const auto error = [&](int code, const char* message, const char* reason = nullptr) {
+        replyError(id,code,message,reason);
+    };
     switch (result) {
         case Result::ParseError: return error(-32700, "Parse error");
         case Result::InvalidRequest: return error(-32600, "Invalid Request");
@@ -366,7 +376,7 @@ void NusRequests::execute(NusService& service, Result result, const NusState& st
     if (request.method == "sys.info" || (!request.slash && request.method == "cfg.get")) {
         if (!params.empty()) return invalid();
         if (request.method == "sys.info") {
-            response_data_ = service.linkInfo(session_);
+            response_data_ = state.ble_link_info ? state.ble_link_info(state.log_owner,session_) : BleLinkInfo{};
             const bool browsing = state.browse && state.browse_result && state.cancel_browse;
             return startResponse(Response::Info,id,(state.log_set ? InfoLogger : 0) |
                 (browsing ? InfoBrowse : 0) | (state.geo ? InfoGeo : 0) |
@@ -450,7 +460,10 @@ void NusRequests::execute(NusService& service, Result result, const NusState& st
         rect_ = {latitude,longitude,static_cast<uint16_t>(width),static_cast<uint16_t>(height),0};
         rect_started_ = rect_ready_ = rect_end_ = false;
         rect_run_ = 0;
-        nextRect(service,state);
+        if (const auto* reason = requestRectBand(state)) {
+            rect_.width = 0;
+            error(-32010,reason,reason);
+        }
         return;
     } else if (!request.slash && state.rect && request.method == "geo.block") {
         BleLogBrowseRequest work;
@@ -641,14 +654,13 @@ void NusRequests::mutate(const NusRequestParser::Request& request, const NusStat
     } else {
         if (!copyPath(file.path,mutation_.path)) return invalid();
         if (method == "fs.write") {
-            if (!file.to.empty() || !readUint32(file.offset,mutation_.offset) || !readUint32(file.total,mutation_.total) ||
+            if (!upload_.active || !file.to.empty() || !readUint32(file.offset,mutation_.offset) || !readUint32(file.total,mutation_.total) ||
                 mutation_.offset > mutation_.total) return invalid();
-            if (!decodeUpload(file.data,transferBytes(),mutation_.size) ||
-                mutation_.size > mutation_.total - mutation_.offset || (!mutation_.size && mutation_.total)) return invalid();
             mutation_.operation = Op::Write;
             mutation_.bytes = transferBytes();
+            return; // The binary terminator must arrive before Storage receives the write.
         } else {
-            if (!file.total.empty() || !file.offset.empty() || !file.data.empty()) return invalid();
+            if (!file.total.empty() || !file.offset.empty()) return invalid();
             if (method == "fs.move") {
                 if (!copyPath(file.to,mutation_.target)) return invalid();
                 mutation_.operation = Op::Move;
@@ -658,25 +670,68 @@ void NusRequests::mutate(const NusRequestParser::Request& request, const NusStat
             }
         }
     }
+    submitMutation(request.id,state);
+}
+
+void NusRequests::receiveUpload(CommandTransport& transport, const NusState& state) {
+    if (input_offset_ == input_size_) {
+        input_offset_ = 0;
+        input_size_ = transport.read(session_, input_.data(), input_.size());
+    }
+    const auto id = parser_.request().id;
+    while (input_offset_ < input_size_) {
+        file_progress_at_ = state.now;
+        if (upload_.remaining) {
+            const auto count = std::min<size_t>(upload_.remaining,input_size_ - input_offset_);
+            // A rejected request still consumes its binary stream without using the shared work area.
+            if (!sending()) {
+                std::memcpy(transferBytes() + mutation_.size,input_.data() + input_offset_,count);
+                mutation_.size += count;
+            }
+            input_offset_ += count;
+            upload_.remaining -= count;
+            continue;
+        }
+        const auto byte = input_[input_offset_++];
+        if (upload_.low < 0) {
+            upload_.low = byte;
+            continue;
+        }
+        upload_.remaining = uint16_t(upload_.low | (uint16_t(byte) << 8));
+        upload_.low = -1;
+        if (!upload_.remaining) {
+            upload_ = {};
+            if (sending()) return;
+            if (!mutation_.size && mutation_.total) return replyError(id,-32602,"Invalid params");
+            if (state.file_transfer_busy) return replyError(id,-32010,"busy","busy");
+            return submitMutation(id,state);
+        }
+        if (!sending() && (mutation_.size + upload_.remaining > UploadChunkBytes ||
+                           mutation_.size + upload_.remaining > mutation_.total - mutation_.offset))
+            replyError(id,-32602,"Invalid params");
+    }
+}
+
+void NusRequests::submitMutation(std::string_view id, const NusState& state) {
     BleLogBrowseRequest work{};
     work.session = session_;
     work.kind = BleLogBrowseKind::Mutation;
     work.mutation = &mutation_;
     work.upload_open = &upload_open_reply_;
-    if (!state.browse(state.log_owner,work)) return replyError(request.id,-32010,"busy","busy");
+    if (!state.browse(state.log_owner,work)) return replyError(id,-32010,"busy","busy");
     browse_session_ = session_;
     browse_kind_ = Browse::Mutation;
     file_progress_at_ = state.now;
 }
 
-void NusRequests::pollBrowse(NusService& service,const NusState& state) {
+void NusRequests::pollBrowse(CommandTransport& transport,const NusState& state) {
     LogReadError error;
     if (!state.browse_result(state.log_owner,error)) return;
     const auto origin = browse_session_;
     browse_session_ = 0;
     if (origin != session_) return;
-    if (browse_kind_ == Browse::Rect) return rectReply(service,error);
-    if (browse_kind_ == Browse::Bulk) return bulkReply(service,state,error);
+    if (browse_kind_ == Browse::Rect) return rectReply(transport,error);
+    if (browse_kind_ == Browse::Bulk) return bulkReply(transport,state,error);
     if (browse_kind_ == Browse::Mutation) {
         const auto id = parser_.request().id;
         upload_open_ = error == LogReadError::None && upload_open_reply_;
@@ -754,25 +809,26 @@ void NusRequests::pollBrowse(NusService& service,const NusState& state) {
     startResponse(request.method == "log.point" ? Response::LogPoint : Response::LogList,request.id);
 }
 
-void NusRequests::failRect(NusService& service,const char* reason) {
+void NusRequests::failRect(CommandTransport& transport,const char* reason) {
     rect_.width = 0;
-    if (rect_started_) service.close(session_);
+    if (rect_started_) transport.close(session_);
     else replyError(parser_.request().id,-32010,reason,reason);
 }
 
-void NusRequests::nextRect(NusService& service,const NusState& state) {
-    if (!state.log || state.log->card != CardState::Mounted) return failRect(service,"dataset_unavailable");
-    if (browse_session_) return failRect(service,"busy");
+const char* NusRequests::requestRectBand(const NusState& state) {
+    if (!state.log || state.log->card != CardState::Mounted) return "dataset_unavailable";
+    if (browse_session_) return "busy";
     BleLogBrowseRequest work;
     work.band = &rect_band_;
     work.rect = rect_;
     work.session = session_;
-    if (!state.browse(state.log_owner,work)) return failRect(service,"busy");
+    if (!state.browse(state.log_owner,work)) return "busy";
     browse_session_ = session_;
     browse_kind_ = Browse::Rect;
+    return nullptr;
 }
 
-void NusRequests::rectReply(NusService& service,LogReadError error) {
+void NusRequests::rectReply(CommandTransport& transport,LogReadError error) {
     if (error != LogReadError::None || !rect_band_.available ||
         rect_band_.width != rect_.width || !rect_band_.height ||
         rect_band_.height > rect_.height-rect_.y ||
@@ -783,10 +839,10 @@ void NusRequests::rectReply(NusService& service,LogReadError error) {
         place_sampled_ = false;
         place_status_ = "unavailable";
         ++place_revision_;
-        return failRect(service,"dataset_unavailable");
+        return failRect(transport,"dataset_unavailable");
     }
     if (rect_started_ && (rect_dataset_ != rect_band_.dataset || rect_rev_ != rect_band_.rev))
-        return failRect(service,"stale_state");
+        return failRect(transport,"stale_state");
     rect_cell_ = 0;
     rect_ready_ = true;
     if (rect_started_) return;
@@ -796,7 +852,7 @@ void NusRequests::rectReply(NusService& service,LogReadError error) {
     startResponse(Response::RectHeader,parser_.request().id);
 }
 
-void NusRequests::sendRect(NusService& service) {
+void NusRequests::sendRect(CommandTransport& transport) {
     if (packet_pos_ == packet_size_) {
         if (rect_end_) {
             startResponse(Response::RectDone,parser_.request().id,uint32_t(rect_.width)*rect_.height);
@@ -843,7 +899,7 @@ void NusRequests::sendRect(NusService& service) {
         packet_[1] = static_cast<uint8_t>(payload >> 8);
         rect_end_ = !payload;
     }
-    packet_pos_ += service.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
+    packet_pos_ += transport.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
 }
 
 bool NusRequests::requestBulk(const NusState& state,BleLogBrowseRequest& work) {
@@ -861,13 +917,13 @@ bool NusRequests::requestBulk(const NusState& state,BleLogBrowseRequest& work) {
     return true;
 }
 
-void NusRequests::bulkReply(NusService& service,const NusState& state,LogReadError error) {
+void NusRequests::bulkReply(CommandTransport& transport,const NusState& state,LogReadError error) {
     const bool block = bulk_kind_ == BulkKind::Block;
     const auto id = parser_.request().id;
     if (error != LogReadError::None) {
         if (bulk_started_) {
             state.cancel_browse(state.log_owner);
-            service.close(session_);
+            transport.close(session_);
             return;
         }
         bulk_kind_ = BulkKind::None;
@@ -891,7 +947,7 @@ void NusRequests::finishBulk() {
     startResponse(response,parser_.request().id);
 }
 
-void NusRequests::sendBulk(NusService& service,const NusState& state) {
+void NusRequests::sendBulk(CommandTransport& transport,const NusState& state) {
     if (packet_pos_ == packet_size_) {
         const size_t data_end = 2 + bulk_.chunk_bytes;
         const bool last = bulk_sent_ + bulk_.chunk_bytes == bulk_.total_bytes;
@@ -903,11 +959,11 @@ void NusRequests::sendBulk(NusService& service,const NusState& state) {
             work.kind = BleLogBrowseKind::BulkNext;
             if (!requestBulk(state,work)) {
                 state.cancel_browse(state.log_owner);
-                service.close(session_);
+                transport.close(session_);
             }
             return;
         }
-        const auto limit = std::min<size_t>(packet_.size(),service.notifyPayload(session_));
+        const auto limit = std::min<size_t>(packet_.size(),transport.maxWriteSize(session_));
         if (!limit) return;
         packet_pos_ = packet_size_ = 0;
         while (packet_size_ < limit && bulk_pos_ < end) {
@@ -924,7 +980,7 @@ void NusRequests::sendBulk(NusService& service,const NusState& state) {
             }
         }
     }
-    const auto sent = service.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
+    const auto sent = transport.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
     packet_pos_ += sent;
     if (sent && readingFile()) file_progress_at_ = state.now;
 }
@@ -1307,11 +1363,8 @@ void NusRequests::writeBulkHeader(NusJsonWriter& json) const {
 void NusRequests::writeInfo(NusJsonWriter& json) const {
     const auto capabilities = response_value_;
     json.object();
-    json.field("major",4);
-    json.field("minor",2);
-    json.field("firmware",ApplicationVersion);
-    json.field("mode","ble_remote");
-    const auto& link = std::get<NusService::LinkInfo>(response_data_);
+    writeCommandInfo(json,"ble_remote");
+    const auto& link = std::get<BleLinkInfo>(response_data_);
     if (link.mtu) {
         json.key("ble");
         json.object();
@@ -1560,9 +1613,9 @@ void NusRequests::replyError(std::string_view id,int code,const char* message,co
     startResponse(Response::Error,id);
 }
 
-void NusRequests::sendResponse(NusService& service, uint32_t now) {
+void NusRequests::sendResponse(CommandTransport& transport, uint32_t now) {
     if (packet_pos_ == packet_size_) {
-        const auto limit = std::min<size_t>(packet_.size(),service.notifyPayload(session_));
+        const auto limit = std::min<size_t>(packet_.size(),transport.maxWriteSize(session_));
         if (!limit) return;
         NusJsonWriter json(packet_.data(),limit,json_cursor_);
         writeResponse(json);
@@ -1570,7 +1623,7 @@ void NusRequests::sendResponse(NusService& service, uint32_t now) {
         packet_size_ = json.size();
         json_complete_ = json.complete();
     }
-    const auto sent = service.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
+    const auto sent = transport.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
     packet_pos_ += sent;
     if (sent && readingFile()) file_progress_at_ = now;
     if (json_complete_ && packet_pos_ == packet_size_) response_ = Response::None;

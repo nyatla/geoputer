@@ -1,5 +1,4 @@
-#include "SerialUiTest.h"
-#include "../../utils/Console.h"
+#include "../../utils/CdcDiagnostic.h"
 #include "GpsUiTask.h"
 #include "../../utils/HeapDiagnostics.h"
 #include <M5Unified.h>
@@ -13,7 +12,7 @@ namespace geoputer {
 
 void GpsUiTask::handle(const UiRequest& request, bool ready) {
     if (request.source != TaskId::Application || request.request_id == 0) {
-        Console.println("[UI] invalid request envelope");
+        writeCdcDiagnostic([&](ConsoleText& text) { text.append("[UI] invalid request envelope"); });
         return;
     }
     prepareSyncReturn(pending_return_, TaskId::UI, request, ++sequence_,
@@ -33,6 +32,10 @@ void GpsUiTask::handle(const UiRequest& request, bool ready) {
             case MessageKind::BeginStartupFile:
                 result.startup_file = model_.beginStartupFile();
                 result.status = result.startup_file ? OperationStatus::Ok : OperationStatus::Unavailable;
+                break;
+            case MessageKind::BeginRemoteDataset:
+                result.status = frame_buffer_.screenshot.pending() ? OperationStatus::Unavailable :
+                    model_.beginRemoteDataset(request.payload.dataset.request);
                 break;
             case MessageKind::BeginDatasetRead:
                 result.status=model_.beginDatasetRead(request.payload.dataset.request,result.map_buffer);break;
@@ -98,7 +101,9 @@ void GpsUiTask::run() {
     audio_.begin(power_manager_.current(),taskTimeMs());
     const bool keyboard_ready = systemKeyboard.begin();
     if (M5.getBoard() == m5::board_t::board_M5CardputerADV)
-        Console.println(keyboard_ready ? "[UI] ADV physical key snapshot ready" : "[UI] ADV keyboard initialization failed");
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append(keyboard_ready ? "[UI] ADV physical key snapshot ready" : "[UI] ADV keyboard initialization failed");
+        });
     auto& keyboard = systemKeyboard.input();
     auto update_board = [&keyboard] {
         M5.update();
@@ -113,11 +118,11 @@ void GpsUiTask::run() {
         startup_escape |= keyboard.getKeyValue(position).value_first == '`';
     if (startup_escape) {
         model_.keyPressed(UiKey::Escape, taskTimeMs());
-        Console.println("[UI] startup ESC held; maintenance latched");
+        writeCdcDiagnostic([&](ConsoleText& text) { text.append("[UI] startup ESC held; maintenance latched"); });
     }
     GpsUiRenderer renderer(M5.Display);
     const bool ready = renderer.begin(config::UiColorDepth, frame_buffer_.data, sizeof(frame_buffer_.data));
-    Console.println(ready ? "[UI] ready (240x135)" : "[UI] initialization failed");
+    writeCdcDiagnostic([&](ConsoleText& text) { text.append(ready ? "[UI] ready (240x135)" : "[UI] initialization failed"); });
     uint8_t was_viewer=0;
     constexpr auto& viewer_keys=LocalShortcutKeys;
     constexpr unsigned viewer_key_count=LocalShortcutCount;
@@ -127,11 +132,11 @@ void GpsUiTask::run() {
     uint32_t repeat_at = 0;
     bool clock_reported = false;
     bool was_screenshot = false, capture_rendered = false, announce_screenshot = false;
-    SerialUiTest serial;
+    uint32_t cdc_key = 0;
     bool have_frame = false;
     auto& capture = frame_buffer_.screenshot;
     const auto capture_allowed = [&] {
-        return model_.data().boot.complete && !model_.showingStartup() && model_.mode() == DisplayMode::View;
+        return model_.data().boot.complete && !model_.showingStartup() && model_.mode() == DisplayMode::View && !model_.remoteDatasetActive();
     };
     uint32_t battery_at = 0;
     bool battery_sampled = false;
@@ -177,7 +182,8 @@ void GpsUiTask::run() {
             right |= key == UiKey::Right;
         }
         const uint32_t now = taskTimeMs();
-        const auto serial_input = serial.poll(now, have_frame && !model_.showingStartup());
+        const auto cdc_input = cdc_exchange_.takeKey();
+        if (cdc_input.id) cdc_key = cdc_input.id;
         const bool enter = keys.enter, tab = keys.tab;
         const bool one = live; // Fn changes do not create another physical press edge.
         const bool any = keyboard.isPressed() || keys.fn || keys.shift || keys.ctrl || keys.alt;
@@ -188,8 +194,9 @@ void GpsUiTask::run() {
                                   charging != m5::Power_Class::charge_unknown);
                 battery_sampled = true; battery_at = now;
             }
-            if ((screenshot && !was_screenshot) || serial_input.kind == SerialUiInput::Kind::Screenshot) {
-                if (capture_rendered && capture_allowed() && !capture.pending()) {
+            if ((screenshot && !was_screenshot) || cdc_input.kind == SerialUiInput::Kind::Screenshot) {
+                if (capture_rendered && capture_allowed() && !capture.pending() &&
+                    cdc_exchange_.frame() != UiCdcExchange::Frame::Borrowed) {
                     capture.request();
                     announce_screenshot = capture.pending();
                 } else if (model_.mode() == DisplayMode::Background) model_.keyPressed(UiKey::Other, now);
@@ -223,15 +230,19 @@ void GpsUiTask::run() {
                     repeat_at = now + 100;
                 }
             }
-            if (serial_input.kind == SerialUiInput::Kind::Key)
-                model_.keyPressed(serial_input.key, now);
+            if (cdc_input.kind == SerialUiInput::Kind::Key)
+                model_.keyPressed(cdc_input.key, now);
             const auto clock = readSystemClock();
             model_.setClockUtc(clock.known(), clock.utc_epoch_ms, clock.gps_synchronized);
             model_.tick(now,any);
             if (!clock_reported && model_.clock().known()) {
                 char clock_text[9];
                 model_.clock().format(clock_text, sizeof(clock_text));
-                Console.printf("[UI] clock=%s local (system clock)\n", clock_text);
+                writeCdcDiagnostic([&](ConsoleText& text) {
+                    text.append("[UI] clock=");
+                    text.append(clock_text);
+                    text.append(" local (system clock)");
+                });
                 clock_reported = true;
             }
         }
@@ -256,13 +267,23 @@ void GpsUiTask::run() {
         }
         if (const auto* error = screenshotError(capture.takeResult(), model_.data().settings.language == UiLanguage::Japanese))
             model_.showScreenshotError(error);
-        if (ready && !capture.pending() && !serial.holdingFrame() && model_.takeRedraw()) {
+        const bool frame_held = cdc_exchange_.grantFrame(have_frame && !capture.pending());
+        if (ready && !capture.pending() && !frame_held && model_.takeRedraw()) {
             renderer.draw(model_, model_.showingStartup() ? readStartupDisplay() : StartupDisplay{});
             capture_rendered = capture_allowed();
-            have_frame |= capture_rendered;
+            if (!have_frame && capture_rendered) {
+                have_frame = true;
+                cdc_exchange_.markReady();
+                AppNotification event{};
+                event.kind = MessageKind::CdcActivity;
+                event.source = TaskId::UI;
+                sendSpeculative(notifications_, event);
+            }
         }
-        const bool key_pending = serial.waitingForKey() && model_.snapshot().action.kind != ActionKind::None;
-        serial.finish(now, have_frame ? frame_buffer_.data : nullptr, !key_pending);
+        if (cdc_key && !model_.actionPending()) {
+            cdc_exchange_.completeKey(cdc_key);
+            cdc_key = 0;
+        }
         // Rendering/SD-driven updates can exceed 10 ms. An absolute deadline
         // would then run catch-up iterations without blocking and starve IDLE.
         // Always yield after a UI iteration, including slow full-screen draws.

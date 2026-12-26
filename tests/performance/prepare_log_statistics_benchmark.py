@@ -11,7 +11,7 @@ shutil.copytree(r/'application',app);(app/'benchmark').mkdir()
 (app/'benchmark/StatisticsBenchmark.h').write_text(r'''#pragma once
 #include <atomic>
 #include <esp_heap_caps.h>
-#include "../utils/Console.h"
+#include "../utils/CdcDiagnostic.h"
 #include "../task/storage/log/LogWriter.h"
 namespace geoputer::benchmark {
 inline std::atomic<int> ready{0},cleanup{0},mode{2};
@@ -34,10 +34,10 @@ inline void fixtures(uint8_t drive) {
             const bool owned=file.size(previous_size) && previous_size==512ull+32ull*counts[n] && file.read(previous,sizeof(previous)) &&
                 validLogHeader(previous) && logGet(previous+16,8)==0x5354415400000000ull+counts[n];
             file.close();
-            if(!owned) {Console.println("[STATS-BENCH-ERROR] existing fixture is not owned; left unchanged");ready=-1;return;}
+            if(!owned) {writeCdcDiagnostic([&](ConsoleText& text) { text.append("[STATS-BENCH-ERROR] existing fixture is not owned; left unchanged"); });ready=-1;return;}
             created[n]=true;continue;
         }
-        if(!file.open(path,true)) {Console.println("[STATS-BENCH-ERROR] fixture exists or cannot create; never overwrite");ready=-1;return;}
+        if(!file.open(path,true)) {writeCdcDiagnostic([&](ConsoleText& text) { text.append("[STATS-BENCH-ERROR] fixture exists or cannot create; never overwrite"); });ready=-1;return;}
         created[n]=true;
         uint8_t header[512];encodeLogHeader(header,0x5354415400000000ull+counts[n],1793000000000ull);
         bool ok=file.write(header,sizeof(header));uint8_t records[16][32];
@@ -53,9 +53,9 @@ inline void fixtures(uint8_t drive) {
             if((i&1023u)==0)vTaskDelay(pdMS_TO_TICKS(1));
         }
         ok=file.close() && ok;
-        if(!ok) {Console.println("[STATS-BENCH-ERROR] fixture write failed");ready=-1;return;}
+        if(!ok) {writeCdcDiagnostic([&](ConsoleText& text) { text.append("[STATS-BENCH-ERROR] fixture write failed"); });ready=-1;return;}
     }
-    Console.println("[STATS-BENCH] fixtures ready");ready=1;
+    writeCdcDiagnostic([&](ConsoleText& text) { text.append("[STATS-BENCH] fixtures ready"); });ready=1;
 }
 inline void removeFixtures() {
     bool ok=true;
@@ -79,9 +79,20 @@ s=replace_once(s,'        sendReturn();\n        notify();','''        sendRetur
         notify();
         if(initialized_ && state_.card_state==CardState::Mounted && !hasJob() && !has_read_ && !state_.busy && taskTimeMs()>5000 && benchmark::ready==0)benchmark::fixtures(drive_);
         if(benchmark::cleanup==1 && !has_read_ && !replies_.completionPending())benchmark::removeFixtures();''')
-s=replace_once(s,'        reader.step(&log_writer_);','        reader.step(&log_writer_);benchmark::sample();')
+s=replace_once(s,'        reader.step(&gpsState().log_.writer());','        reader.step(&gpsState().log_.writer());benchmark::sample();')
 s=replace_once(s,'    result.logs=&read;','''    result.logs=&read;
-    if(read.request.kind==LogReadKind::Statistics)Console.printf("[STATS-STORAGE] error=%u points=%lu stack_free=%u heap=%u largest=%u\\n",unsigned(read.error),(unsigned long)read.data.statistics.processed,unsigned(uxTaskGetStackHighWaterMark(nullptr)),ESP.getFreeHeap(),unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));''')
+    if(read.request.kind==LogReadKind::Statistics)writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[STATS-STORAGE] error=");
+        text.append(unsigned(read.error));
+        text.append(" points=");
+        text.append((unsigned long)read.data.statistics.processed);
+        text.append(" stack_free=");
+        text.append(unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+        text.append(" heap=");
+        text.append(ESP.getFreeHeap());
+        text.append(" largest=");
+        text.append(unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    });''')
 p.write_text(s)
 p=app/'task/storage/log/LogReader.cpp';s=replace_once(p.read_text(),'#include "LogReader.h"','#include "LogReader.h"\n#include "../../../benchmark/StatisticsBenchmark.h"')
 s=replace_once(s,'            GpsFix fix{};const auto decode_start=monotonicMicros();','''            if(benchmark::mode==0) {++value.processed;continue;}
@@ -96,11 +107,20 @@ if(data_.boot.complete && screen_!=ScreenId::Boot && data_.settings.screen_timeo
 if(bench_stage==5 && data_.recording.state==RecordingState::Recording && data_.storage.log.accepted>=2) {bench_stage=0;bench_recording=true;}
 if(bench_stage==6 && loggerStopped(data_.recording,data_.storage.log)) {
     std::snprintf(benchmark::record_name,sizeof(benchmark::record_name),"%s",data_.storage.log.name);benchmark::record_session=data_.storage.log.session_id;
-    Console.printf("[STATS-RECORDING] accepted=%lu saved=%lu dropped=%lu error=%u\n",(unsigned long)data_.storage.log.accepted,(unsigned long)data_.storage.log.saved,(unsigned long)data_.recording.dropped,unsigned(data_.storage.log.error));
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[STATS-RECORDING] accepted=");
+        text.append((unsigned long)data_.storage.log.accepted);
+        text.append(" saved=");
+        text.append((unsigned long)data_.storage.log.saved);
+        text.append(" dropped=");
+        text.append((unsigned long)data_.recording.dropped);
+        text.append(" error=");
+        text.append(unsigned(data_.storage.log.error));
+    });
     benchmark::cleanup=1;bench_stage=3;
 }
 if(benchmark::ready==1 && bench_stage<3 && data_.boot.complete && screen_!=ScreenId::Boot && mode_==DisplayMode::View) {
-    if(bench_stage==0 && !data_.storage.busy && !browse_waiting_ && !map_request_.token && !place_borrow_.token && !place_flow_.pending()) {
+    if(bench_stage==0 && !data_.storage.busy && !browse_waiting_ && !gpsState().map_request_.token && !gpsState().place_request_.token && !gpsState().place_flow_.pending()) {
         if(bench_case==19) {
             setScreen(ScreenId::LivePlace);UiAction stop{};stop.action_id=0x7f000002;stop.log_action=LogAction::Stop;stop.confirmed=true;
             queueLogAction(stop);bench_stage=6;
@@ -111,13 +131,22 @@ if(benchmark::ready==1 && bench_stage<3 && data_.boot.complete && screen_!=Scree
         else {
             const unsigned size=std::min(2u,bench_case/6);benchmark::mode=bench_case==18?2:bench_case%3;
             setScreen(ScreenId::Logs);auto& view=data_.editBrowse();view.loading=false;view.count=1;view.selected=0;
-            benchmark::name(size,view.names[0],sizeof(view.names[0]));screen_resources_.logs().need=false;++view.revision;
+            benchmark::name(size,view.names[0],sizeof(view.names[0]));screenResources().logs().need=false;++view.revision;
             UiAction open{};open.browse_action=BrowseAction::OpenFile;open.browse_revision=view.revision;open.browse_index=0;
             bench_time=taskTimeMs();operateBrowser(open);bench_stage=1;
         }
     } else if(bench_stage==1 && screen_==ScreenId::LogProperties && !data_.browse().loading && !browse_waiting_ && !data_.storage.busy) {
-        Console.printf("[STATS-PROPERTY] n=%u wall_ms=%lu records=%lu error=%u\n",benchmark::counts[std::min(2u,bench_case/6)],(unsigned long)(taskTimeMs()-bench_time),(unsigned long)data_.browse().summary.records,unsigned(data_.browse().error));
-        if(data_.browse().error!=LogReadError::None) {Console.println("[STATS-BENCH-DONE] PROPERTY ERROR");bench_stage=4;}
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[STATS-PROPERTY] n=");
+            text.append(benchmark::counts[std::min(2u,bench_case/6)]);
+            text.append(" wall_ms=");
+            text.append((unsigned long)(taskTimeMs()-bench_time));
+            text.append(" records=");
+            text.append((unsigned long)data_.browse().summary.records);
+            text.append(" error=");
+            text.append(unsigned(data_.browse().error));
+        });
+        if(data_.browse().error!=LogReadError::None) {writeCdcDiagnostic([&](ConsoleText& text) { text.append("[STATS-BENCH-DONE] PROPERTY ERROR"); });bench_stage=4;}
         else {
             bench_accepted=data_.storage.log.accepted;
             benchmark::min_heap=UINT32_MAX;benchmark::min_largest=UINT32_MAX;
@@ -125,20 +154,54 @@ if(benchmark::ready==1 && bench_stage<3 && data_.boot.complete && screen_!=Scree
         }
     } else if(bench_stage==2 && screen_==ScreenId::LogStatistics && !data_.browse().loading && !browse_waiting_) {
         const auto& view=data_.browse();const auto& v=view.statistics;
-        Console.printf("[STATS-BENCH] n=%u mode=%d rep=%u error=%u points=%lu elapsed_ms=%lu wall_ms=%lu read_us=%llu decode_us=%llu math_us=%llu max_step_us=%lu heap=%lu largest=%lu app_stack=%u\n",
-            benchmark::counts[std::min(2u,bench_case/6)],int(benchmark::mode),bench_case%6/3,unsigned(view.error),(unsigned long)v.processed,
-            (unsigned long)v.elapsed_ms,(unsigned long)(taskTimeMs()-bench_time),(unsigned long long)v.read_us,(unsigned long long)v.decode_us,
-            (unsigned long long)v.math_us,(unsigned long)v.max_step_us,(unsigned long)benchmark::min_heap.load(),
-            (unsigned long)benchmark::min_largest.load(),unsigned(uxTaskGetStackHighWaterMark(nullptr)));
-        if(bench_case==18)Console.printf("[STATS-WHILE-RECORDING] before=%lu after=%lu saved=%lu dropped=%lu\n",(unsigned long)bench_accepted,(unsigned long)data_.storage.log.accepted,(unsigned long)data_.storage.log.saved,(unsigned long)data_.recording.dropped);
-        if(view.error!=LogReadError::None) {Console.println("[STATS-BENCH-DONE] SCAN ERROR");bench_stage=4;}
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[STATS-BENCH] n=");
+            text.append(benchmark::counts[std::min(2u,bench_case/6)]);
+            text.append(" mode=");
+            text.append(int(benchmark::mode));
+            text.append(" rep=");
+            text.append(bench_case%6/3);
+            text.append(" error=");
+            text.append(unsigned(view.error));
+            text.append(" points=");
+            text.append((unsigned long)v.processed);
+            text.append(" elapsed_ms=");
+            text.append((unsigned long)v.elapsed_ms);
+            text.append(" wall_ms=");
+            text.append((unsigned long)(taskTimeMs()-bench_time));
+            text.append(" read_us=");
+            text.append((unsigned long long)v.read_us);
+            text.append(" decode_us=");
+            text.append((unsigned long long)v.decode_us);
+            text.append(" math_us=");
+            text.append((unsigned long long)v.math_us);
+            text.append(" max_step_us=");
+            text.append((unsigned long)v.max_step_us);
+            text.append(" heap=");
+            text.append((unsigned long)benchmark::min_heap.load());
+            text.append(" largest=");
+            text.append((unsigned long)benchmark::min_largest.load());
+            text.append(" app_stack=");
+            text.append(unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+        });
+        if(bench_case==18)writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[STATS-WHILE-RECORDING] before=");
+            text.append((unsigned long)bench_accepted);
+            text.append(" after=");
+            text.append((unsigned long)data_.storage.log.accepted);
+            text.append(" saved=");
+            text.append((unsigned long)data_.storage.log.saved);
+            text.append(" dropped=");
+            text.append((unsigned long)data_.recording.dropped);
+        });
+        if(view.error!=LogReadError::None) {writeCdcDiagnostic([&](ConsoleText& text) { text.append("[STATS-BENCH-DONE] SCAN ERROR"); });bench_stage=4;}
         else {setScreen(ScreenId::LivePlace);++bench_case;bench_stage=0;}
     }
 }
-if(bench_stage==3 && benchmark::cleanup==2) {Console.println("[STATS-BENCH-DONE] OK fixtures removed; NVS/user logs unchanged");bench_stage=4;}
+if(bench_stage==3 && benchmark::cleanup==2) {writeCdcDiagnostic([&](ConsoleText& text) { text.append("[STATS-BENCH-DONE] OK fixtures removed; NVS/user logs unchanged"); });bench_stage=4;}
 ''')
 p=app/'GpsApplication.cpp';s=replace_once(p.read_text(),'#include "GpsApplication.h"','#include "GpsApplication.h"\n#include "benchmark/StatisticsBenchmark.h"')
-s=replace_once(s,'void GpsApplication::runOnce() {\n    drainNotifications();','void GpsApplication::runOnce() {\n    drainNotifications();\n#include "benchmark/StatisticsBenchmark.inc"');p.write_text(s)
+s=replace_once(s,'void GpsApplication::runOnce() {\n\n    drainNotifications();','void GpsApplication::runOnce() {\n\n    drainNotifications();\n#include "benchmark/StatisticsBenchmark.inc"');p.write_text(s)
 p=app/'task/ui/GpsUiModel.cpp';p.write_text(replace_once(p.read_text(),'const auto timeout = ScreenTimeouts[data_.settings.screen_timeout];','const auto timeout = 0u; // Diagnostic automation only; NVS is unchanged.'))
 (r/'.pio/log-statistics-bench.ini').write_text(diagnostic_config(r,w))
 print(w)

@@ -43,6 +43,13 @@ public:
     ~DatasetIndexWork() {assert(!books_used_);}
     DatasetIndexWork(const DatasetIndexWork&)=delete;
     DatasetIndexWork& operator=(const DatasetIndexWork&)=delete;
+    void setIoCheckpoint(void (*checkpoint)(void*),void* context) {
+        checkpoint_ = checkpoint;
+        checkpoint_context_ = context;
+    }
+    void ioCheckpoint() const {
+        if (checkpoint_) checkpoint_(checkpoint_context_);
+    }
     bool inUse()const {return first_.inUse() || second_.inUse() || books_used_;}
     BorrowedReadBuffer* available() {
         if(!first_.inUse())return &first_;
@@ -61,6 +68,8 @@ public:
 private:
     DatasetIndexWorkspace& memory_;
     BorrowedReadBuffer first_,second_;
+    void (*checkpoint_)(void*) = nullptr;
+    void* checkpoint_context_ = nullptr;
     bool books_used_=false;
 };
 } // namespace geoputer

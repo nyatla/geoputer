@@ -1,8 +1,9 @@
 #pragma once
 
-#include "NusJsonWriter.h"
+#include "../common/CommandJsonWriter.h"
 #include "NusRequestParser.h"
-#include "NusService.h"
+#include "BleLinkInfo.h"
+#include "../common/CommandTransport.h"
 #include "BleLogTypes.h"
 #include "BleLogBrowseTypes.h"
 #include "../../Settings.h"
@@ -11,6 +12,8 @@
 #include <variant>
 
 namespace geoputer::ble {
+
+using NusJsonWriter = CommandJsonWriter;
 
 struct NusState {
     const Settings& settings;
@@ -30,35 +33,39 @@ struct NusState {
     bool rect = false;
     bool file_transfer_busy = false;
     bool files_write = false;
+    BleLinkInfo (*ble_link_info)(void*, CommandTransport::Session) = nullptr;
 };
 
 class NusRequests {
 public:
     static constexpr uint32_t MinIntervalMs = 1000;
-    void poll(NusService& service, const NusState& state);
-    bool storageBusy() const { return browse_session_ || transferring() || upload_open_; }
+    void poll(CommandTransport& transport, const NusState& state);
+    bool storageBusy() const { return browse_session_ || transferring() || upload_open_ || upload_.active; }
     uint8_t* transferBytes() { return rect_band_.bytes(); }
     bool transferring() const { return rect_.width != 0 || bulk_kind_ != BulkKind::None; }
     bool readingFile() const {
-        return upload_open_ || bulk_kind_ == BulkKind::File || bulk_kind_ == BulkKind::Records ||
+        return upload_open_ || upload_.active || bulk_kind_ == BulkKind::File || bulk_kind_ == BulkKind::Records ||
                response_ == Response::FileDone || response_ == Response::RecordsDone;
     }
 
 private:
-    void execute(NusService& service, NusRequestParser::Result result, const NusState& state);
+    void acceptRequest(CommandTransport& transport, NusRequestParser::Result result, const NusState& state);
+    void execute(NusRequestParser::Result result, std::string_view id, const NusState& state);
     void mutate(const NusRequestParser::Request& request, const NusState& state);
+    void receiveUpload(CommandTransport& transport, const NusState& state);
+    void submitMutation(std::string_view id, const NusState& state);
     void notify(const NusState& state);
-    void pollBrowse(NusService& service,const NusState& state);
+    void pollBrowse(CommandTransport& transport,const NusState& state);
     enum class BulkKind : uint8_t { None, File, Block, Records };
     bool requestBulk(const NusState& state,BleLogBrowseRequest& work);
-    void bulkReply(NusService& service,const NusState& state,LogReadError error);
-    void sendBulk(NusService& service,const NusState& state);
+    void bulkReply(CommandTransport& transport,const NusState& state,LogReadError error);
+    void sendBulk(CommandTransport& transport,const NusState& state);
     void finishBulk();
     void writeBulkHeader(NusJsonWriter& json) const;
-    void nextRect(NusService& service,const NusState& state);
-    void rectReply(NusService& service,LogReadError error);
-    void sendRect(NusService& service);
-    void failRect(NusService& service,const char* reason);
+    const char* requestRectBand(const NusState& state);
+    void rectReply(CommandTransport& transport,LogReadError error);
+    void sendRect(CommandTransport& transport);
+    void failRect(CommandTransport& transport,const char* reason);
     bool beginGeo(const NusState& state,BleLogBrowseKind kind,int32_t latitude=0,int32_t longitude=0);
     bool beginGeo(const NusState& state,BleLogBrowseRequest& work);
     bool beginBatchItem(const NusState& state);
@@ -93,7 +100,7 @@ private:
     bool systemChanged(const NusState& state) const;
     void rememberLogger(const BleLogView& log);
     bool loggerChanged(const BleLogView& log) const;
-    void sendResponse(NusService& service, uint32_t now);
+    void sendResponse(CommandTransport& transport, uint32_t now);
 
     struct Subscription {
         uint32_t interval = 0, gps_at = 0, clock_revision = 0, log_revision = 0, log_id = 0, dropped = 0;
@@ -135,7 +142,7 @@ private:
     uint16_t bulk_pos_ = 0;
     bool bulk_started_ = false;
     NusRequestParser parser_;
-    NusService::Session session_ = 0, browse_session_ = 0;
+    CommandTransport::Session session_ = 0, browse_session_ = 0;
     uint32_t subscription_id_ = 0;
     uint64_t state_rev_ = 0;
     std::array<uint8_t, 512> input_{};
@@ -158,10 +165,15 @@ private:
         bool gps_clock;
     };
     // The current response retains its data until its LF is sent.
-    std::variant<LiveSnapshot,ConfigValues,NusService::LinkInfo> response_data_{};
+    std::variant<LiveSnapshot,ConfigValues,BleLinkInfo> response_data_{};
     // Storage writes here while live notifications can still use response_data_.
     BleLogBrowseReply log_reply_{};
     BleFileMutation mutation_{};
+    struct {
+        uint16_t remaining = 0;
+        int16_t low = -1;
+        bool active = false;
+    } upload_;
     bool upload_open_ = false, upload_open_reply_ = false;
 };
 

@@ -21,6 +21,10 @@ public:
     OperationStatus setScreen(const SetUiScreen& command);
     OperationStatus updateContent(const UpdateUiContent& command);
     StartupFile* beginStartupFile() { return screen_ == ScreenId::Boot ? data_.beginStartupFile() : nullptr; }
+    OperationStatus beginRemoteDataset(const DatasetRequest& request);
+    bool remoteDatasetActive() const { return remote_dataset_; }
+    bool actionPending() const { return action_.kind != ActionKind::None; }
+    uint8_t remoteDatasetProgress() const { return remote_percent_; }
     OperationStatus beginDatasetRead(const DatasetRequest&,map::BufferLease&);
     OperationStatus commitDatasetRead(const DatasetCompletion&);
     OperationStatus discardDatasetRead(const DatasetCompletion&);
@@ -138,6 +142,9 @@ private:
 
 
     UiScreenResources screen_resources_;
+    bool remote_dataset_ = false;
+    uint8_t remote_percent_ = 0;
+    void finishRemoteDataset();
     DatasetRequest dataset_borrow_{};
     bool dataset_owned_=false,dataset_publishable_=false;
     ResultTone result_tone_ = ResultTone::Error;

@@ -11,60 +11,52 @@ namespace {
 using namespace geoputer;
 using namespace geoputer::ble;
 std::string input, output;
-NusService::Session connection = 1;
-NusService::LinkInfo link{};
+CommandTransport::Session connection = 1;
+BleLinkInfo link{};
 bool stall = false;
 size_t write_limit = 17;
 bool track_binary = false;
 std::vector<size_t> binary_writes;
-}
 
-namespace geoputer::ble {
-void BleStack::onConnect(NimBLEServer*, NimBLEConnInfo&) {}
-void BleStack::onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) {}
-void BleStack::onAuthenticationComplete(NimBLEConnInfo&) {}
-void BleStack::onPhyUpdate(NimBLEConnInfo&, uint8_t, uint8_t) {}
-void BleStack::onConnParamsUpdate(NimBLEConnInfo&) {}
-uint32_t BleStack::onPassKeyDisplay() { return 0; }
-bool NusService::install(NimBLEServer&) { return true; }
-void NusService::disconnected(uint16_t) {}
-void NusService::onWrite(NimBLECharacteristic*, NimBLEConnInfo&) {}
-void NusService::onSubscribe(NimBLECharacteristic*, NimBLEConnInfo&, uint16_t) {}
-NusService::Session NusService::session() { return connection; }
-NusService::LinkInfo NusService::linkInfo(Session session) { return session == connection ? link : LinkInfo{}; }
-uint16_t NusService::notifyPayload(Session session) {
-    if (session != connection) return 0;
-    return link.notify_payload ? link.notify_payload : 20;
-}
-size_t NusService::read(Session, uint8_t* bytes, size_t capacity) {
-    const auto length = std::min({capacity, input.size(), size_t(37)});
-    std::memcpy(bytes, input.data(), length);
-    input.erase(0, length);
-    return length;
-}
-size_t NusService::write(Session, const uint8_t* bytes, size_t count) {
-    if (stall) return 0;
-    count = std::min({count, write_limit, size_t(notifyPayload(connection))});
-    if (track_binary) {
-        const auto header_end = output.find('\n');
-        if (header_end != std::string::npos && output.size() < header_end + 1 + 260)
-            binary_writes.push_back(count);
+class TestTransport final : public CommandTransport {
+public:
+    bool revoke_after_read = false;
+    Session session() override { return connection; }
+    uint16_t maxWriteSize(Session session) override {
+        if (session != connection) return 0;
+        return link.notify_payload ? link.notify_payload : 20;
     }
-    output.append(reinterpret_cast<const char*>(bytes), count);
-    return count;
-}
-void NusService::close(Session) { connection = 0; input.clear(); }
-}
+    size_t read(Session, uint8_t* bytes, size_t capacity) override {
+        const auto length = std::min({capacity, input.size(), size_t(37)});
+        std::memcpy(bytes, input.data(), length);
+        input.erase(0, length);
+        if (length && std::exchange(revoke_after_read,false)) close(connection);
+        return length;
+    }
+    size_t write(Session, const uint8_t* bytes, size_t count) override {
+        if (stall) return 0;
+        count = std::min({count, write_limit, size_t(maxWriteSize(connection))});
+        if (track_binary) {
+            const auto header_end = output.find('\n');
+            if (header_end != std::string::npos && output.size() < header_end + 1 + 260)
+                binary_writes.push_back(count);
+        }
+        output.append(reinterpret_cast<const char*>(bytes), count);
+        return count;
+    }
+    void close(Session) override { connection = 0; input.clear(); }
+};
+
+} // namespace
 
 int main() {
-    BleStack stack;
-    NusService service(stack);
+    TestTransport transport;
     NusRequests requests;
     auto settings = defaultSettings();
     GpsSnapshot gps{};
     gps.reception = GpsReception::NoFix;
     NusState state{settings,gps,{65,false,true},1781654400000ULL,100,0};
-    const auto pump = [&] { for (unsigned i=0; i<1024; ++i) requests.poll(service,state); };
+    const auto pump = [&] { for (unsigned i=0; i<1024; ++i) requests.poll(transport,state); };
     const auto check = [&](const char* label, std::string text = {}) {
         input += text;
         pump();
@@ -72,6 +64,9 @@ int main() {
     };
 
     check("info", "/sys.info\r\n");
+    state.ble_link_info = [](void*, CommandTransport::Session session) {
+        return session == connection ? link : BleLinkInfo{};
+    };
     link = {247,24,0,400,244,2,1};
     check("large_mtu", "/sys.info\n");
     link = {23,18,2,300,20};
@@ -152,6 +147,11 @@ int main() {
     };
     check("log_unavailable",R"({"jsonrpc":"2.0","id":9,"method":"log.set","params":{"state":"recording"}})" "\n");
     logger.card=CardState::Mounted;
+    check("waiting_for_lf",R"({"jsonrpc":"2.0","id":9,"method":"log.set","params":{"state":"recording"}})");
+    transport.revoke_after_read = true;
+    check("revoked_before_execute","\n");
+    if (connection || logger.session_id || logger.recording.state != RecordingState::Stopped) return 1;
+    connection=30;
     check("logger_capability","/sys.info\n");
     check("log_sub",R"({"jsonrpc":"2.0","id":10,"method":"live.sub","params":{"topics":["logger","system","gps"]}})" "\n");
     check("log_start",R"({"jsonrpc":"2.0","id":11,"method":"log.set","params":{"state":"recording"}})" "\n");
@@ -299,7 +299,7 @@ int main() {
         long_place.text[i] = escape_pattern[i % sizeof(escape_pattern)];
     long_place.text[sizeof(long_place.text)-1] = '\0';
     long_place.count = 1;
-    requests.poll(service,state);
+    requests.poll(transport,state);
     if (output.empty() || output.find('\n') != std::string::npos) return 1;
     stall = true;
     const auto sent = output.size();
@@ -388,7 +388,7 @@ int main() {
     completeGeo(25);
     check("place_notification");
     input += R"({"jsonrpc":"2.0","id":42,"method":"live.get","params":{"topics":["system","place"]}})" "\n";
-    for (unsigned i=0; i<10 && output.empty(); ++i) requests.poll(service,state);
+    for (unsigned i=0; i<10 && output.empty(); ++i) requests.poll(transport,state);
     if (output.empty() || output.find('\n') != std::string::npos) return 1;
     logger.card=CardState::NoCard;
     check("state_and_place_lost");
@@ -590,18 +590,82 @@ int main() {
     std::strcpy(browser.reply.files[0].name,"new-map");
     browser.finish();
     check("manage_list");
-    const auto write=R"({"jsonrpc":"2.0","id":62,"method":"fs.write","params":{"path":"/geoputer/dataset/new-map/map.glc","offset":0,"total":6,"data":"YWJj"}})" "\n";
+    const auto writeHeader = [](unsigned offset,unsigned total,std::string_view binary=R"({"mode":"single"})") {
+        return R"({"jsonrpc":"2.0","id":62,"method":"fs.write","params":{"path":"/geoputer/dataset/new-map/map.glc","offset":)"
+            + std::to_string(offset) + R"(,"total":)" + std::to_string(total) + R"(,"binary":)"
+            + std::string(binary) + "}}\n";
+    };
+    const auto chunk = [](std::string_view bytes) {
+        const char size[] = {char(bytes.size() & 255),char(bytes.size() >> 8)};
+        return std::string(size,sizeof(size)) + std::string(bytes);
+    };
+    const auto end = chunk("");
+    const std::string pixels{"a\0\n\xff",4};
+    const auto body = chunk(pixels) + end;
+    const auto write = writeHeader(0,8);
     state.file_transfer_busy=true;
-    check("manage_busy",write);
-    if (browser.requested) return 1;
+    check("manage_busy_partial",write + body.substr(0,1));
+    if (browser.requested || !requests.storageBusy()) return 1;
+    check("manage_busy",body.substr(1) + "/sys.info\n");
+    if (browser.requested || requests.storageBusy()) return 1;
     state.file_transfer_busy=false;
-    check("manage_write_wait",write);
-    if (!browser.requested || !browser.request.mutation || browser.request.mutation->size!=3 ||
-        std::memcmp(browser.request.mutation->bytes,"abc",3)) return 1;
+
+    check("manage_legacy",R"({"jsonrpc":"2.0","id":62,"method":"fs.write","params":{"path":"/geoputer/dataset/new-map/map.glc","offset":0,"total":6,"data":"YWJj"}})" "\n");
+    check("manage_format",writeHeader(0,8,R"({"mode":"single","format":"chunk_u16le;grid"})") + body + "/sys.info\n");
+    check("manage_oversize",writeHeader(0,4096) + chunk(std::string(1024,'a')) + chunk(std::string(1025,'b')) + end);
+    check("manage_past_total",writeHeader(0,3) + body);
+    check("manage_missing_data",write + end);
+    if (browser.requested) return 1;
+
+    check("manage_write_partial",write + chunk(std::string_view(pixels).substr(0,1)) +
+          chunk(std::string_view(pixels).substr(1)) + end.substr(0,1));
+    if (browser.requested || !requests.storageBusy()) return 1;
+    check("manage_write_wait",end.substr(1));
+    if (!browser.requested || !browser.request.mutation || browser.request.mutation->size!=pixels.size() ||
+        std::memcmp(browser.request.mutation->bytes,pixels.data(),pixels.size())) return 1;
     *browser.request.upload_open=true;
     browser.finish();
     check("manage_write");
     if (!requests.storageBusy()) return 1;
+    check("manage_write_final_wait",writeHeader(4,8,R"({"mode":"single","format":"chunk_u16le;file"})") + body);
+    if (!browser.requested || browser.request.mutation->offset!=4 ||
+        browser.request.mutation->size!=pixels.size()) return 1;
+    *browser.request.upload_open=false;
+    browser.finish();
+    check("manage_write_final");
+    check("manage_empty_wait",writeHeader(0,0) + end);
+    if (!browser.requested || browser.request.mutation->size!=0) return 1;
+    *browser.request.upload_open=false;
+    browser.finish();
+    check("manage_empty");
+    check("manage_max_wait",writeHeader(0,2048) + chunk(std::string(2048,'m')) + end);
+    if (!browser.requested || browser.request.mutation->size!=2048 ||
+        browser.request.mutation->bytes[2047]!='m') return 1;
+    *browser.request.upload_open=false;
+    browser.finish();
+    check("manage_max");
+
+    check("manage_stall_pending",write + body);
+    if (!browser.requested) return 1;
+    *browser.request.upload_open=true;
+    browser.finish();
+    check("manage_stall_started");
+    check("manage_stall_partial",writeHeader(4,8) + body.substr(0,4));
+    if (browser.requested || !requests.readingFile()) return 1;
+    browser.cancelled=false;
+    state.now+=15'000;
+    check("manage_stall");
+    if (connection || !browser.cancelled || requests.storageBusy()) return 1;
+    connection=11;
+    check("manage_reconnect","/sys.info\n");
+    check("manage_unknown_framing",writeHeader(0,8,R"({"mode":"single","format":"unknown;file"})") + body);
+    if (connection || browser.requested) return 1;
+    connection=12;
+    check("manage_cancel_start",write + body);
+    if (!browser.requested) return 1;
+    *browser.request.upload_open=true;
+    browser.finish();
+    check("manage_cancel_ready");
     check("manage_cancel_wait",R"({"jsonrpc":"2.0","id":63,"method":"fs.cancel"})" "\n");
     if (!browser.requested || browser.request.mutation->operation != BleFileMutation::Operation::Cancel) return 1;
     *browser.request.upload_open=false;

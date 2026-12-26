@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #if defined(ARDUINO_ARCH_ESP32)
-#include "Console.h"
+#include "CdcDiagnostic.h"
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -22,10 +22,26 @@ inline void reportMapHeap(const char* stage, uint32_t token, size_t bytes = 0) {
     const auto internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     const auto internal_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     const auto stack = uxTaskGetStackHighWaterMark(nullptr);
-    Console.printf("[MAP-HEAP] stage=%s token=%lu heap=%u min_boot=%u largest=%u internal=%u internal_largest=%u stack_free=%u bytes=%u\n",
-        stage, static_cast<unsigned long>(token), static_cast<unsigned>(free), static_cast<unsigned>(minimum),
-        static_cast<unsigned>(largest), static_cast<unsigned>(internal_free), static_cast<unsigned>(internal_largest),
-        static_cast<unsigned>(stack), static_cast<unsigned>(bytes));
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[MAP-HEAP] stage=");
+        text.append(stage);
+        text.append(" token=");
+        text.append(static_cast<unsigned long>(token));
+        text.append(" heap=");
+        text.append(static_cast<unsigned>(free));
+        text.append(" min_boot=");
+        text.append(static_cast<unsigned>(minimum));
+        text.append(" largest=");
+        text.append(static_cast<unsigned>(largest));
+        text.append(" internal=");
+        text.append(static_cast<unsigned>(internal_free));
+        text.append(" internal_largest=");
+        text.append(static_cast<unsigned>(internal_largest));
+        text.append(" stack_free=");
+        text.append(static_cast<unsigned>(stack));
+        text.append(" bytes=");
+        text.append(static_cast<unsigned>(bytes));
+    });
 #else
     (void)stage; (void)token; (void)bytes;
 #endif

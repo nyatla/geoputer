@@ -87,6 +87,29 @@ test("sends default-MTU fragments and assembles Notify and JSON-RPC replies inde
   client.disconnect();
 });
 
+test("uploads a binary file range with a zero-length terminator", async () => {
+  const bytes = Uint8Array.from({ length: 259 }, (_, i) => i & 255);
+  const params = { path: "/geoputer/dataset/test/map.glc", offset: 0, total: bytes.length };
+  const header = Buffer.from(JSON.stringify({
+    jsonrpc: "2.0", id: 42, method: "fs.write", params: { ...params, binary: { mode: "single" } },
+  }) + "\n");
+  const expected = Buffer.concat([header, Buffer.from([3, 1]), bytes, Buffer.from([0, 0])]);
+  let sent = 0;
+  const { client, writes, receive } = setup({}, undefined, fragment => {
+    sent += fragment.length;
+    if (sent === expected.length)
+      receive('{"jsonrpc":"2.0","id":42,"result":{"offset":259,"complete":true}}\n');
+  });
+  await client.connect();
+  await assert.rejects(client.writeFileChunk(42, params), /不正/);
+  assert.equal(writes.length, 0);
+  const reply = await client.writeFileChunk(42, params, bytes);
+  assert.deepEqual(reply.result, { offset: 259, complete: true });
+  assert.deepEqual(Buffer.concat(writes), expected);
+  assert.ok(writes.every(chunk => chunk.length <= 20));
+  client.disconnect();
+});
+
 test("reads the protected LN Feature before subscribing on the same connection", async () => {
   const steps = [];
   const { client, chooserOptions, operations, receive } = setup(

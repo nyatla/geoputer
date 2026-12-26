@@ -1,6 +1,6 @@
 # `sys.info`
 
-引数なし。スラッシュ形式は `/sys.info`。APIの版は4.2で、ファームの版とは独立している。
+引数なし。スラッシュ形式は `/sys.info`。APIの版は4.3で、ファームの版とは独立している。
 
 ## 応答の項目
 
@@ -25,6 +25,7 @@
 | `lookups` | `geo.batch` と `geo.names` で1要求あたりに検索できる最大件数 |
 | `range` | `fs.read` で1回に要求できる最大バイト数 |
 | `segment` | 単一バイナリ転送で端末が送る1チャンクのデータ部の最大バイト数 |
+| `upload` | `fs.write` の1要求で受け取れるバイナリデータの最大バイト数。チャンクヘッダと終端は含まない |
 
 ### BLE接続情報 `ble`
 
@@ -53,7 +54,7 @@
 
 矩形の要求は実際に返された幅・高さ・面積の上限すべてに従う。仕様上の上限は各辺512セル。
 
-`files_write` はデータセットのファイル操作を示す。`limits.upload` は `fs.write` 1回あたりの復号後の上限バイト数。
+`files_write` はデータセットのファイル操作を示す。API 4.3から、`fs.write` は単一バイナリモードでデータを受け取る。
 
 ## 送信・応答例
 
@@ -75,8 +76,8 @@
   "id": 1,
   "result": {
     "major": 4,
-    "minor": 2,
-    "firmware": "0.2.0",
+    "minor": 3,
+    "firmware": "0.3.0",
     "mode": "ble_remote",
     "ble": {
       "mtu": 247,
@@ -92,6 +93,7 @@
       "log_points",
       "log_records",
       "files_read",
+      "files_write",
       "geo_lookup",
       "geo_names",
       "reboot",
@@ -101,6 +103,7 @@
     "limits": {
       "request": 8192,
       "interval": 1000,
+      "upload": 2048,
       "lookups": 16,
       "entries": 3,
       "range": 4294967295,

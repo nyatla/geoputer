@@ -5,7 +5,7 @@
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include "../utils/Console.h"
+#include "../utils/CdcDiagnostic.h"
 
 namespace geoputer::benchmark {
 enum Phase : unsigned {Off,Idle,MapPrepare,MapRead,Boundary,Publish,Place,LogRead,Count};
@@ -47,9 +47,20 @@ inline void dump() {
     for(unsigned i=1;i<Count;++i) {
         Stat value;
         portENTER_CRITICAL(&lock);value=stats[i];portEXIT_CRITICAL(&lock);
-        Console.printf("[WORK-MEMORY] phase=%s free=%lu largest=%lu samples=%lu\n",names[i],
-            static_cast<unsigned long>(value.free),static_cast<unsigned long>(value.largest),static_cast<unsigned long>(value.samples));
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[WORK-MEMORY] phase=");
+            text.append(names[i]);
+            text.append(" free=");
+            text.append(static_cast<unsigned long>(value.free));
+            text.append(" largest=");
+            text.append(static_cast<unsigned long>(value.largest));
+            text.append(" samples=");
+            text.append(static_cast<unsigned long>(value.samples));
+        });
     }
-    Console.printf("[WORK-MEMORY] min_boot=%u\n",unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)));
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[WORK-MEMORY] min_boot=");
+        text.append(unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)));
+    });
 }
 } // namespace geoputer::benchmark

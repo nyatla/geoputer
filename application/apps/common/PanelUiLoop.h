@@ -4,19 +4,22 @@
 #include "../../hardware/SystemResources.h"
 #include "../../task/ui/KeyBindings.h"
 #include "../../task/ui/SerialUiTest.h"
+
 #include <M5Unified.h>
 namespace geoputer {
 // Hardware polling is a shared component; each caller owns a distinct typed task.
-template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
+template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
  auto config=M5.config();config.internal_spk=false;config.internal_mic=false;M5.begin(config);
  {power::AudioPower unused_audio;unused_audio.begin({false,false,true},taskTimeMs());}
  systemKeyboard.begin();
  auto& keyboard=systemKeyboard.input();
  PanelRenderer renderer(M5.Display);const bool ready=renderer.begin(task.frame_buffer_.data,sizeof(task.frame_buffer_.data));
  uint32_t held=0,repeat=0,battery_at=0;bool sampled=false,was_any=false,received_view=false;
+ constexpr bool ble_ui=mode==BootMode::BleRemote;
  const bool capture_enabled=mode==BootMode::WifiManagement || mode==BootMode::BleRemote;
  bool was_screenshot=false,capture_rendered=false,was_screen_off=false;
  SerialUiTest serial;
+ [[maybe_unused]] uint32_t cdc_key=0;
  bool have_frame=false;
  auto& capture=task.frame_buffer_.screenshot;
  const auto capture_allowed=[&] {
@@ -54,7 +57,16 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
   if(state.del)pressed|=1;
   if(state.enter)pressed|=32;
   const auto now=taskTimeMs();
-  const auto serial_input=capture_enabled ? serial.poll(now,have_frame && capture_allowed()) : SerialUiInput{};
+  SerialUiInput serial_input{};
+  if constexpr(ble_ui) {
+   const auto key=task.cdc_exchange_.takeKey();
+   if(key.id) {
+    cdc_key=key.id;
+    serial_input={key.kind,key.key};
+   }
+  } else if constexpr(SerialUiTest::supports(mode)) {
+   serial_input=serial.poll(have_frame && capture_allowed());
+  }
   const bool serial_key=serial_input.kind==SerialUiInput::Kind::Key;
   const bool serial_capture=serial_input.kind==SerialUiInput::Kind::Screenshot;
   const bool serial_off=serial_key && serial_input.key==UiKey::ScreenOff;
@@ -87,7 +99,7 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
    else {
     const auto key=serial_input.key==UiKey::Back ? UiKey::Escape : serial_input.key;
     for(const auto allowed : keys)
-     if(key==allowed && (mode==BootMode::BleRemote || (key!=UiKey::OpenSettings && key!=UiKey::GpsControl && key!=UiKey::DeleteLog))){
+     if(key==allowed && (ble_ui || (key!=UiKey::OpenSettings && key!=UiKey::GpsControl && key!=UiKey::DeleteLog))){
       task.model_.key(key);
       break;
      }
@@ -100,13 +112,25 @@ template<class TaskType>void panelUiLoop(TaskType& task,BootMode mode) {
   task.notify();
   if(const auto* error=screenshotError(capture.takeResult(),task.model_.data().settings.language==UiLanguage::Japanese))
    task.model_.showScreenshotError(error);
-  if(ready&&received_view&&!task.model_.screenOff()&&!capture.pending()&&!serial.holdingFrame()&&task.model_.takeRedraw()){
+  bool frame_held=serial.holdingFrame();
+  if constexpr(ble_ui) frame_held=task.cdc_exchange_.grantFrame(have_frame);
+  if(ready&&received_view&&!task.model_.screenOff()&&!capture.pending()&&!frame_held&&task.model_.takeRedraw()){
    task.render(renderer,task.model_.data().clock.phase!=StartupPhase::Running?readStartupDisplay():StartupDisplay{});
    capture_rendered=capture_allowed();
+   if constexpr(ble_ui) {
+    if(!have_frame && capture_rendered) task.cdc_exchange_.markReady();
+   }
    have_frame |= capture_rendered;
   }
-  if(capture_enabled)serial.finish(now,have_frame ? task.frame_buffer_.data : nullptr,
-                                    !serial.waitingForKey() || !task.model_.pending());
+  if constexpr(ble_ui) {
+   if(cdc_key && !task.model_.pending()) {
+    task.cdc_exchange_.completeKey(cdc_key);
+    cdc_key=0;
+   }
+  } else if constexpr(SerialUiTest::supports(mode)) {
+   serial.finish(now,have_frame ? task.frame_buffer_.data : nullptr,
+                 !serial.waitingForKey() || !task.model_.pending());
+  }
   vTaskDelay(pdMS_TO_TICKS(10));
  }
 }

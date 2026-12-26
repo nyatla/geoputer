@@ -2,7 +2,7 @@
 #include "GpsApplication.h"
 #include "LogReplay.h"
 #include "task/storage/dataset/DatasetReadMemory.h"
-#include "utils/Console.h"
+#include "support/ConsoleStub.h"
 #include "task/storage/log/LogFormat.h"
 #include "task/storage/ScreenshotFile.h"
 #include "task/ui/KeyBindings.h"
@@ -29,6 +29,10 @@ StorageRequest last_read{};
 ReadFileSlot map_backend_file;MapBuildJob map_backend(map_backend_file);map::CodeImageBuffer shared_map_pixels{};map::MapSession live_session(shared_map_pixels),log_session(shared_map_pixels);
 bool reject_screen=false,reject_place_return=false,reject_dataset_return=false,reject_dataset_once=false;
 bool reject_ui_update=false;
+CommandTransport::Session cdc_session = 0;
+std::string cdc_input, cdc_output;
+CdcFileReply cdc_file_reply{};
+bool cdc_file_pinned=false, cdc_stalled=false;
 ActionResult last_ui_result=ActionResult::None;
 void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 void route(QueueHandle_t queue) {
@@ -59,6 +63,8 @@ void route(QueueHandle_t queue) {
             last_audio=command.payload.audio;app->ui_.model_.setAudioPreview(command.payload.audio.preview);
             app->ui_.model_.setAudioActive(command.payload.audio.play);result.status=OperationStatus::Ok;
         }
+        else if(command.kind==MessageKind::BeginRemoteDataset)
+            result.status=app->ui_.model_.beginRemoteDataset(command.payload.dataset.request);
         else if(command.kind==MessageKind::BeginDatasetRead)result.status=app->ui_.model_.beginDatasetRead(command.payload.dataset.request,result.map_buffer);
         else if(command.kind==MessageKind::CommitDatasetRead)result.status=app->ui_.model_.commitDatasetRead(command.payload.dataset);
         else if(command.kind==MessageKind::DiscardDatasetRead) {
@@ -100,6 +106,26 @@ void route(QueueHandle_t queue) {
         if(hold_place_queries)return;
         StorageRequest command{};app->storage_.inbox().receive(command);calls.push_back(command.kind);
         prepareSyncReturn(reply,TaskId::Storage,command,1);auto& result=reply.payload.result;
+        if (command.kind == MessageKind::ReadCdcFile || command.kind == MessageKind::ReleaseCdcFile) {
+            if (command.kind == MessageKind::ReadCdcFile) {
+                check(!cdc_file_pinned && !command.payload.cdc_file.list &&
+                      command.payload.cdc_file.path == "/geoputer/logs/sample.gps.dat" &&
+                      command.payload.cdc_file.offset == 0 && command.payload.cdc_file.length == 64,
+                      "App submits the CDC read to Storage");
+                cdc_file_pinned = true;
+                cdc_file_reply = CdcFileReply{};
+                cdc_file_reply.size = 5;
+                cdc_file_reply.eof = true;
+                std::memcpy(cdc_file_reply.data.bytes,"track",5);
+                result.cdc_file = {&cdc_file_reply,CdcFileError::None};
+            } else {
+                check(cdc_file_pinned,"App returns exactly one Storage loan");
+                cdc_file_pinned = false;
+            }
+            result.status = OperationStatus::Ok;
+            check(app->results_.send(reply),"CDC file Storage return");
+            return;
+        }
         if(command.kind==MessageKind::ActivateStorage) {
             result.status=OperationStatus::Ok;
             result.storage=app->data_.storage;
@@ -168,7 +194,27 @@ void sample(unsigned second) {
 }
 }
 namespace geoputer {
-ConsolePort Console;
+void CdcCommandTransport::setActivityHandler(void (*)(void*), void*) {}
+void CdcCommandTransport::startCommands() {}
+bool CdcCommandTransport::inputPending() const { return !cdc_input.empty(); }
+CommandTransport::Session CdcCommandTransport::session() { return cdc_session; }
+size_t CdcCommandTransport::read(Session id, uint8_t* bytes, size_t capacity) {
+    if (id != cdc_session) return 0;
+    const auto count = std::min(capacity, cdc_input.size());
+    std::memcpy(bytes, cdc_input.data(), count);
+    cdc_input.erase(0, count);
+    return count;
+}
+uint16_t CdcCommandTransport::maxWriteSize(Session id) { return id == cdc_session ? 64 : 0; }
+size_t CdcCommandTransport::write(Session id, const uint8_t* bytes, size_t size) {
+    if (cdc_stalled || id != cdc_session) return 0;
+    cdc_output.append(reinterpret_cast<const char*>(bytes), size);
+    return size;
+}
+size_t CdcCommandTransport::writeBuffered(Session id, const uint8_t* bytes, size_t size) { return write(id, bytes, size); }
+void CdcCommandTransport::flush(Session) {}
+void CdcCommandTransport::close(Session id) { if (id == cdc_session) cdc_session = 0; }
+
 void GpsUiTask::run(){} void GpsStorageTask::run(){}
 void GpsStorageTask::sdBegin(){} void GpsStorageTask::sdEnd(){} void GpsStorageTask::cacheState(RgCacheState,bool){}
 LogError GpsStorageTask::tryAppendLog(const LogCommand& command,LogSnapshot& snapshot){const auto error=gpsState().log_.writer().append(command,taskTimeMs());snapshot=gpsState().log_.writer().snapshot();return error;}
@@ -487,6 +533,113 @@ int main(){
     check(!app->gpsState().dataset_check_waiting_ && app->gpsState().dataset_check_needed_ && app->data_.settings.dataset==selected,"initialization scratch contention retries without unselecting dataset");
     app->gpsState().dataset_check_needed_=false;
     std::puts("PASS: UI dataset loans, App control-only state, stale/superseded results, retryable returns and init scratch contention");
+    // A CDC Apply uses the same Storage request but keeps the original screen and
+    // returns the borrowed image instead of publishing a local dataset page.
+    const bool boot_complete = app->data_.boot.complete;
+    const bool mode_started = app->mode_started_;
+    app->data_.boot.complete = app->mode_started_ = true;
+    app->data_.storage.busy = false;
+    app->processBrowser();
+    check(app->setScreen(ScreenId::GpsLogger),"enter logger before remote Apply");
+    const auto before_remote = app->generation_;
+    app->ui_.cdcExchange().markReady();
+    cdc_session=1;
+    const auto runCdc = [&] {
+        for (unsigned i = 0; i < 16; ++i) {
+            app->serviceCdc(host_tick);
+            if (cdc_input.empty() && !app->cdc_commands_.sending()) return;
+        }
+        throw std::runtime_error("CDC request or response did not finish");
+    };
+    const auto sendCdc = [&](std::string_view command) {
+        cdc_input = command;
+        cdc_output.clear();
+        runCdc();
+    };
+    const auto apply_line = R"({"jsonrpc":"2.0","id":7,"method":"dataset.apply","params":{"dataset":{"id":"a02","wordbook":"en"}}})" "\n";
+    app->data_.storage.log.closing = true;
+    app->publishUiContent();
+    sendCdc(apply_line);
+    check(cdc_output.find(R"("message":"Busy")") != std::string::npos &&
+          !app->remoteDatasetActive() && !dataset_ui.mapFrame().leased(),"closing log rejects remote Apply without borrowing");
+    auto& remote_recorder = app->gpsState().recorder_;
+    check(remote_recorder.queue(LogAction::Start, 1, RecordingState::Stopped), "start recorder for remote Apply");
+    remote_recorder.completeControl(app->data_.recording, true, app->data_.gps.sample_seq, host_tick);
+    remote_recorder.accepted(app->data_.recording, host_tick);
+    app->data_.storage.log.closing = false;
+    app->data_.storage.log.open = true;
+    app->publishUiContent();
+    const auto action_before_cdc = dataset_ui.next_action_id_;
+    sendCdc(apply_line);
+    check(cdc_output.empty() && app->remoteDatasetActive() && dataset_ui.remoteDatasetActive(),
+          "App accepts CDC Apply while recording and shows the remote overlay");
+    check(action_before_cdc == dataset_ui.next_action_id_,
+          "CDC Apply does not generate a UI action");
+    dataset_ui.keyPressed(UiKey::OpenSettings,host_tick);
+    check(dataset_ui.snapshot().action.kind==ActionKind::None,"local input cannot interrupt remote mutation");
+    app->processDataset();
+    request=app->gpsState().dataset_borrow_;
+    check(request.remote && request.action==DatasetAction::Apply && validDatasetMemory(request) &&
+          dataset_ui.mapFrame().leased(),"remote Apply borrows the existing back image");
+    progress_event.payload.index_progress.token=request.token;
+    progress_event.payload.index_progress.percent=43;
+    app->handleNotification(progress_event);app->processDataset();
+    check(dataset_ui.remoteDatasetProgress()==43 && !dataset_ui.data().hasDatasets(),
+          "remote progress updates the overlay without opening dataset settings");
+    current=makeCatalog(request,"a02");
+    app->handleNotification(current);reject_dataset_return=true;app->processDataset();
+    check(dataset_ui.remoteDatasetActive() && app->remoteDatasetActive(),"failed return retains the overlay and loan");
+    app->processDataset();
+    runCdc();
+    check(cdc_output.find(R"("id":7,"result":{"ok":true})") != std::string::npos &&
+          !app->remoteDatasetActive() && !dataset_ui.remoteDatasetActive() && !dataset_ui.mapFrame().leased() &&
+          app->screen_==ScreenId::GpsLogger && app->generation_==before_remote && !dataset_ui.resultNotice(),
+          "remote completion returns memory and preserves the original screen without a dismiss step");
+    check(remote_recorder.accepting() && app->data_.recording.state == RecordingState::Recording &&
+          app->data_.storage.log.open, "dataset Apply keeps the recording session active");
+    app->gpsState().dataset_check_needed_=false;
+    sendCdc(apply_line);
+    app->processDataset();
+    current=makeCatalog(app->gpsState().dataset_borrow_,"a02");
+    cdc_session=2;
+    sendCdc("/sys.info\n");
+    check(cdc_output.find(R"("mode":"gps_logger")") != std::string::npos &&
+          app->remoteDatasetActive(), "new CDC session serves queries while the accepted Apply finishes");
+    cdc_output.clear();
+    app->handleNotification(current);
+    app->processDataset();
+    runCdc();
+    check(cdc_output.empty() && !app->remoteDatasetActive() && !dataset_ui.remoteDatasetActive(),
+          "old Apply completes with no response leaking to the new CDC session");
+    const auto file_line = R"({"jsonrpc":"2.0","id":8,"method":"fs.read","params":{"file":"/geoputer/logs/sample.gps.dat","offset":0,"length":64}})" "\n";
+    sendCdc(file_line);
+    check(!cdc_file_pinned && cdc_output.find("track") != std::string::npos &&
+          cdc_output.find(R"("bytes":5,"eof":true)") != std::string::npos,
+          "CDC read during normal recording returns the loan after the entire response");
+    cdc_input = file_line;
+    cdc_stalled = true;
+    while (!cdc_input.empty()) app->serviceCdc(host_tick);
+    check(cdc_file_pinned && app->cdc_commands_.holdingFile(),"stalled CDC retains the borrowed bytes");
+    cdc_session = 0;
+    app->serviceCdc(host_tick);
+    check(!cdc_file_pinned && !app->cdc_commands_.holdingFile(),"disconnect returns the borrowed file storage");
+    cdc_stalled = false;
+    cdc_session = 3;
+    app->drainNotifications();
+    GpsApplication::wakeForCdc(app);
+    GpsApplication::wakeForCdc(app);
+    AppNotification cdc_event{}, extra_event{};
+    check(app->notifications_.receive(cdc_event) && cdc_event.kind==MessageKind::CdcActivity &&
+          !app->notifications_.receive(extra_event), "USB events coalesce while App has a pending wake-up");
+    app->handleNotification(cdc_event);
+    check(!app->cdc_wake_pending_.load(), "servicing a CDC event rearms the wake-up");
+    cdc_session=0;
+    remote_recorder = {};
+    app->data_.recording = {};
+    app->data_.storage.log = {};
+    app->gpsState().dataset_check_needed_=false;
+    app->data_.boot.complete=boot_complete;app->mode_started_=mode_started;
+    std::puts("PASS: remote dataset admission, progress, exclusive loan and screen restoration");
     // Preserve list names and selection through detail/point/back navigation.
     check(app->setScreen(ScreenId::Logs),"reopen browser after dataset use");
     auto& list=app->data_.editBrowse();list.loading=false;list.count=2;list.selected=1;++list.revision;

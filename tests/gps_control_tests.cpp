@@ -1,10 +1,9 @@
 #include "task/gps/GpsTask.h"
-#include "utils/Console.h"
+#include "support/ConsoleStub.h"
 #include <HardwareSerial.h>
 #include <stdexcept>
 #include <cstdio>
 using namespace geoputer;
-namespace geoputer {ConsolePort Console;}
 void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 int main(){
     Queue<AppNotification,8> notifications;Queue<ReturnMessage,1> results;

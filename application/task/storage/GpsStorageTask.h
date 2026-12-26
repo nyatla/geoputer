@@ -37,6 +37,9 @@ private:
     enum class JobKind : uint8_t { None, LoadSettings, SearchPlace, ReadPlaceName, CheckDataset, BrowseDatasets, Operation, Export };
     bool hasJob() const { return job_kind_ != JobKind::None; }
     void handle(const StorageRequest& request);
+    CdcFileResult readCdcFile(const CdcFileRequest& request);
+    CdcFileError listCdcFiles(const CdcFileRequest&, const ManagedPath&, CdcFileReply&);
+    CdcFileError readCdcRange(const CdcFileRequest&, const ManagedPath&, CdcFileReply&);
     void sendReturn();
     void completeJob();
     void completePlaceJob(StorageReadKind kind);
@@ -48,7 +51,8 @@ private:
     void sdBegin() override;
     void sdEnd() override;
     void cacheState(RgCacheState state, bool new_dataset = false) override;
-    void flushLog(bool force=false);
+    static void indexIoCheckpoint(void*);
+    void flushLog(bool force=false,bool publish=true);
     void stepLogRead();
     void stepExport();
     void notify();

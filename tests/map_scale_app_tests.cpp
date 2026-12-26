@@ -1,7 +1,7 @@
 // Compile the production MapView.cpp; hardware and synchronous peers are adapters.
 #include <HardwareSerial.h>
 #include "GpsApplication.h"
-#include "utils/Console.h"
+#include "support/ConsoleStub.h"
 #include <vector>
 #include <stdexcept>
 #include <cstring>
@@ -37,7 +37,13 @@ void deliver(GpsApplication& app) {
 }
 }
 namespace geoputer {
-ConsolePort Console;
+CommandTransport::Session CdcCommandTransport::session() { return 0; }
+size_t CdcCommandTransport::read(Session, uint8_t*, size_t) { return 0; }
+uint16_t CdcCommandTransport::maxWriteSize(Session) { return 0; }
+size_t CdcCommandTransport::write(Session, const uint8_t*, size_t) { return 0; }
+size_t CdcCommandTransport::writeBuffered(Session id, const uint8_t* bytes, size_t size) { return write(id, bytes, size); }
+void CdcCommandTransport::flush(Session) {}
+void CdcCommandTransport::close(Session) {}
 void GpsUiTask::run(){} void GpsTask::run(){} void GpsStorageTask::run(){}
 void GpsStorageTask::sdBegin(){} void GpsStorageTask::sdEnd(){} void GpsStorageTask::cacheState(RgCacheState,bool){}
 bool GpsApplication::callUi(UiRequest& request,SyncReturn& result) {

@@ -1,7 +1,6 @@
 #include "FileTransfer.h"
 #include "BleRecorder.h"
 #ifdef GEOPUTER_FILE_TRANSFER_TIMING
-#include "../../utils/Console.h"
 #include "../../utils/SyncClientBase.h"
 #include <esp_timer.h>
 #endif
@@ -367,35 +366,48 @@ void FileTransfer::advance(BleRecorder& storage) {
 }
 
 void FileTransfer::release(BleRecorder& storage) {
-#ifdef GEOPUTER_FILE_TRANSFER_TIMING
-    if (timing_.active) reportReadTiming();
-#endif
     if (owns_storage_) storage.cancelBrowse();
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    if (timing_.active) finishReadTiming(waiting_read_);
+#endif
     owns_storage_ = waiting_read_ = uploading_ = false;
     frame_pos_ = frame_size_ = read_left_ = 0;
     after_send_ = AfterSend::Done;
 }
 
 #ifdef GEOPUTER_FILE_TRANSFER_TIMING
-void FileTransfer::reportReadTiming() {
+void FileTransfer::finishReadTiming(bool waiting_for_read) {
     const auto now = taskTimeMs();
-    if (waiting_read_) timing_.client_ms += now - timing_.client_start_ms;
+    if (waiting_for_read) timing_.client_ms += now - timing_.client_start_ms;
     if (pending_ == Pending::Read) timing_.storage_ms += now - timing_.storage_start_ms;
-    Console.printf("[AFT] complete=%u bytes=%u total_ms=%u first_ms=%u mtu=%u notify=%u rejected=%u "
-                   "initial_length=%u next=%u next_min=%u next_max=%u client_ms=%u fills=%u storage_ms=%u "
-                   "interval_start_us=%u interval_end_us=%u round_us=%llu "
-                   "cache_hits=%u poll_us=%llu poll_max_us=%u reply_us=%llu reply_max_us=%u\n",
-        unsigned(timing_.complete), unsigned(timing_.bytes), unsigned(now - timing_.start_ms),
-        unsigned(timing_.first_ms), unsigned(timing_.mtu), unsigned(timing_.notifications),
-        unsigned(timing_.rejected), unsigned(timing_.initial_length), unsigned(timing_.next_count),
-        unsigned(timing_.next_min), unsigned(timing_.next_max), unsigned(timing_.client_ms),
-        unsigned(timing_.fills), unsigned(timing_.storage_ms),
-        unsigned(timing_.first_interval) * 1250, unsigned(timing_.last_interval) * 1250,
-        static_cast<unsigned long long>(timing_.round_us),
-        unsigned(timing_.cache_hits), static_cast<unsigned long long>(timing_.poll_us),
-        unsigned(timing_.poll_max_us), static_cast<unsigned long long>(timing_.reply_us),
-        unsigned(timing_.reply_max_us));
+    timing_.duration_ms = now - timing_.start_ms;
     timing_.active = false;
+    timing_.ready = true;
+}
+
+void FileTransfer::writeDiagnostics(CommandJsonWriter& json) const {
+    json.textField("[AFT] complete=", unsigned(timing_.complete));
+    json.textField(" bytes=", timing_.bytes);
+    json.textField(" total_ms=", timing_.duration_ms);
+    json.textField(" first_ms=", timing_.first_ms);
+    json.textField(" mtu=", timing_.mtu);
+    json.textField(" notify=", timing_.notifications);
+    json.textField(" rejected=", timing_.rejected);
+    json.textField(" initial_length=", timing_.initial_length);
+    json.textField(" next=", timing_.next_count);
+    json.textField(" next_min=", timing_.next_min);
+    json.textField(" next_max=", timing_.next_max);
+    json.textField(" client_ms=", timing_.client_ms);
+    json.textField(" fills=", timing_.fills);
+    json.textField(" storage_ms=", timing_.storage_ms);
+    json.textField(" interval_start_us=", unsigned(timing_.first_interval) * 1250);
+    json.textField(" interval_end_us=", unsigned(timing_.last_interval) * 1250);
+    json.textField(" round_us=", timing_.round_us);
+    json.textField(" cache_hits=", timing_.cache_hits);
+    json.textField(" poll_us=", timing_.poll_us);
+    json.textField(" poll_max_us=", timing_.poll_max_us);
+    json.textField(" reply_us=", timing_.reply_us);
+    json.textField(" reply_max_us=", timing_.reply_max_us);
 }
 #endif
 

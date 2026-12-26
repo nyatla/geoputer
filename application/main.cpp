@@ -4,8 +4,10 @@
 #include "hardware/LoraSafety.h"
 #include "hardware/SystemResources.h"
 #include "utils/Console.h"
+#include "utils/CdcDiagnostic.h"
 #include "task/storage/usb/UsbStorage.h"
 #include "task/ui/SerialUiTest.h"
+#include "utils/CdcCommandTransport.h"
 #include "task/storage/SettingsStore.h"
 #include "utils/SystemClock.h"
 #include <USB.h>
@@ -60,8 +62,13 @@ void setup() {
             start_usb=geoputer::power::policy(boot_settings.power_level,mode).usb_enabled;
     }
     if (start_usb) {
+        if (mode == geoputer::BootMode::GpsLogger || mode == geoputer::BootMode::BleRemote)
+            geoputer::Console.setRxBufferSize(geoputer::UiCommands::MaxLineBytes + 2); // Include CRLF.
         geoputer::Console.begin(115200);
-        if (!usb_mode) geoputer::SerialUiTest::listen();
+        const bool legacy_ui = geoputer::SerialUiTest::supports(mode);
+        if (!usb_mode) geoputer::CdcCommandTransport::system().enableDiagnostics(legacy_ui);
+        geoputer::CdcCommandTransport::listen();
+        if (legacy_ui) geoputer::SerialUiTest::listen();
         console_started=true;
         USB.productName(usb_mode ? "Geoputer SD" : "Geoputer (USB)");
         // MSC initially reports no medium; Storage publishes it once SD is ready.
@@ -79,39 +86,63 @@ void setup() {
     }
     ready = reserved && application.begin(gps_uart, start_usb);
     // USB mode enumerates from UsbApplication after the clock gate and SD setup.
-    if (!valid_mode) geoputer::Console.println("[BOOT] invalid mode flag; using GPS logger");
-    geoputer::Console.println(ready ? "[APP] selected boot mode started" : "[APP] initialization failed");
+    if (!valid_mode) geoputer::writeCdcDiagnostic([&](geoputer::ConsoleText& text) { text.append("[BOOT] invalid mode flag; using GPS logger"); });
+    geoputer::writeCdcDiagnostic([&](geoputer::ConsoleText& text) { text.append(ready ? "[APP] selected boot mode started" : "[APP] initialization failed"); });
 }
 
 void loop() {
-    // Retry a retained snapshot after CDC attaches; early boot output may be lost.
-    // No allocations, buffers or sampling task are needed for this report.
+    // Retry the boot report if CDC was unavailable at the last attempt.
     const auto now = millis();
-    if (console_started && (!console_reported || geoputer::config::DetailedDiagnostics) && now-memory_report_at>=10000) {
+    if (console_started &&
+        (!console_reported || geoputer::config::DetailedDiagnostics) && now-memory_report_at>=10000) {
         memory_report_at=now;
-        const auto written=geoputer::Console.printf(
-            "[MODE-MEM] mode=%s gps=%u usb=%u wifi=%u ble=%u requested=%u allocated=%u runtime=%u system=%u shared_frame=%u keyboard=%u sd_fil=%u heap=%u min_heap=%u largest=%u internal=%u stack_free=%u"
-            " bt_release=%d bt_free_before=%u bt_free_after=%u bt_largest_before=%u bt_largest_after=%u\n",
-            ble_boot?"BLE":wifi_boot?"WIFI":usb_boot?"USB":"GPS",
-            static_cast<unsigned>(sizeof(geoputer::GpsApplication)),
-            static_cast<unsigned>(sizeof(geoputer::UsbApplication)),
-            static_cast<unsigned>(sizeof(geoputer::WifiApplication)),
-            static_cast<unsigned>(sizeof(geoputer::BleApplication)),
-            static_cast<unsigned>(application.requestedBytes()),
-            static_cast<unsigned>(application.allocatedBytes()),
-            static_cast<unsigned>(sizeof(geoputer::ApplicationRuntime)),
-            static_cast<unsigned>(sizeof(geoputer::systemFrameBuffer) + sizeof(geoputer::systemKeyboard)),
-            static_cast<unsigned>(sizeof(geoputer::systemFrameBuffer)),
-            static_cast<unsigned>(sizeof(geoputer::systemKeyboard)),
-            static_cast<unsigned>(sizeof(geoputer::FIL)),ESP.getFreeHeap(),ESP.getMinFreeHeap(),
-            heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-            heap_caps_get_free_size(InternalHeap),
-            uxTaskGetStackHighWaterMark(nullptr), bluetooth_heap.result,
-            static_cast<unsigned>(bluetooth_heap.free_before),
-            static_cast<unsigned>(bluetooth_heap.free_after),
-            static_cast<unsigned>(bluetooth_heap.largest_before),
-            static_cast<unsigned>(bluetooth_heap.largest_after));
-        if(written)console_reported=true;
+        const bool written = geoputer::writeCdcDiagnostic([&](geoputer::ConsoleText& text) {
+            text.append("[MODE-MEM] mode=");
+            text.append(ble_boot ? "BLE" : wifi_boot ? "WIFI" : usb_boot ? "USB" : "GPS");
+            text.append(" gps=");
+            text.append(sizeof(geoputer::GpsApplication));
+            text.append(" usb=");
+            text.append(sizeof(geoputer::UsbApplication));
+            text.append(" wifi=");
+            text.append(sizeof(geoputer::WifiApplication));
+            text.append(" ble=");
+            text.append(sizeof(geoputer::BleApplication));
+            text.append(" requested=");
+            text.append(application.requestedBytes());
+            text.append(" allocated=");
+            text.append(application.allocatedBytes());
+            text.append(" runtime=");
+            text.append(sizeof(geoputer::ApplicationRuntime));
+            text.append(" system=");
+            text.append(sizeof(geoputer::systemFrameBuffer) + sizeof(geoputer::systemKeyboard));
+            text.append(" shared_frame=");
+            text.append(sizeof(geoputer::systemFrameBuffer));
+            text.append(" keyboard=");
+            text.append(sizeof(geoputer::systemKeyboard));
+            text.append(" sd_fil=");
+            text.append(sizeof(geoputer::FIL));
+            text.append(" heap=");
+            text.append(ESP.getFreeHeap());
+            text.append(" min_heap=");
+            text.append(ESP.getMinFreeHeap());
+            text.append(" largest=");
+            text.append(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+            text.append(" internal=");
+            text.append(heap_caps_get_free_size(InternalHeap));
+            text.append(" stack_free=");
+            text.append(uxTaskGetStackHighWaterMark(nullptr));
+            text.append(" bt_release=");
+            text.append(bluetooth_heap.result);
+            text.append(" bt_free_before=");
+            text.append(bluetooth_heap.free_before);
+            text.append(" bt_free_after=");
+            text.append(bluetooth_heap.free_after);
+            text.append(" bt_largest_before=");
+            text.append(bluetooth_heap.largest_before);
+            text.append(" bt_largest_after=");
+            text.append(bluetooth_heap.largest_after);
+        });
+        if (written) console_reported = true;
     }
     if (ready) application.runOnce();
     else vTaskDelay(pdMS_TO_TICKS(1000));

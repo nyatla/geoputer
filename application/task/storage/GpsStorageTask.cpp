@@ -1,5 +1,5 @@
 #include "ScreenshotFile.h"
-#include "../../utils/Console.h"
+#include "../../utils/CdcDiagnostic.h"
 #include "GpsStorageTask.h"
 #include "../../hardware/CardSpi.h"
 #include "../../utils/ElapsedTime.h"
@@ -162,8 +162,12 @@ void GpsStorageTask::releaseDataset(PlaceState reason) {
     if (!releaseUnusableDataset(settings_store_, state_, reason)) return;
     gpsState().selected_dataset_.id = {};
     configureDataset();
-    Console.printf("[DATASET RELEASE] reason=%s saved=%u\n",
-                   placeStateName(reason),!state_.dataset_failure.save_failed);
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[DATASET RELEASE] reason=");
+        text.append(placeStateName(reason));
+        text.append(" saved=");
+        text.append(!state_.dataset_failure.save_failed);
+    });
 }
 
 bool GpsStorageTask::loadSettings() {
@@ -240,8 +244,19 @@ void GpsStorageTask::handle(const StorageRequest& request) {
     auto& pending_return = replies_.beginReturn();
     prepareSyncReturn(pending_return, TaskId::Storage, request, ++sequence_);
     auto& result = pending_return.payload.result;
+    if (request.kind == MessageKind::ReadCdcFile) {
+        result.cdc_file = readCdcFile(request.payload.cdc_file);
+        result.status = OperationStatus::Ok;
+        return;
+    }
+    if (request.kind == MessageKind::ReleaseCdcFile) {
+        gpsState().screen_resources_.endFile(gpsState().code_images_.map);
+        result.status = OperationStatus::Ok;
+        return;
+    }
     if(request.kind==MessageKind::RequestMap) {
-        if(initialized_ && !hasJob() && !replies_.completionPending() && !has_read_ && !work().mapBusy()) {
+        if(initialized_ && gpsState().code_images_.map.available() && !hasJob() &&
+           !replies_.completionPending() && !has_read_ && !work().mapBusy()) {
             const auto& command=request.payload.map;
             gpsState().screen_resources_.selectMap(command.session);
             auto* map=work().forMap();
@@ -283,7 +298,11 @@ void GpsStorageTask::handle(const StorageRequest& request) {
             state_.nvs_error = nvs_ready_ ? 0 : -20;
             state_.revision = 1;
             initialized_ = true;
-            Console.printf("[STORAGE] NVS=%s SD=pending clock\n",nvs_ready_ ? "ready" : "error");
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[STORAGE] NVS=");
+                text.append(nvs_ready_ ? "ready" : "error");
+                text.append(" SD=pending clock");
+            });
         }
         result.status = OperationStatus::Ok;  // Clock setup needs NVS only.
     } else if (request.kind == MessageKind::ActivateStorage) {
@@ -294,7 +313,14 @@ void GpsStorageTask::handle(const StorageRequest& request) {
             mountCard();
             card_activated_.store(true, std::memory_order_release);
             ++state_.revision;
-            Console.printf("[STORAGE] SD=%s spi_hz=%lu spi_actual_hz=%lu\n",cardStateName(state_.card_state),static_cast<unsigned long>(config::SdSpiHz),static_cast<unsigned long>(spiClockDivToFrequency(spi_.getClockDivider())));
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[STORAGE] SD=");
+                text.append(cardStateName(state_.card_state));
+                text.append(" spi_hz=");
+                text.append(static_cast<unsigned long>(config::SdSpiHz));
+                text.append(" spi_actual_hz=");
+                text.append(static_cast<unsigned long>(spiClockDivToFrequency(spi_.getClockDivider())));
+            });
         }
         result.status = initialized_ && clock_ready ? OperationStatus::Ok : OperationStatus::Unavailable;
     } else if (request.kind == MessageKind::SaveScreenshot) {
@@ -404,7 +430,9 @@ void GpsStorageTask::completeDatasetJob() {
     const bool applying=datasetExclusive(action);
     gpsState().index_started_at_=taskTimeMs();gpsState().index_progress_={};gpsState().index_progress_.token=gpsState().dataset_request_.token;
     gpsState().index_progress_.verifying=gpsState().dataset_request_.action==DatasetAction::VerifyIndex;
-    if (applying && gpsState().log_.writer().hasRetainedSession()) view.error = DatasetError::NotStopped;
+    const auto log = logSnapshot();
+    const bool recording_apply = action == DatasetAction::Apply && log.open && !log.closing;
+    if (applying && !recording_apply && (log.open || log.closing || log.buffered)) view.error = DatasetError::NotStopped;
     else if (clearing) {
         clearDatasetSelection(view);
     } else if (maintenance && !gpsState().dataset_request_.id) view.error = DatasetError::Unselected;
@@ -420,6 +448,10 @@ void GpsStorageTask::completeDatasetJob() {
             StorageIndexLease workspace(gpsState().code_images_.map,gpsState().screen_resources_);
             if(!workspace){view.detail=true;view.error=DatasetError::Busy;}
             else {
+                if (recording_apply) {
+                    flushLog(true, false);
+                    workspace.work()->setIoCheckpoint(indexIoCheckpoint, this);
+                }
                 DatasetRequest lookup=gpsState().dataset_request_;
                 if(lookup.id==gpsState().selected_dataset_.id && !lookup.language[0])
                     std::memcpy(lookup.language,state_.settings.wordbook_language,sizeof(lookup.language));
@@ -493,9 +525,16 @@ void GpsStorageTask::maintainDatasetIndex(DatasetView& view) {
             index.verifyAgainstDataset(directory.view(),metadata);
     }
     if(active && view.error!=DatasetError::None)releaseDataset(datasetErrorState(view.error));
-    Console.printf("[DATASET CACHE] action=%s target=%s result=%u elapsed_ms=%lu\n",
-        gpsState().dataset_request_.action==DatasetAction::RebuildIndex?"REBUILD":"VERIFY",gpsState().dataset_request_.id.c_str(),
-        static_cast<unsigned>(view.error),static_cast<unsigned long>(taskTimeMs()-gpsState().index_started_at_));
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[DATASET CACHE] action=");
+        text.append(gpsState().dataset_request_.action==DatasetAction::RebuildIndex?"REBUILD":"VERIFY");
+        text.append(" target=");
+        text.append(gpsState().dataset_request_.id.c_str());
+        text.append(" result=");
+        text.append(static_cast<unsigned>(view.error));
+        text.append(" elapsed_ms=");
+        text.append(static_cast<unsigned long>(taskTimeMs()-gpsState().index_started_at_));
+    });
 }
 
 void GpsStorageTask::applyDatasetSelection(DatasetView& view) {
@@ -511,16 +550,26 @@ void GpsStorageTask::applyDatasetSelection(DatasetView& view) {
     else {
         StorageIndexLease workspace(gpsState().code_images_.map,gpsState().screen_resources_);
         if(!workspace){view.error=DatasetError::Busy;return;}
+        if (logSnapshot().open) workspace.work()->setIoCheckpoint(indexIoCheckpoint, this);
         struct ApplyContext { GpsStorageTask* task; const Settings* settings; const DatasetId* id; } context{this, &candidate,&gpsState().dataset_request_.id};
         const auto index_started = taskTimeMs();
-        Console.printf("[DATASET INDEX] generating %s lang=%s\n", gpsState().dataset_request_.id.c_str(), candidate.wordbook_language);
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[DATASET INDEX] generating ");
+            text.append(gpsState().dataset_request_.id.c_str());
+            text.append(" lang=");
+            text.append(candidate.wordbook_language);
+        });
         view.error = DatasetIndex(drive_, this,indexProgress,this,&work().files(),workspace.work()).apply(directory.view(), metadata, [](void* pointer) {
             const auto& apply = *static_cast<ApplyContext*>(pointer);
             return apply.task->saveSettings(*apply.settings,apply.id);
         }, &context);
         if(view.error==DatasetError::None)catalog.readIndexInfo(directory.view(),view.info);
-        Console.printf("[DATASET INDEX] result=%u elapsed_ms=%lu\n", static_cast<unsigned>(view.error),
-                       static_cast<unsigned long>(taskTimeMs() - index_started));
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[DATASET INDEX] result=");
+            text.append(static_cast<unsigned>(view.error));
+            text.append(" elapsed_ms=");
+            text.append(static_cast<unsigned long>(taskTimeMs() - index_started));
+        });
     }
 }
 
@@ -672,65 +721,177 @@ void GpsStorageTask::publishJobCompletion(StorageReadKind kind,bool ok,const Pla
     job_kind_ = JobKind::None;
     if (kind == StorageReadKind::None || kind == StorageReadKind::Settings) {
         if constexpr (config::DetailedDiagnostics) {
-            Console.printf("[STORAGE] op=%u ok=%u NVS=%u SD=%s error=%ld stack_free=%u\n",
-                           static_cast<unsigned>(state_.operation),ok,static_cast<unsigned>(state_.settings_state),
-                           cardStateName(state_.card_state),static_cast<long>(state_.error),
-                           static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[STORAGE] op=");
+                text.append(static_cast<unsigned>(state_.operation));
+                text.append(" ok=");
+                text.append(ok);
+                text.append(" NVS=");
+                text.append(static_cast<unsigned>(state_.settings_state));
+                text.append(" SD=");
+                text.append(cardStateName(state_.card_state));
+                text.append(" error=");
+                text.append(static_cast<long>(state_.error));
+                text.append(" stack_free=");
+                text.append(static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+            });
         } else if (!read_job && !ok) {
-            Console.printf("[STORAGE] ERROR op=%u code=%ld\n",static_cast<unsigned>(state_.operation),static_cast<long>(state_.error));
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[STORAGE] ERROR op=");
+                text.append(static_cast<unsigned>(state_.operation));
+                text.append(" code=");
+                text.append(static_cast<long>(state_.error));
+            });
         }
     }
 }
 
 void GpsStorageTask::reportPlaceJob(const PlaceCompletion& place,const char* detail,const PlaceReadTiming* timing) {
     if constexpr (config::DetailedDiagnostics) {
-        Console.printf("[DATASET] chunks=%llu max=%lu state=%s\n",
-                       static_cast<unsigned long long>(place.dataset.chunks),static_cast<unsigned long>(place.dataset.limit),
-                       placeStateName(place.state));
-        Console.printf("[GIS] %s code=%lld detail=%s stack_free=%u heap=%u min_heap=%u largest=%u\n",
-                       placeStateName(place.state),static_cast<long long>(place.region_code),detail,
-                       static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),ESP.getFreeHeap(),
-                       ESP.getMinFreeHeap(),static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[DATASET] chunks=");
+            text.append(static_cast<unsigned long long>(place.dataset.chunks));
+            text.append(" max=");
+            text.append(static_cast<unsigned long>(place.dataset.limit));
+            text.append(" state=");
+            text.append(placeStateName(place.state));
+        });
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[GIS] ");
+            text.append(placeStateName(place.state));
+            text.append(" code=");
+            text.append(static_cast<long long>(place.region_code));
+            text.append(" detail=");
+            text.append(detail);
+            text.append(" stack_free=");
+            text.append(static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+            text.append(" heap=");
+            text.append(ESP.getFreeHeap());
+            text.append(" min_heap=");
+            text.append(ESP.getMinFreeHeap());
+            text.append(" largest=");
+            text.append(static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+        });
         if (!timing) return;
         const auto& time = *timing;
         const auto cache = gpsState().place_lookup_.cacheStats();
         const auto wordbook = gpsState().place_lookup_.wordBookCacheStats();
-        Console.printf("[CACHE] %s bytes=%u hit=%lu miss=%lu fill=%lu valid=%u rect=%d,%d,%d,%d elapsed_us=%llu\n",
-                       cacheLookupName(time.map_cache),static_cast<unsigned>(cache.bytes),static_cast<unsigned long>(cache.hits),
-                       static_cast<unsigned long>(cache.misses),static_cast<unsigned long>(cache.fills),cache.valid,
-                       cache.bounds.x,cache.bounds.y,CachedMapReader::Side,CachedMapReader::Side,
-                       static_cast<unsigned long long>(time.map_us));
-        Console.printf("[WORDBOOK] %s entries=%u bytes=%u/%u hit=%lu miss=%lu\n",
-                       cacheLookupName(time.wordbook_cache),static_cast<unsigned>(wordbook.entries),
-                       static_cast<unsigned>(wordbook.bytes),static_cast<unsigned>(WordBookCache<config::GpsWordBookCacheBytes>::DataCapacity),
-                       static_cast<unsigned long>(wordbook.hits),static_cast<unsigned long>(wordbook.misses));
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[CACHE] ");
+            text.append(cacheLookupName(time.map_cache));
+            text.append(" bytes=");
+            text.append(static_cast<unsigned>(cache.bytes));
+            text.append(" hit=");
+            text.append(static_cast<unsigned long>(cache.hits));
+            text.append(" miss=");
+            text.append(static_cast<unsigned long>(cache.misses));
+            text.append(" fill=");
+            text.append(static_cast<unsigned long>(cache.fills));
+            text.append(" valid=");
+            text.append(cache.valid);
+            text.append(" rect=");
+            text.append(cache.bounds.x);
+            text.append(",");
+            text.append(cache.bounds.y);
+            text.append(",");
+            text.append(CachedMapReader::Side);
+            text.append(",");
+            text.append(CachedMapReader::Side);
+            text.append(" elapsed_us=");
+            text.append(static_cast<unsigned long long>(time.map_us));
+        });
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[WORDBOOK] ");
+            text.append(cacheLookupName(time.wordbook_cache));
+            text.append(" entries=");
+            text.append(static_cast<unsigned>(wordbook.entries));
+            text.append(" bytes=");
+            text.append(static_cast<unsigned>(wordbook.bytes));
+            text.append("/");
+            text.append(static_cast<unsigned>(WordBookCache<config::GpsWordBookCacheBytes>::DataCapacity));
+            text.append(" hit=");
+            text.append(static_cast<unsigned long>(wordbook.hits));
+            text.append(" miss=");
+            text.append(static_cast<unsigned long>(wordbook.misses));
+        });
         if (mounted_ && state_.card_state == CardState::Mounted) {
-            Console.printf("[READ-TIME] total_us=%llu open_us=%llu map_us=%llu rect_us=%llu wordbook_us=%llu\n",
-                          static_cast<unsigned long long>(time.total_us), static_cast<unsigned long long>(time.open_us),
-                          static_cast<unsigned long long>(time.map_us), static_cast<unsigned long long>(time.rect_us),
-                          static_cast<unsigned long long>(time.wordbook_us));
-            Console.printf("[READ-IO] map_us=%llu map_bytes=%llu map_reads=%lu map_seeks=%lu map_opens=%lu map_closes=%lu book_us=%llu book_bytes=%llu book_reads=%lu book_seeks=%lu book_opens=%lu book_closes=%lu\n",
-                          static_cast<unsigned long long>(time.map_io.elapsed_us), static_cast<unsigned long long>(time.map_io.bytes),
-                          static_cast<unsigned long>(time.map_io.reads), static_cast<unsigned long>(time.map_io.seeks),
-                          static_cast<unsigned long>(time.map_io.opens), static_cast<unsigned long>(time.map_io.closes),
-                          static_cast<unsigned long long>(time.wordbook_io.elapsed_us), static_cast<unsigned long long>(time.wordbook_io.bytes),
-                          static_cast<unsigned long>(time.wordbook_io.reads), static_cast<unsigned long>(time.wordbook_io.seeks),
-                          static_cast<unsigned long>(time.wordbook_io.opens), static_cast<unsigned long>(time.wordbook_io.closes));
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[READ-TIME] total_us=");
+                text.append(static_cast<unsigned long long>(time.total_us));
+                text.append(" open_us=");
+                text.append(static_cast<unsigned long long>(time.open_us));
+                text.append(" map_us=");
+                text.append(static_cast<unsigned long long>(time.map_us));
+                text.append(" rect_us=");
+                text.append(static_cast<unsigned long long>(time.rect_us));
+                text.append(" wordbook_us=");
+                text.append(static_cast<unsigned long long>(time.wordbook_us));
+            });
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[READ-IO] map_us=");
+                text.append(static_cast<unsigned long long>(time.map_io.elapsed_us));
+                text.append(" map_bytes=");
+                text.append(static_cast<unsigned long long>(time.map_io.bytes));
+                text.append(" map_reads=");
+                text.append(static_cast<unsigned long>(time.map_io.reads));
+                text.append(" map_seeks=");
+                text.append(static_cast<unsigned long>(time.map_io.seeks));
+                text.append(" map_opens=");
+                text.append(static_cast<unsigned long>(time.map_io.opens));
+                text.append(" map_closes=");
+                text.append(static_cast<unsigned long>(time.map_io.closes));
+                text.append(" book_us=");
+                text.append(static_cast<unsigned long long>(time.wordbook_io.elapsed_us));
+                text.append(" book_bytes=");
+                text.append(static_cast<unsigned long long>(time.wordbook_io.bytes));
+                text.append(" book_reads=");
+                text.append(static_cast<unsigned long>(time.wordbook_io.reads));
+                text.append(" book_seeks=");
+                text.append(static_cast<unsigned long>(time.wordbook_io.seeks));
+                text.append(" book_opens=");
+                text.append(static_cast<unsigned long>(time.wordbook_io.opens));
+                text.append(" book_closes=");
+                text.append(static_cast<unsigned long>(time.wordbook_io.closes));
+            });
             auto print_io_time = [](const char* name, const FileIoTiming& io) {
-                Console.printf("[%s-IO-TIME] read_us=%llu seek_us=%llu open_us=%llu close_us=%llu stat_us=%llu\n", name,
-                              static_cast<unsigned long long>(io.read_us), static_cast<unsigned long long>(io.seek_us),
-                              static_cast<unsigned long long>(io.open_us), static_cast<unsigned long long>(io.close_us),
-                              static_cast<unsigned long long>(io.stat_us));
+                writeCdcDiagnostic([&](ConsoleText& text) {
+                    text.append("[");
+                    text.append(name);
+                    text.append("-IO-TIME] read_us=");
+                    text.append(static_cast<unsigned long long>(io.read_us));
+                    text.append(" seek_us=");
+                    text.append(static_cast<unsigned long long>(io.seek_us));
+                    text.append(" open_us=");
+                    text.append(static_cast<unsigned long long>(io.open_us));
+                    text.append(" close_us=");
+                    text.append(static_cast<unsigned long long>(io.close_us));
+                    text.append(" stat_us=");
+                    text.append(static_cast<unsigned long long>(io.stat_us));
+                });
             };
             print_io_time("MAP", time.map_io);
             print_io_time("BOOK", time.wordbook_io);
             print_io_time("INDEX", time.index_io);
-            Console.printf("[INDEX-IO] bytes=%llu reads=%lu seeks=%lu opens=%lu closes=%lu\n",
-                static_cast<unsigned long long>(time.index_io.bytes),static_cast<unsigned long>(time.index_io.reads),
-                static_cast<unsigned long>(time.index_io.seeks),static_cast<unsigned long>(time.index_io.opens),static_cast<unsigned long>(time.index_io.closes));
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[INDEX-IO] bytes=");
+                text.append(static_cast<unsigned long long>(time.index_io.bytes));
+                text.append(" reads=");
+                text.append(static_cast<unsigned long>(time.index_io.reads));
+                text.append(" seeks=");
+                text.append(static_cast<unsigned long>(time.index_io.seeks));
+                text.append(" opens=");
+                text.append(static_cast<unsigned long>(time.index_io.opens));
+                text.append(" closes=");
+                text.append(static_cast<unsigned long>(time.index_io.closes));
+            });
         }
     } else if (datasetUnavailable(place.state)) {
-        Console.printf("[GIS] ERROR %s: %s\n",placeStateName(place.state),detail);
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[GIS] ERROR ");
+            text.append(placeStateName(place.state));
+            text.append(": ");
+            text.append(detail);
+        });
     }
 }
 
@@ -813,9 +974,18 @@ void GpsStorageTask::notifyActivity() {
         if (sendSpeculative(notifications_, event) == SpeculativeResult::Queued) sd_dirty_ = false;
     }
 }
-void GpsStorageTask::flushLog(bool force) {
+void GpsStorageTask::indexIoCheckpoint(void* context) {
+    static_cast<GpsStorageTask*>(context)->flushLog(false, false);
+}
+
+void GpsStorageTask::flushLog(bool force,bool publish) {
     if (!card_activated_.load(std::memory_order_acquire)) return;
     const auto log = logSnapshot();
+    if (!publish && !force) {
+        // Leave half the ring available while Storage is in a synchronous index job.
+        force = log.buffered >= LogBufferCount / 2;
+        if (!force && log.error == LogError::None) return;
+    }
     const auto now = taskTimeMs();
     const auto result = gpsState().log_.flush(log, now, FlushIntervals[state_.settings.flush_interval] * 1000u, force);
     if (result == StorageLogSession::FlushResult::Idle) return;
@@ -823,6 +993,8 @@ void GpsStorageTask::flushLog(bool force) {
     state_.log = logSnapshot();
     state_.log_result = ok ? LogError::None : state_.log.error;
     ++state_.revision;
+    // The dataset completion carries this same Storage snapshot to App.
+    if (!publish) return;
     auto& completion = replies_.beginCompletion();
     completion.kind = ok ? MessageKind::LogWritten : MessageKind::StorageError;
     completion.source = TaskId::Storage;
@@ -830,9 +1002,16 @@ void GpsStorageTask::flushLog(bool force) {
     completion.payload.storage_completion.snapshot = state_;
     completion.payload.storage_completion.read_kind = StorageReadKind::Log;
 
-    Console.printf("[LOG] saved=%lu buffered=%u closing=%u error=%u\n",
-                  static_cast<unsigned long>(state_.log.saved), state_.log.buffered,
-                  state_.log.closing, static_cast<unsigned>(state_.log.error));
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[LOG] saved=");
+        text.append(static_cast<unsigned long>(state_.log.saved));
+        text.append(" buffered=");
+        text.append(state_.log.buffered);
+        text.append(" closing=");
+        text.append(state_.log.closing);
+        text.append(" error=");
+        text.append(static_cast<unsigned>(state_.log.error));
+    });
 }
 
 void GpsStorageTask::stepLogRead() {
@@ -872,10 +1051,22 @@ void GpsStorageTask::stepLogRead() {
     // log read or map request can reuse the reader's workspace until then.
     // Cancelling a finished read or closing its file does not clear the result.
     result.logs=&read;
-    if constexpr (config::DetailedDiagnostics) Console.printf("[BROWSE] kind=%u token=%lu error=%u count=%u records=%lu start=%lu stack_free=%u\n",
-                  static_cast<unsigned>(read.request.kind),static_cast<unsigned long>(read.request.token),static_cast<unsigned>(read.error),
-                  read.count,static_cast<unsigned long>(read.summary.records),static_cast<unsigned long>(read.request.start),
-                  static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    if constexpr (config::DetailedDiagnostics) writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[BROWSE] kind=");
+        text.append(static_cast<unsigned>(read.request.kind));
+        text.append(" token=");
+        text.append(static_cast<unsigned long>(read.request.token));
+        text.append(" error=");
+        text.append(static_cast<unsigned>(read.error));
+        text.append(" count=");
+        text.append(read.count);
+        text.append(" records=");
+        text.append(static_cast<unsigned long>(read.summary.records));
+        text.append(" start=");
+        text.append(static_cast<unsigned long>(read.request.start));
+        text.append(" stack_free=");
+        text.append(static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    });
 }
 
 void GpsStorageTask::stepMap() {
@@ -887,9 +1078,16 @@ void GpsStorageTask::stepMap() {
         reportMapHeap("read-begin",request.token);
         map->loaded(readBoundaryMap(gpsState().selected_dataset_,request,drive_,this,
             std::move(gpsState().screen_resources_.session(request.session)),map->readBuffer(),map->readFile()));
-        if constexpr (config::DetailedDiagnostics) Console.printf("[MAP] read token=%lu error=%u elapsed_ms=%lu heap=%u\n",
-            static_cast<unsigned long>(request.token),static_cast<unsigned>(map->info().error),
-            static_cast<unsigned long>(taskTimeMs()-started),ESP.getFreeHeap());
+        if constexpr (config::DetailedDiagnostics) writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[MAP] read token=");
+            text.append(static_cast<unsigned long>(request.token));
+            text.append(" error=");
+            text.append(static_cast<unsigned>(map->info().error));
+            text.append(" elapsed_ms=");
+            text.append(static_cast<unsigned long>(taskTimeMs()-started));
+            text.append(" heap=");
+            text.append(ESP.getFreeHeap());
+        });
         reportMapHeap("render-begin",request.token);
     } else {
         const bool was_complete=map->complete();

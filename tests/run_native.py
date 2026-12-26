@@ -88,5 +88,5 @@ subprocess.run([sys.executable, str(root / "tests/build_metadata_tests.py")], ch
 subprocess.run([sys.executable,str(root / "tests/run_metadata.py")],check=True,timeout=120)
 
 # Alarm contracts and hardware scheduling use the same production modules.
-for script in ("run_alarms.py", "run_audio.py", "run_mode_resources.py", "run_panel_apps.py", "run_usb_export_lifecycle.py"):
+for script in ("run_alarms.py", "run_audio.py", "run_mode_resources.py", "run_panel_apps.py", "run_cdc_commands.py", "run_usb_export_lifecycle.py"):
     subprocess.run([sys.executable,str(root/"tests"/script)],check=True,timeout=180)

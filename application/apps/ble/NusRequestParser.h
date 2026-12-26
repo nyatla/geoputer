@@ -17,13 +17,18 @@ public:
         struct Parameters {
             struct File {
                 std::string_view directory, cursor, limit, id, version, index, offset, length, count;
-                std::string_view path, to, total, data;
-                bool mutationEmpty() const { return path.empty() && to.empty() && total.empty() && data.empty(); }
+                std::string_view path, to, total;
+                bool mutationEmpty() const { return path.empty() && to.empty() && total.empty(); }
                 bool empty() const {
                     return mutationEmpty() && directory.empty() && cursor.empty() && limit.empty() &&
                            id.empty() && version.empty() && index.empty() && offset.empty() && length.empty() && count.empty();
                 }
             } file;
+            struct Binary {
+                std::string_view mode, format;
+                bool present = false;
+                bool other = false;
+            } binary;
             struct Dataset {
                 std::string_view id, rev;
                 bool present = false;
@@ -36,7 +41,7 @@ public:
             std::string_view topics, interval, subscription, target, session;
             bool other = false;
             bool empty() const {
-                return !other && file.empty() && geoEmpty() && regionEmpty() && liveControlEmpty();
+                return !other && !binary.present && file.empty() && geoEmpty() && regionEmpty() && liveControlEmpty();
             }
             bool liveControlEmpty() const {
                 return topics.empty() && interval.empty() && subscription.empty() && target.empty() && session.empty();
@@ -48,6 +53,8 @@ public:
         bool slash = false;
     };
 
+    // The CDC caller can supply storage for the additional dataset field.
+    static Result parseJson(std::string_view text, Request& request, std::string_view* dataset_wordbook = nullptr);
     Result feed(char byte);
     void reset();
     const Request& request() const { return request_; }

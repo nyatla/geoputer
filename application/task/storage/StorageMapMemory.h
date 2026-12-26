@@ -2,11 +2,12 @@
 #include "../../map/MapSession.h"
 #include "dataset/DatasetIndexWorkspace.h"
 #include "export/LogExporter.h"
+#include "CdcFileTypes.h"
 #include <cassert>
 #include <new>
 
 namespace geoputer {
-// One static reservation: map pixels, index scratch, or log export.
+// One static reservation: map pixels, index scratch, log export, or a CDC file range.
 class StorageMapMemory {
 public:
     using CodeImageBuffer=map::CodeImageBuffer;
@@ -17,6 +18,7 @@ public:
     bool indexing()const {return role_==Role::Index;}
     bool available()const {return role_==Role::Map;}
     bool exporting()const {return role_==Role::Export;}
+    bool sendingFile()const {return role_==Role::File;}
     map::CodeImageBuffer& image() {assert(available());return data_.map;}
     LogExporter& exporter() {assert(exporting());return data_.exporter;}
 private:
@@ -45,15 +47,30 @@ private:
         role_=Role::Map;
     }
 private:
-    enum class Role : uint8_t { Map, Index, Export };
+    CdcFileReply* beginFile(bool listing) {
+        assert(available());
+        data_.map.~CodeImageBuffer();
+        auto* result = ::new (static_cast<void*>(&data_.file)) CdcFileReply(listing);
+        role_ = Role::File;
+        return result;
+    }
+    void endFile() {
+        assert(sendingFile());
+        data_.file.~CdcFileReply();
+        ::new (static_cast<void*>(&data_.map)) map::CodeImageBuffer;
+        role_ = Role::Map;
+    }
+    enum class Role : uint8_t { Map, Index, Export, File };
     union Data {
         map::CodeImageBuffer map;
         DatasetIndexWorkspace index;
         LogExporter exporter;
+        CdcFileReply file;
         Data():map{} {}
         ~Data() {}
     } data_;
     Role role_=Role::Map;
 };
+static_assert(sizeof(CdcFileReply)<=sizeof(map::CodeImageBuffer),"CDC response must fit the existing map reservation");
 static_assert(sizeof(LogExporter)<=sizeof(map::CodeImageBuffer),"Log exporter must fit the existing map reservation");
 } // namespace geoputer

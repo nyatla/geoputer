@@ -1,4 +1,4 @@
-#include "utils/Console.h"
+#include "utils/CdcDiagnostic.h"
 #include "GpsApplication.h"
 #include "task/storage/PlaceTypes.h"
 #include <cmath>
@@ -16,7 +16,10 @@ bool GpsApplication::changeMapScale(uint8_t scale) {
     const auto error=mapAvailability();
     data_.map.busy=error==map::Error::None;data_.map.error=error;
     ++data_.revision;ui_data_dirty_=true;
-    Console.printf("[MAP] scale=1/%u\n",unsigned(scale));
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[MAP] scale=1/");
+        text.append(unsigned(scale));
+    });
     return true;
 }
 
@@ -52,7 +55,7 @@ bool GpsApplication::mapUiCommand(MessageKind kind,const map::FrameInfo& info,ma
 }
 void GpsApplication::processMap() {
     const auto now=taskTimeMs();
-    const bool visible=!data_.boot.maintenance && showingMap(screen_,data_) && mode_==DisplayMode::View;
+    const bool visible=!remoteDatasetActive() && !data_.boot.maintenance && showingMap(screen_,data_) && mode_==DisplayMode::View;
     const auto available=mapAvailability();
     if(gpsState().map_session_.token && (!visible || gpsState().map_session_.screen_generation!=generation_ || gpsState().map_session_.dataset_generation!=data_.dataset.generation || available==map::Error::NoCard || available==map::Error::NoDataset))gpsState().map_session_close_=true;
     if(gpsState().map_request_.token && (!visible || available!=map::Error::None || gpsState().map_request_.screen_generation!=generation_ || gpsState().map_request_.dataset_generation!=data_.dataset.generation || gpsState().map_request_.scale!=data_.map.scale))gpsState().map_cancel_=true;

@@ -1,4 +1,4 @@
-#include "utils/Console.h"
+#include "utils/CdcDiagnostic.h"
 #include "GpsApplication.h"
 #include "task/ui/ScreenNavigation.h"
 #include "task/ui/GpsControls.h"
@@ -48,12 +48,25 @@ bool GpsApplication::beginClock(bool usb_started) {
     data_.storage.busy = gpsState().boot_stage_ == BootStage::NeedSettings || gpsState().boot_stage_ == BootStage::WaitSettings;
     data_.boot.set(BootItem::Tasks, storage_started_ ? BootCheckState::Passed : BootCheckState::Failed,
                    storage_started_ ? "3T/4Q" : "TASK ERR");
-    Console.printf("[MEMORY] messages ui=%u gps=%u storage=%u notify=%u return=%u sd_files=%u frame_bpp=%u\n",
-                  static_cast<unsigned>(sizeof(UiRequest)), static_cast<unsigned>(sizeof(GpsRequest)),
-                  static_cast<unsigned>(sizeof(StorageRequest)), static_cast<unsigned>(sizeof(AppNotification)),
-                  static_cast<unsigned>(sizeof(ReturnMessage)), config::SdMaxOpenFiles, config::UiColorDepth);
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[MEMORY] messages ui=");
+        text.append(static_cast<unsigned>(sizeof(UiRequest)));
+        text.append(" gps=");
+        text.append(static_cast<unsigned>(sizeof(GpsRequest)));
+        text.append(" storage=");
+        text.append(static_cast<unsigned>(sizeof(StorageRequest)));
+        text.append(" notify=");
+        text.append(static_cast<unsigned>(sizeof(AppNotification)));
+        text.append(" return=");
+        text.append(static_cast<unsigned>(sizeof(ReturnMessage)));
+        text.append(" sd_files=");
+        text.append(config::SdMaxOpenFiles);
+        text.append(" frame_bpp=");
+        text.append(config::UiColorDepth);
+    });
     bootChanged();
     if (!publishUiContent()) return false;
+    if (usb_started_) CdcCommandTransport::setActivityHandler(wakeForCdc, this);
     return true;
 }
 
@@ -181,14 +194,17 @@ bool GpsApplication::callUi(UiRequest& request, SyncReturn& result) {
 
 bool GpsApplication::awaitSyncResult(SyncSendResult sent, SyncReturn& result) {
     if (sent != SyncSendResult::AwaitingResult) {
-        Console.printf("[APP] sync send failed: %u\n", static_cast<unsigned>(sent));
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[APP] sync send failed: ");
+            text.append(static_cast<unsigned>(sent));
+        });
         return false;
     }
     for (;;) {
         const auto received = sync_.receiveSyncResult(result, pdMS_TO_TICKS(50));
         if (received == SyncReceiveResult::Returned) return true;
         if (received == SyncReceiveResult::ProtocolError) {
-            Console.println("[APP] mismatched sync return; pending request retained");
+            writeCdcDiagnostic([&](ConsoleText& text) { text.append("[APP] mismatched sync return; pending request retained"); });
         }
         // A timeout ends this receive call, not the accepted synchronous request.
         drainNotifications();
@@ -225,14 +241,24 @@ bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult
     if (target == ScreenId::LivePlace || target == ScreenId::Map || viewingLogPoint(target)) refreshPlace();
     ui_data_dirty_ = data_.revision != sent_revision;
     if (action_id) last_ui_action_ = {action_id, action_result};
-    Console.printf("[APP] screen=%s generation=%lu action=%lu stack_free=%u\n",
-                  target==ScreenId::Menu ? "Menu" : target==ScreenId::Map ? "Map" : target == ScreenId::LivePlace ? "LivePlace" : target == ScreenId::Boot ? "Boot" : target==ScreenId::Logs?"Logs":target==ScreenId::LogPoint?"LogPoint":target==ScreenId::LogProperties?"LogProperties":target==ScreenId::LogStatistics?"LogStatistics":target==ScreenId::GpsLogger?"GpsLogger":"Settings",
-                  static_cast<unsigned long>(generation_), static_cast<unsigned long>(action_id),
-                  static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[APP] screen=");
+        text.append(target==ScreenId::Menu ? "Menu" : target==ScreenId::Map ? "Map" : target == ScreenId::LivePlace ? "LivePlace" : target == ScreenId::Boot ? "Boot" : target==ScreenId::Logs?"Logs":target==ScreenId::LogPoint?"LogPoint":target==ScreenId::LogProperties?"LogProperties":target==ScreenId::LogStatistics?"LogStatistics":target==ScreenId::GpsLogger?"GpsLogger":"Settings");
+        text.append(" generation=");
+        text.append(static_cast<unsigned long>(generation_));
+        text.append(" action=");
+        text.append(static_cast<unsigned long>(action_id));
+        text.append(" stack_free=");
+        text.append(static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    });
     return true;
 }
 
 void GpsApplication::handleNotification(const AppNotification& event) {
+    if (event.kind == MessageKind::CdcActivity) {
+        if (event.source == TaskId::Application) cdc_wake_pending_.store(false);
+        return;
+    }
 
     if(event.source==TaskId::Storage && event.kind==MessageKind::AlarmRegionReady) {
         auto& state=gpsState();
@@ -399,10 +425,19 @@ void GpsApplication::handleNotification(const AppNotification& event) {
         ui_data_dirty_ = true;
         // No nested synchronous UI request here, including during another task's result wait.
         if (old_state != data_.gps.reception)
-            Console.printf("[GPS] %s\n", gpsReceptionName(data_.gps.reception));
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[GPS] ");
+                text.append(gpsReceptionName(data_.gps.reception));
+            });
         if constexpr (config::DetailedDiagnostics) {
-            if (data_.gps.fix.valid) Console.printf("[GPS] FIX LAT=%.6f LON=%.6f sample=%lu\n", data_.gps.fix.latitude,
-                          data_.gps.fix.longitude, static_cast<unsigned long>(data_.gps.sample_seq));
+            if (data_.gps.fix.valid) writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[GPS] FIX LAT=");
+                text.append(LogCoordinate{data_.gps.fix.latitude});
+                text.append(" LON=");
+                text.append(LogCoordinate{data_.gps.fix.longitude});
+                text.append(" sample=");
+                text.append(static_cast<unsigned long>(data_.gps.sample_seq));
+            });
         }
     }
 }
@@ -558,7 +593,7 @@ void GpsApplication::readUiContent() {
             if(callTask(TaskId::Storage,storage_.inbox(),request,saved) && saved.status==OperationStatus::Ok) {
                 applyStorage(saved.storage);
             } else if(mode_started_)notifyError("CLOCK PRESET NOT SAVED");
-            else Console.println("[CLOCK] preset not saved");
+            else writeCdcDiagnostic([&](ConsoleText& text) { text.append("[CLOCK] preset not saved"); });
         }
         if(!accepted)notifyError("INVALID TIME");
         finishUiAction(action.action_id,accepted);
@@ -569,7 +604,7 @@ void GpsApplication::readUiContent() {
         if (allowed) {
             data_.boot.maintenance = true;
             bootChanged();
-            Console.println("[BOOT] maintenance requested; automatic GPS/GIS startup disabled");
+            writeCdcDiagnostic([&](ConsoleText& text) { text.append("[BOOT] maintenance requested; automatic GPS/GIS startup disabled"); });
         } else message("STOP LOGGER FIRST");
         finishUiAction(action.action_id,allowed);
         if (allowed && mode_started_) enterMaintenance();
@@ -875,7 +910,10 @@ void GpsApplication::processPlace() {
         state.place_flow_.completed(request.token,request.screen_generation,generation_);
         if(publish) {
             applyPlaceState(data_,place,has_text);
-            if constexpr (config::DetailedDiagnostics) Console.printf("[APP] place state=%s\n",placeStateName(place.state));
+            if constexpr (config::DetailedDiagnostics) writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[APP] place state=");
+                text.append(placeStateName(place.state));
+            });
         } else if(committed || (accepted && datasetInactive(data_.dataset.state))) {
             refreshPlace();
         } else state.place_flow_.refresh();
@@ -900,7 +938,7 @@ void GpsApplication::initializeGps() {
         data_.gps.reception = GpsReception::Unavailable;
         ++data_.revision;
         ui_data_dirty_ = true;
-        Console.println("[APP] GPS initialization failed; UI remains available");
+        writeCdcDiagnostic([&](ConsoleText& text) { text.append("[APP] GPS initialization failed; UI remains available"); });
         data_.boot.set(BootItem::GPS, BootCheckState::Failed, "UART ERR");
     } else {
         applyGpsSnapshot(data_.gps, result.gps);
@@ -921,7 +959,7 @@ void GpsApplication::enterMaintenance() {
             data_.boot.set(BootItem::Dataset, BootCheckState::Warning, "SKIPPED");
     }
     bootChanged();
-    if (setScreen(ScreenId::Settings)) Console.println("[BOOT] maintenance settings ready; automatic GPS logging/GIS disabled");
+    if (setScreen(ScreenId::Settings)) writeCdcDiagnostic([&](ConsoleText& text) { text.append("[BOOT] maintenance settings ready; automatic GPS logging/GIS disabled"); });
 }
 
 void GpsApplication::advanceClockStartup() {
@@ -1003,8 +1041,13 @@ void GpsApplication::advanceBoot() {
         gpsState().boot_completed_at_ = taskTimeMs();
         bootChanged();
         for (unsigned i = 0; i < BootStatus::Count; ++i)
-            Console.printf("[BOOT] %s: %s\n", bootItemName(i), data_.boot.checks[i].detail);
-        Console.println(data_.boot.hasIssues() ? "[BOOT] Ready with warnings" : "[BOOT] Ready");
+            writeCdcDiagnostic([&](ConsoleText& text) {
+                text.append("[BOOT] ");
+                text.append(bootItemName(i));
+                text.append(": ");
+                text.append(data_.boot.checks[i].detail);
+            });
+        writeCdcDiagnostic([&](ConsoleText& text) { text.append(data_.boot.hasIssues() ? "[BOOT] Ready with warnings" : "[BOOT] Ready"); });
     }
 }
 
@@ -1047,7 +1090,10 @@ bool GpsApplication::appendPendingLog() {
     const auto error = storage_.tryAppendLog(recorder.pendingRecord(), snapshot);
     if (applyLogSnapshot(data_.storage.log, snapshot)) { ++data_.revision; ui_data_dirty_ = true; }
     data_.storage.log_result = error == LogError::None ? snapshot.error : error;
-    if (error != LogError::None) { message(logErrorName(error)); return false; }
+    if (error != LogError::None) {
+        if (!gpsState().dataset_applying_) message(logErrorName(error));
+        return false;
+    }
     recorder.accepted(data_.recording, taskTimeMs());
     ++data_.revision; ui_data_dirty_ = true;
     return true;
@@ -1121,9 +1167,16 @@ void GpsApplication::processLog() {
     recorder.completeControl(data_.recording, ok, data_.gps.sample_seq, taskTimeMs());
     ++data_.revision; ui_data_dirty_ = true;
     finishUiAction(control.id, ok);
-    Console.printf("[APP] logger state=%u accepted=%lu saved=%lu dropped=%lu\n", static_cast<unsigned>(data_.recording.state),
-                  static_cast<unsigned long>(data_.storage.log.accepted), static_cast<unsigned long>(data_.storage.log.saved),
-                  static_cast<unsigned long>(data_.recording.dropped));
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[APP] logger state=");
+        text.append(static_cast<unsigned>(data_.recording.state));
+        text.append(" accepted=");
+        text.append(static_cast<unsigned long>(data_.storage.log.accepted));
+        text.append(" saved=");
+        text.append(static_cast<unsigned long>(data_.storage.log.saved));
+        text.append(" dropped=");
+        text.append(static_cast<unsigned long>(data_.recording.dropped));
+    });
 }
 
 void GpsApplication::saveScreenshot() {
@@ -1134,7 +1187,7 @@ void GpsApplication::saveScreenshot() {
         output.result = ScreenshotResult::NoCard;
     else if (data_.storage.card_state != CardState::Mounted || !storage_started_)
         output.result = ScreenshotResult::CardUnavailable;
-    else if (storage_operation_id_ || gpsState().dataset_waiting_ ||
+    else if (storage_operation_id_ || remoteDatasetActive() || gpsState().dataset_waiting_ ||
              (data_.hasBrowse() && data_.browse().export_job.phase == ExportPhase::Running))
         output.result = ScreenshotResult::Busy;
     else {
@@ -1168,6 +1221,7 @@ void GpsApplication::runOnce() {
     processAlarm();
     updateLogElapsed();
     processLog();
+    serviceCdc(taskTimeMs());
     if (ui_changed_) {
         readUiContent();
         return;
@@ -1219,6 +1273,8 @@ void GpsApplication::runOnce() {
     if(clock_acquire_pending_ &&
        (wait==portMAX_DELAY || wait>pdMS_TO_TICKS(100)))wait=pdMS_TO_TICKS(100);
     if(browse_cancel_ || browse_release_generation_ || (screenResources().hasLogs() && screenResources().logs().need && !browse_waiting_)) { if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(50)) wait=pdMS_TO_TICKS(50); }
+    if ((cdc_file_borrowed_ || cdc_commands_.sending() || CdcCommandTransport::system().inputPending()) &&
+        (wait == portMAX_DELAY || wait > pdMS_TO_TICKS(10))) wait = pdMS_TO_TICKS(10);
     if (notifications_.receive(event, wait)) handleNotification(event);
 }
 

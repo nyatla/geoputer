@@ -1,3 +1,4 @@
+#include "task/ui/SerialUiTest.h"
 #include <HardwareSerial.h>
 #include "apps/usb/UsbApplication.h"
 #include "apps/wifi/WifiApplication.h"
@@ -98,6 +99,11 @@ bool ModeClockGate::poll(){return false;}
 void UsbUiTask::run(){}void UsbStorageTask::run(){}void UsbStorageTask::sdBegin(){}void UsbStorageTask::sdEnd(){}
 void WifiUiTask::run(){}void WifiStorageTask::run(){}void WifiStorageTask::sdBegin(){}void WifiStorageTask::sdEnd(){}
 }
+static_assert(!geoputer::SerialUiTest::supports(geoputer::BootMode::GpsLogger));
+static_assert(geoputer::SerialUiTest::supports(geoputer::BootMode::WifiManagement));
+static_assert(!geoputer::SerialUiTest::supports(geoputer::BootMode::BleRemote));
+static_assert(!geoputer::SerialUiTest::supports(geoputer::BootMode::UsbStorage));
+
 int main(){hostQueueHook=route;
  {
   UsbApplication app(frame,Serial1);usb=&app;checkGpsClockActions(app);usb=nullptr;

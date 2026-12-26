@@ -6,7 +6,7 @@
 #include "WifiPortal.h"
 #include "../BootMode.h"
 #include "../BuildInfo.h"
-#include "../utils/Console.h"
+#include "../utils/CdcDiagnostic.h"
 #include <esp_system.h>
 #include <esp_heap_caps.h>
 #include <lwip/sockets.h>
@@ -70,8 +70,18 @@ bool WifiService::begin(uint8_t drive,bool mounted,StorageObserver* observer,Cha
     server_.begin();started_=true;
     portal_dns_=openPortalDns(ap_ip);
     phase(WifiPhase::Ready,true);
-    Console.printf("[WIFI] AP ready ssid=%s url=%s SD=%u heap=%u portal=%u\n",
-        view_.ssid,view_.url,mounted_,ESP.getFreeHeap(),portal_dns_>=0);
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[WIFI] AP ready ssid=");
+        text.append(view_.ssid);
+        text.append(" url=");
+        text.append(view_.url);
+        text.append(" SD=");
+        text.append(mounted_);
+        text.append(" heap=");
+        text.append(ESP.getFreeHeap());
+        text.append(" portal=");
+        text.append(portal_dns_>=0);
+    });
     return true;
 }
 void WifiService::servicePortalDns() {
@@ -94,10 +104,22 @@ void WifiService::phase(WifiPhase state,bool force) {
 }
 void WifiService::step() {
     if(!startup_reported_ && millis()-error_reported_at_>=5000) {
-        const auto written=Console.printf("[WIFI] startup=%s phase=%s heap_before=%lu largest_before=%lu heap_now=%u largest_now=%u stack_free=%u\n",
-            view_.error==WifiError::None?"OK":wifiErrorName(view_.error),wifiPhaseName(view_.phase),
-            static_cast<unsigned long>(init_heap_),static_cast<unsigned long>(init_largest_),ESP.getFreeHeap(),
-            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),uxTaskGetStackHighWaterMark(nullptr));
+        const auto written=writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[WIFI] startup=");
+            text.append(view_.error==WifiError::None?"OK":wifiErrorName(view_.error));
+            text.append(" phase=");
+            text.append(wifiPhaseName(view_.phase));
+            text.append(" heap_before=");
+            text.append(static_cast<unsigned long>(init_heap_));
+            text.append(" largest_before=");
+            text.append(static_cast<unsigned long>(init_largest_));
+            text.append(" heap_now=");
+            text.append(ESP.getFreeHeap());
+            text.append(" largest_now=");
+            text.append(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+            text.append(" stack_free=");
+            text.append(uxTaskGetStackHighWaterMark(nullptr));
+        });
         startup_reported_=written>0;error_reported_at_=millis();
     }
     if(view_.restart_ready)return;

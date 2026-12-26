@@ -9,5 +9,5 @@ with tempfile.TemporaryDirectory(prefix='geoputer-gps-control-') as d:
         '-I'+str(r/'tests/support'),'-I'+str(r/'application'),
         *[str(r/p) for p in ['tests/gps_control_tests.cpp','application/task/gps/GpsTask.cpp',
            'application/task/gps/GpsReceiver.cpp','application/task/gps/NmeaParser.cpp',
-           'application/utils/SystemClock.cpp']],'-o',str(binary)],check=True,timeout=120)
+           'application/utils/SystemClock.cpp','application/utils/ConsoleText.cpp']],'-o',str(binary)],check=True,timeout=120)
     subprocess.run([str(binary)],check=True,timeout=15)

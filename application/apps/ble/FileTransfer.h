@@ -2,6 +2,9 @@
 
 #include "FileTransferService.h"
 #include <variant>
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+#include "../common/CommandJsonWriter.h"
+#endif
 
 namespace geoputer { class BleRecorder; }
 
@@ -11,6 +14,10 @@ class FileTransfer {
 public:
     void poll(FileTransferService& service, BleRecorder& storage, uint8_t* bytes,
               bool nus_busy, int8_t utc_offset_hours, uint32_t now);
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    bool hasDiagnostics() const { return timing_.ready; }
+    void writeDiagnostics(CommandJsonWriter& json) const;
+#endif
     bool storageBusy() const { return owns_storage_ || pending_ != Pending::None; }
     bool sending() const { return frame_size_ || read_left_ || pending_ != Pending::None; }
     bool readingFile() const { return owns_storage_ && (pending_ == Pending::Read || after_send_ == AfterSend::Read || uploading_); }
@@ -35,7 +42,7 @@ private:
 #ifdef GEOPUTER_FILE_TRANSFER_TIMING
     struct ReadTiming {
         uint32_t start_ms = 0, storage_start_ms = 0, client_start_ms = 0;
-        uint32_t first_ms = 0, storage_ms = 0, client_ms = 0;
+        uint32_t first_ms = 0, storage_ms = 0, client_ms = 0, duration_ms = 0;
         uint32_t bytes = 0, notifications = 0, rejected = 0;
         uint32_t initial_length = 0, next_count = 0, next_min = 0, next_max = 0;
         uint32_t fills = 0;
@@ -44,9 +51,9 @@ private:
         uint32_t poll_max_us = 0, reply_max_us = 0, cache_hits = 0;
         uint16_t mtu = 0, first_interval = 0, last_interval = 0;
         bool cache_reply = false;
-        bool active = false, complete = false;
+        bool active = false, complete = false, ready = false;
     } timing_;
-    void reportReadTiming();
+    void finishReadTiming(bool waiting_for_read);
 #endif
 
     // A file stream and a directory entry never share the same transfer.

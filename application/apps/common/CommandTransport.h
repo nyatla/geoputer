@@ -1,0 +1,26 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace geoputer {
+
+class CommandTransport {
+public:
+    using Session = uint32_t;
+    virtual ~CommandTransport() = default;
+
+    // Zero means the stream is unavailable. A new stream has a new session ID.
+    virtual Session session() = 0;
+    virtual size_t read(Session session, uint8_t* bytes, size_t capacity) = 0;
+    // Nonblocking. The caller retains unsent bytes after a partial write.
+    virtual uint16_t maxWriteSize(Session session) = 0;
+    virtual size_t write(Session session, const uint8_t* bytes, size_t size) = 0;
+    virtual size_t writeBuffered(Session session, const uint8_t* bytes, size_t size) {
+        return write(session, bytes, size);
+    }
+    virtual void flush(Session) {}
+    virtual void close(Session session) = 0;
+};
+
+} // namespace geoputer

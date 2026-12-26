@@ -7,15 +7,20 @@ from tempfile import TemporaryDirectory
 
 root = Path(__file__).resolve().parents[1]
 ble = root / "application/apps/ble"
+flags = ["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic",
+         "-fsanitize=undefined", "-fno-sanitize-recover=all"]
+includes = ["-I", str(root / "tests/support"), "-I", str(root / "application")]
+sources = [str(ble / "NusRequestParser.cpp"), str(ble / "NusRequests.cpp")]
 with TemporaryDirectory(prefix="geoputer-nus-") as directory:
     output = Path(directory) / "test"
-    subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                    "-fsanitize=undefined", "-fno-sanitize-recover=all", "-I", str(root / "tests/support"),
-                    "-I", str(root / "application"),
-                    str(root / "tests/nus_requests_tests.cpp"),
-                    str(ble / "NusRequestParser.cpp"), str(ble / "NusRequests.cpp"), "-o", str(output)],
+    subprocess.run([*flags, *includes, str(root / "tests/nus_requests_tests.cpp"), *sources, "-o", str(output)],
                    check=True, timeout=60)
     wire = subprocess.check_output([str(output)], text=True, timeout=10)
+    link = Path(directory) / "link"
+    subprocess.run([*flags, "-I", str(root / "tests/support/nus-link"), *includes,
+                    str(root / "tests/nus_link_tests.cpp"), *sources, str(ble / "NusService.cpp"), "-o", str(link)],
+                   check=True, timeout=60)
+    subprocess.run([str(link)], check=True, timeout=10)
 
 messages = {}
 for line in wire.splitlines():
@@ -77,6 +82,7 @@ assert one("unsub_twice")["result"]["unsubscribed"] is False
 assert one("unsub_unknown")["error"]["data"]["reason"] == "invalid_params"
 assert one("subscribe_again")["result"]["subscription"] == 2
 assert not messages["disconnect"] and not messages["reconnect"] and not messages["oversize"]
+assert not messages["waiting_for_lf"] and not messages["revoked_before_execute"]
 assert one("log_unavailable")["error"]["data"]["reason"] == "unavailable"
 assert "logger" in one("logger_capability")["result"]["capabilities"]
 assert one("log_sub")["result"]["state"]["logger"]["state"] == "stopped"
@@ -91,7 +97,7 @@ assert one("log_closed")["result"]["state"]["logger"]["state"] == "stopped"
 assert one("log_stale_restart")["error"]["data"]["reason"] == "stale_state"
 print("PASS: NUS commands, state snapshots, single subscription, fragmentation, overflow and disconnect")
 
-assert one("browse_capability")["result"]["major"] == 4 and one("browse_capability")["result"]["minor"] == 2
+assert one("browse_capability")["result"]["major"] == 4 and one("browse_capability")["result"]["minor"] == 3
 assert {"log_points", "log_records", "files_read"} <= set(one("browse_capability")["result"]["capabilities"])
 assert one("browse_capability")["result"]["limits"]["entries"] == 3
 assert one("invalid_limit")["error"]["data"]["reason"] == "invalid_params"
@@ -260,7 +266,7 @@ assert not messages["geo_names_resume_wait"] and not messages["geo_names_old_com
 item, complete, next_request = messages["geo_names_reconnected"]
 assert item["params"] == {"index": 0, "place": place_item}
 assert complete["id"] == 61 and complete["result"]["count"] == 1
-assert next_request["id"] is None and next_request["result"]["minor"] == 2
+assert next_request["id"] is None and next_request["result"]["minor"] == 3
 print("PASS: Wordbook lookup by region, batch order, stale map, missing region and reconnect")
 
 assert not messages["log_info_pending"] and not messages["log_record_pending"]
@@ -281,7 +287,19 @@ assert "files_write" in one("manage_capability")["result"]["capabilities"]
 assert one("manage_list")["result"]["files"][0]["id"] == "/geoputer/dataset/new-map"
 assert one("manage_list")["result"]["files"][0]["directory"]
 assert one("manage_busy")["error"]["data"]["reason"] == "busy"
-assert one("manage_write")["result"] == {"offset": 3, "complete": False}
+assert not messages["manage_busy_partial"] and not messages["manage_write_partial"]
+assert messages["manage_busy"][1]["result"]["minor"] == 3
+assert one("manage_format")["error"]["data"]["reason"] == "unsupported"
+assert messages["manage_format"][1]["result"]["minor"] == 3
+for label in ("manage_legacy", "manage_oversize", "manage_past_total", "manage_missing_data"):
+    assert one(label)["error"]["code"] == -32602, label
+assert one("manage_write")["result"] == {"offset": 4, "complete": False}
+assert one("manage_write_final")["result"] == {"offset": 8, "complete": True}
+assert one("manage_empty")["result"] == {"offset": 0, "complete": True}
+assert one("manage_max")["result"] == {"offset": 2048, "complete": True}
+assert not messages["manage_stall_partial"] and not messages["manage_stall"]
+assert not messages["manage_unknown_framing"]
+assert one("manage_reconnect")["result"]["minor"] == 3
 assert one("manage_cancel")["result"]["ok"]
 assert one("manage_protected")["error"]["data"]["reason"] == "read_only"
-print("PASS: canonical paths, upload data and cancellation, protected mutation errors")
+print("PASS: binary upload framing, limits, cancellation, reconnect and protected paths")

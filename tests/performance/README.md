@@ -10,6 +10,8 @@
 
 `prepare_log_statistics_benchmark.py`はログ統計の専用試験である。`summarize_*.py`は保存済みログを集計する。`ScaledBoundaryPrototype.h`は高解像度境界抽出の独立した試験オラクルとしてのみ保持する。
 
+現行の計測版は、CDCの `debug` 通知の `data.text` に計測行を出力する。採取したJSON行から `data.text` を取り出すと、計測マーカーと値を従来の書式で読める。
+
 ## 過去の記録
 
 旧RAM索引・Factory・自己確保Reader・旧展開処理との比較用ソースと準備スクリプトは廃止した。実測ログ・CSV・報告書は`doc/dev/検証/`に履歴として残す。過去のコマンドは当時の実装に対する記録であり、現行ソースの実行手順ではない。

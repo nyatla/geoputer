@@ -14,7 +14,7 @@ public:
  void render(class PanelRenderer& renderer, const StartupDisplay& startup);
 protected:void run() override;
 private:
- template<class T>friend void panelUiLoop(T&,BootMode);
+ template<BootMode Mode,class T>friend void panelUiLoop(T&);
  Channels::Events& events_;Channels::Results& results_;
  UiFrameBuffer& frame_buffer_;WifiUiModel model_;
  Channels::Returned reply_{};bool reply_pending_=false;uint32_t notified_=0;

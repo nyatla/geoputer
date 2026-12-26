@@ -4,6 +4,7 @@
 #include "../../utils/Task.h"
 #include "GpsUiModel.h"
 #include "UiFrameBuffer.h"
+#include "UiCdcExchange.h"
 #include "../../hardware/AudioOutput.h"
 
 namespace geoputer {
@@ -14,6 +15,7 @@ public:
         : notifications_(notifications), results_(results), frame_buffer_(frame) {}
 
     UiFrameBuffer& frameBuffer() { return frame_buffer_; }
+    UiCdcExchange& cdcExchange() { return cdc_exchange_; }
     void setPowerMode(BootMode mode){power_manager_.configure(power::Level::None,mode);}
 
 protected:
@@ -28,6 +30,7 @@ private:
     Queue<ReturnMessage, 1>& results_;
     UiFrameBuffer& frame_buffer_;
     GpsUiModel model_;
+    UiCdcExchange cdc_exchange_;
     power::PowerManager power_manager_;
     AudioOutput audio_;
     ReturnMessage pending_return_{};

@@ -27,6 +27,8 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory tools/web
 
 コマンドの試験はNUS API 4に対応します。仕様書のJSON例を生電文欄で使う場合は、1行にまとめて入力してください。 [コマンド一覧](../../doc/BLE/controller-api/README.md)
 
+API 4.3の `fs.write` にはJSONに続くバイナリ電文が必要です。JavaScriptからは `NusClient.writeFileChunk(id, { path, offset, total }, bytes)` に `Uint8Array` を渡せます。各区間の応答で返る `offset` を次の区間に使います。 [ファイル書込み仕様](../../doc/BLE/controller-api/fs.write.md)
+
 [NUS テスト](nus.html)の「接続して確認」は、NUSのUUIDまたは名前 `Geoputer` で探索し、`optionalServices` を NUS → LNS の順で指定します。GATT接続後は操作を待ちます。本体に表示された6桁のPINを入力し、「NUSを開く」を押すと、同じ接続でNUSを取得・購読して `sys.info` を送ります。成功すると「NUS応答を確認」が表示されます。
 
 「JSONを保存」で、接続の各段階、エラー、送受信電文を時刻付きで保存できます。GPSを含む電文を試した場合は座標も含まれます。

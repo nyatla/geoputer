@@ -10,8 +10,9 @@ class StorageLogSession {
 public:
     enum class FlushResult { Idle, Saved, Failed };
 
-    explicit StorageLogSession(StorageObserver* observer = nullptr)
-        : writer_(config::LogDirectory, observer) {}
+    explicit StorageLogSession(StorageObserver* observer = nullptr,
+                               std::string_view directory = config::LogDirectory)
+        : writer_(directory, observer) {}
 
     LogWriter& writer() { return writer_; }
     const LogWriter& writer() const { return writer_; }

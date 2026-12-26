@@ -1,4 +1,4 @@
-#include "../../utils/Console.h"
+#include "../../utils/CdcDiagnostic.h"
 #include "GpsTask.h"
 #include "../../utils/SyncClient.h"
 #include "../../utils/SystemClock.h"
@@ -16,7 +16,10 @@ void GpsTask::startReceiver() {
         receiver_.begin(taskTimeMs());
     }
     startup_rx_.store(ready_ ? StartupGps::UartReady : StartupGps::Error, std::memory_order_relaxed);
-    Console.printf("[GPS] UART %s\n", ready_ ? "ready" : "failed");
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[GPS] UART ");
+        text.append(ready_ ? "ready" : "failed");
+    });
 }
 
 void GpsTask::handle(const GpsRequest& request) {
@@ -111,11 +114,18 @@ void GpsTask::run() {
             else receiver_.notificationSent();
             if (config::DetailedDiagnostics && now - diagnostic_at >= 5000) {
                 diagnostic_at = now;
-                Console.printf("[GPS] RX=%lu NMEA=%lu rejected=%lu coalesced=%lu state=%s\n",
-                              static_cast<unsigned long>(received_bytes),
-                              static_cast<unsigned long>(receiver_.receivedSentences()),
-                              static_cast<unsigned long>(receiver_.rejectedSentences()),
-                              static_cast<unsigned long>(coalesced_), gpsReceptionName(receiver_.snapshot().reception));
+                writeCdcDiagnostic([&](ConsoleText& text) {
+                    text.append("[GPS] RX=");
+                    text.append(static_cast<unsigned long>(received_bytes));
+                    text.append(" NMEA=");
+                    text.append(static_cast<unsigned long>(receiver_.receivedSentences()));
+                    text.append(" rejected=");
+                    text.append(static_cast<unsigned long>(receiver_.rejectedSentences()));
+                    text.append(" coalesced=");
+                    text.append(static_cast<unsigned long>(coalesced_));
+                    text.append(" state=");
+                    text.append(gpsReceptionName(receiver_.snapshot().reception));
+                });
             }
         }
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(20));

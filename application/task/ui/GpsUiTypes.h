@@ -15,6 +15,11 @@ namespace geoputer {
 
 inline bool isLogBrowser(ScreenId screen) { return screen==ScreenId::Logs || screen==ScreenId::LogPoint || screen==ScreenId::LogProperties || screen==ScreenId::LogStatistics || screen==ScreenId::LogExport; }
 
+inline constexpr bool remoteDatasetScreen(ScreenId screen) {
+    return screen == ScreenId::LivePlace || screen == ScreenId::Map ||
+           screen == ScreenId::GpsLogger || screen == ScreenId::Menu;
+}
+
 enum class ActionKind : uint8_t { None, ChangeScreen, SaveSettings, ResetSettings, Storage, Sleep, Wake, Logging, Browse, Dataset, Maintenance, RestartLogger, RestartSystem, SaveBootMode, SaveBlePhy, MapScale, PreviewAlarm, BootSetup, SetClock, AcquireGpsClock, CancelGpsClock, BootClock };
 enum class BrowseAction : uint8_t { OpenFile, Older, Newer, Reload, Point, Delete, Playback, PausePlayback, OpenPoint, Text, Map, Statistics, Recalculate, ReplayFaster, ReplaySlower, ReplayForward, ReplayReverse, Export, StartExport };
 enum class SettingsPage : uint8_t { Root, Operation, Storage, Reset, Licenses, DatasetList, DatasetChoice, DatasetDetail, About, DatasetIndex, DatasetCache, System, Alarm, Clock };

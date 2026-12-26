@@ -1,11 +1,14 @@
 #include "BleApplication.h"
 
 #include <Arduino.h>
-#include "../../utils/Console.h"
+#include "../../utils/CdcDiagnostic.h"
 #include "../../utils/SystemClock.h"
 #include "../../BootStatus.h"
 
 namespace geoputer {
+namespace {
+constexpr uint32_t CdcDiagnosticsPeriodMs = 5000;
+}
 
 bool BleApplication::beginClock() {
     if (!clock_.begin()) return false;
@@ -73,10 +76,20 @@ bool BleApplication::beginMode() {
     data_.bonds = stack_.bonds();
     dirty_ = true;
     if constexpr (config::DetailedDiagnostics) {
-        Console.printf("[BLE] init=%s heap_before=%u heap=%u min=%u largest=%u\n",
-                       started ? "OK" : "ERROR", before, ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+        writeCdcDiagnostic([&](ConsoleText& text) {
+            text.append("[BLE] init=");
+            text.append(started ? "OK" : "ERROR");
+            text.append(" heap_before=");
+            text.append(before);
+            text.append(" heap=");
+            text.append(ESP.getFreeHeap());
+            text.append(" min=");
+            text.append(ESP.getMinFreeHeap());
+            text.append(" largest=");
+            text.append(ESP.getMaxAllocHeap());
+        });
     } else if (!started) {
-        Console.println("[BLE] init=ERROR");
+        writeCdcDiagnostic([&](ConsoleText& text) { text.append("[BLE] init=ERROR"); });
     }
     // Keep the local UI usable if BLE fails, including the operation to exit the mode.
     return true;
@@ -219,12 +232,86 @@ void BleApplication::updateConnectionView(const ble::BleStack::State& connection
                  connection.generation, connection.pairing_seconds, connection.disconnecting, connection.pairing_timed_out};
         if (peer_changed) data_.bonds = stack_.bonds();
         dirty_ = true;
-        if constexpr (config::DetailedDiagnostics) {
-            if (peer_changed)
-                Console.printf("[BLE] phase=%u subscribed=%u gps=%s heap=%u min=%u largest=%u\n",
-                               static_cast<unsigned>(state.phase), subscribed, gpsReceptionName(reception),
-                               ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
-        }
+    }
+}
+
+void BleApplication::sendDiagnostics() {
+    using Flags = ble::BleStack::Diagnostics;
+    const auto values = stack_.diagnostics();
+    const auto send = [](const auto& text) {
+        return CdcCommandTransport::system().sendDebug(text);
+    };
+    if (values.valid & Flags::Security) {
+        if (!send([&](auto& json) {
+            json.textField("[BLE] security request failed: ", values.security_error);
+        })) return;
+    }
+    if (values.valid & Flags::PhyRequest) {
+        if (!send([&](auto& json) {
+            json.textField("[BLE] PHY request tx=2 rx=2 accepted=", unsigned(values.phy_accepted));
+        })) return;
+    }
+#if GEOPUTER_DIAGNOSTICS
+    const auto& state = data_.ble;
+    const auto heap = ESP.getFreeHeap();
+    const auto minimum = ESP.getMinFreeHeap();
+    const auto largest = ESP.getMaxAllocHeap();
+    if (!send([&](auto& json) {
+        json.textField("[BLE] phase=", unsigned(state.phase));
+        json.textField(" subscribed=", unsigned(state.subscribed));
+        json.textPart(" gps=");
+        json.textPart(gpsReceptionName(state.gps));
+        json.textField(" heap=", heap);
+        json.textField(" min=", minimum);
+        json.textField(" largest=", largest);
+    })) return;
+    if (values.valid & Flags::Disconnect) {
+        if (!send([&](auto& json) {
+            json.textField("[BLE] disconnect reason=0x", values.disconnect_reason, 16);
+            json.textField(" phy_requested=", unsigned(values.phy_requested));
+        })) return;
+    }
+    if (values.valid & Flags::Phy) {
+        if (!send([&](auto& json) {
+            json.textField("[BLE] PHY tx=", values.tx_phy);
+            json.textField(" rx=", values.rx_phy);
+        })) return;
+    }
+#endif
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+    if (values.valid & Flags::IntervalRequest) {
+        if (!send([&](auto& json) {
+            json.textField("[BLE INTERVAL] requested_us=", unsigned(values.interval_min) * 1250);
+            json.textField(" max_us=", unsigned(values.interval_max) * 1250);
+            json.textField(" rc=", values.interval_result);
+        })) return;
+    }
+    if (values.valid & Flags::Interval) {
+        if (!send([&](auto& json) {
+            json.textField("[BLE INTERVAL] actual_us=", unsigned(values.interval) * 1250);
+            json.textField(" latency=", values.latency);
+            json.textField(" timeout_ms=", unsigned(values.timeout) * 10);
+        })) return;
+    }
+    if (file_transfer_.hasDiagnostics()) {
+        send([&](auto& json) { file_transfer_.writeDiagnostics(json); });
+    }
+#endif
+}
+
+void BleApplication::serviceCdc(uint32_t now) {
+    auto& ui = ui_.cdcExchange();
+    if (!ui.ready()) return;
+    auto& cdc = CdcCommandTransport::system();
+    cdc.startCommands();
+    cdc_commands_.poll(cdc, ui, now, true);
+    cdc_commands_.finish(cdc, ui, ui_.frameBuffer(), now);
+    const auto session = cdc.currentSession();
+    if (session && !cdc_commands_.sending() &&
+        (session != diagnostics_session_ || now - diagnostics_at_ >= CdcDiagnosticsPeriodMs)) {
+        diagnostics_session_ = session;
+        diagnostics_at_ = now;
+        sendDiagnostics();
     }
 }
 
@@ -282,10 +369,14 @@ void BleApplication::runOnce() {
                 // Allow the queued final notification to leave before stopping BLE.
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
-        }, recorder_.available(), file_transfer_.storageBusy(), recorder_.available()});
+        }, recorder_.available(), file_transfer_.storageBusy(), recorder_.available(),
+        [](void* owner, CommandTransport::Session session) {
+            return static_cast<BleApplication*>(owner)->nus_.linkInfo(session);
+        }});
     stack_.serviceFileInterval(file_transfer_.readingFile() || requests_.readingFile(),taskTimeMs());
     const bool transferring = requests_.transferring() || requests_.readingFile() || file_transfer_.storageBusy() || file_transfer_.sending();
-    serviceUi(transferring ? 1 : pdMS_TO_TICKS(25));
+    serviceCdc(taskTimeMs());
+    serviceUi(transferring || cdc_commands_.sending() ? 1 : pdMS_TO_TICKS(25));
     if (restart_) {
         stack_.stop();
         vTaskDelay(pdMS_TO_TICKS(100));

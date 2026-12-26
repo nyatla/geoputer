@@ -3,6 +3,7 @@
 #include <cstring>
 #include "task/storage/dataset/DatasetIndex.h"
 #include "task/storage/ReadFile.h"
+#include "task/storage/log/StorageLogSession.h"
 #include "task/storage/galuchat/DiskIndexedMapReader.h"
 #include <array>
 #include <algorithm>
@@ -243,6 +244,53 @@ static void testBorrowedIndex(const fs::path& directory,const fs::path& map,cons
               "borrowed IO/publish failure releases both buffers and preserves the published index");
     }
     check(borrowed.rebuild(root,metadata)==DatasetError::None && !work.inUse() && !files.inUse(),"same workspace recovers after failure");
+    // A failed log sync while both index files are open keeps its batch available
+    // for a retry on the same handle, while generation and comparison continue.
+    struct InterleavedLog {
+        ReadFileSlots& files;
+        StorageLogSession& session;
+        unsigned attempts = 0;
+        static void checkpoint(void* context) {
+            auto& self = *static_cast<InterleavedLog*>(context);
+            if (!self.files.primary().inUse() || !self.files.secondary().inUse() || self.attempts == 2) return;
+            const auto log = self.session.writer().snapshot();
+            if (self.attempts++ == 0) {
+                fault = Fault::Sync;
+                check(self.session.flush(log, 100, 1000, true) == StorageLogSession::FlushResult::Failed &&
+                      self.session.writer().snapshot().buffered == 32 && fault == Fault::None,
+                      "failed log sync retains its batch with both index FILs owned");
+                check(self.session.flush(log, 101, 1000, true) == StorageLogSession::FlushResult::Idle,
+                      "interleaved log flush retains retry backoff");
+            } else {
+                check(self.session.flush(log, 5100, 1000, true) == StorageLogSession::FlushResult::Saved &&
+                      self.session.writer().snapshot().saved == 32,
+                      "interleaved retry saves the same batch");
+            }
+        }
+    };
+    const auto log_directory = (dir/"logs").string();
+    StorageLogSession session(nullptr, log_directory);
+    auto& writer = session.writer();
+    LogCommand point{};
+    point.session_id = 42;
+    point.fix.valid = true;
+    point.fix.utc_epoch_ms = 1767225600000ULL;
+    check(writer.open(point.session_id, point.fix.utc_epoch_ms) == LogError::None, "open interleaved log");
+    for (unsigned n = 1; n <= 32; ++n) {
+        point.sample_seq = n;
+        check(writer.append(point, n) == LogError::None, "buffer interleaved log point");
+    }
+    InterleavedLog interleaved{files, session};
+    work.setIoCheckpoint(InterleavedLog::checkpoint, &interleaved);
+    fs::remove(path);
+    check(borrowed.apply(root,metadata,[](void*){return true;},nullptr)==DatasetError::None &&
+          interleaved.attempts == 2 && read(path) == expected && !work.inUse() && !files.inUse(),
+          "dataset Apply regenerates and verifies unchanged while the log uses its separate file");
+    const auto log_path = std::string(writer.path().view());
+    check(writer.requestFlush(point.session_id,32,true)==LogError::None && writer.flush(5101) &&
+          fs::file_size(log_path) == LogHeaderBytes + 32*LogRecordBytes,
+          "interleaved retry leaves no duplicate records");
+    work.setIoCheckpoint(nullptr, nullptr);
     std::cout<<"Borrowed index: identical bytes, no 4KiB/origin heap, apply/verify/rebuild and failure recovery passed\n";
 }
 static void testAllLanguageHeap(const fs::path& directory,const fs::path& map,const fs::path& book) {

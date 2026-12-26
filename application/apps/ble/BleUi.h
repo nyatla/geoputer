@@ -8,6 +8,7 @@
 #include "../../task/gps/GpsTypes.h"
 #include "../../task/ui/GpsUiTypes.h"
 #include "../../task/ui/UiFrameBuffer.h"
+#include "../../task/ui/UiCdcExchange.h"
 #include "../../utils/Task.h"
 
 namespace geoputer {
@@ -150,17 +151,19 @@ public:
     BleUiTask(Channels::Events& events, Channels::Results& results, UiFrameBuffer& frame) : events_(events), results_(results), frame_buffer_(frame) {}
     void handle(const Channels::UiRequest& request, bool ready);
     UiFrameBuffer& frameBuffer() { return frame_buffer_; }
+    UiCdcExchange& cdcExchange() { return cdc_exchange_; }
     BatteryStatus batterySample() { return model_.batterySample(); }
     void notify();
     void render(class PanelRenderer& renderer, const StartupDisplay& startup);
 protected:
     void run() override;
 private:
-    template<class T> friend void panelUiLoop(T&, BootMode);
+    template<BootMode Mode, class T> friend void panelUiLoop(T&);
     Channels::Events& events_;
     Channels::Results& results_;
     UiFrameBuffer& frame_buffer_;
     BleUiModel model_;
+    UiCdcExchange cdc_exchange_;
     Channels::Returned reply_{};
     bool reply_pending_ = false;
     uint32_t notified_ = 0;

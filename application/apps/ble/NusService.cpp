@@ -88,30 +88,34 @@ void NusService::close(Session session) {
     server_->disconnect(connection.handle);
 }
 
+// Called with lock_ held.
+bool NusService::streamReady(const BleStack::State& connection, Session session) const {
+    return session && session == session_ && connection.authenticated && subscriber_ != NoConnection &&
+           subscriber_ == connection.handle && !failed_;
+}
+
 NusService::Session NusService::session() {
     const auto connection = stack_.state();
     ShortLock::Guard guard(lock_);
-    return connection.authenticated && subscriber_ == connection.handle && !failed_ ? session_ : 0;
+    return streamReady(connection,session_) ? session_ : 0;
 }
 
 uint16_t NusService::transmitHandle(Session session) {
     const auto connection = stack_.state();
-    if (!session || !connection.authenticated || !server_) return NoConnection;
     ShortLock::Guard guard(lock_);
-    return session == session_ && subscriber_ == connection.handle && !failed_
-        ? connection.handle : NoConnection;
+    return server_ && streamReady(connection,session) ? connection.handle : NoConnection;
 }
 
 uint16_t NusService::payloadForMtu(uint16_t mtu) {
     return mtu < 23 ? 0 : std::min<uint16_t>(mtu - 3,MaxAttributeBytes);
 }
 
-uint16_t NusService::notifyPayload(Session session) {
+uint16_t NusService::maxWriteSize(Session session) {
     const auto handle = transmitHandle(session);
     return handle == NoConnection ? 0 : payloadForMtu(server_->getPeerMTU(handle));
 }
 
-NusService::LinkInfo NusService::linkInfo(Session session) {
+BleLinkInfo NusService::linkInfo(Session session) {
     const auto handle = transmitHandle(session);
     if (handle == NoConnection) return {};
     const auto peer = server_->getPeerInfoByHandle(handle);
@@ -119,15 +123,16 @@ NusService::LinkInfo NusService::linkInfo(Session session) {
     const auto mtu = peer.getMTU();
     const auto payload = payloadForMtu(mtu);
     if (!payload) return {};
-    LinkInfo link{mtu,peer.getConnInterval(),peer.getConnLatency(),peer.getConnTimeout(),payload};
+    BleLinkInfo link{mtu,peer.getConnInterval(),peer.getConnLatency(),peer.getConnTimeout(),payload};
     if (!server_->getPhy(handle,&link.tx_phy,&link.rx_phy)) link.tx_phy = link.rx_phy = 0;
     return link;
 }
 
 size_t NusService::read(Session session, uint8_t* bytes, size_t capacity) {
     if (!session || !bytes || !capacity) return 0;
+    const auto connection = stack_.state();
     ShortLock::Guard guard(lock_);
-    if (session != session_ || subscriber_ == NoConnection || failed_) return 0;
+    if (!streamReady(connection,session)) return 0;
     const auto count = std::min(capacity, rx_size_);
     const auto first = std::min(count, RxCapacity - rx_head_);
     std::memcpy(bytes, rx_.data() + rx_head_, first);

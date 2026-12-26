@@ -28,6 +28,18 @@ struct StorageScreenResources {
         live_map.bind(memory.image());log_map.bind(memory.image());
         return true;
     }
+    CdcFileReply* beginFile(StorageMapMemory& memory, bool listing) {
+        if (!memory.available() || work.mapBusy()) return nullptr;
+        live_map.unbind();
+        log_map.unbind();
+        return memory.beginFile(listing);
+    }
+    void endFile(StorageMapMemory& memory) {
+        if (!memory.sendingFile()) return;
+        memory.endFile();
+        live_map.bind(memory.image());
+        log_map.bind(memory.image());
+    }
     StorageWorkArea work;
 };
 } // namespace geoputer

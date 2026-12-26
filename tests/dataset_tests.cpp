@@ -298,13 +298,19 @@ void navigationAndGate() {
     check(model.snapshot().selected_setting == DatasetApply, "the Apply row stays selected after a failure");
     data.editDatasets().error = DatasetError::NotStopped;
     data.recording.state = RecordingState::Recording;
+    data.storage.log.open = true;
+    publish();
+    check(datasetChoiceApplyBlock(model.data()) == DatasetError::None && enterHintIs(ShortcutTone::Normal),
+          "retry is enabled while the logger remains recording");
+    data.recording.state = RecordingState::Paused;
     publish();
     check(datasetChoiceApplyBlock(model.data()) == DatasetError::NotStopped && enterHintIs(ShortcutTone::Disabled),
-          "retry is disabled while the logger is recording");
+          "retry is disabled while the logger is paused");
     model.keyPressed(UiKey::Enter, 100005);
     check(model.snapshot().action.kind == ActionKind::None && model.snapshot().selected_setting == DatasetApply &&
           model.datasetWordbookIndex() == 1, "the error page keeps the selection and original Wordbook");
     data.recording.state = RecordingState::Stopped;
+    data.storage.log.open = false;
     data.storage.log.closing = true;
     publish();
     check(enterHintIs(ShortcutTone::Disabled), "retry waits for log close");

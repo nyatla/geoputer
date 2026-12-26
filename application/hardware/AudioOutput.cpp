@@ -1,6 +1,6 @@
 #include "AudioOutput.h"
 #include <M5Cardputer.h>
-#include "../utils/Console.h"
+#include "../utils/CdcDiagnostic.h"
 namespace geoputer {
 namespace {
 struct Note{uint16_t hz,ms;};
@@ -13,13 +13,21 @@ bool AudioOutput::begin(power::Policy policy,uint32_t now) {
     auto cfg=M5.Speaker.config();cfg.sample_rate=16000;cfg.dma_buf_len=64;cfg.dma_buf_count=4;
     M5.Speaker.config(cfg);ready_=M5.Speaker.begin();
     ready_=ready_ && power_.begin(policy,now);
-    Console.printf("[AUDIO] ready=%u managed=%u\n",ready_,policy.manage_audio);
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[AUDIO] ready=");
+        text.append(ready_);
+        text.append(" managed=");
+        text.append(policy.manage_audio);
+    });
     return ready_;
 }
 void AudioOutput::stop(uint32_t now) {
     M5.Speaker.stop();session_.stop();active_=false;step_=0;pattern_started_=false;
     power_.tick(false,now);
-    Console.printf("[AUDIO] idle managed=%u\n",policy_.manage_audio);
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[AUDIO] idle managed=");
+        text.append(policy_.manage_audio);
+    });
 }
 bool AudioOutput::command(const alarm::AudioCommand& c,uint32_t now) {
     if(!c.play){if(active_)stop(now);return true;}
@@ -28,7 +36,14 @@ bool AudioOutput::command(const alarm::AudioCommand& c,uint32_t now) {
     tone_=c.tone;step_=0;next_at_=now;pattern_started_=false;
     M5.Speaker.stop();M5.Speaker.setVolume(Volumes[c.volume]);active_=true;
     if(!power_.tick(true,now)){stop(now);return false;}
-    Console.printf("[AUDIO] play tone=%u volume=%u managed=%u\n",unsigned(c.tone),c.volume+1,policy_.manage_audio);
+    writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[AUDIO] play tone=");
+        text.append(unsigned(c.tone));
+        text.append(" volume=");
+        text.append(c.volume+1);
+        text.append(" managed=");
+        text.append(policy_.manage_audio);
+    });
     return true;
 }
 void AudioOutput::tick(uint32_t now) {

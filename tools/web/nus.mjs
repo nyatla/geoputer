@@ -184,7 +184,14 @@ export class NusClient {
     }
   }
 
-  async exchange(line, { keepConnectionOnError = false, onRectRow, onBinaryChunk, onIntermediate, timeoutMs, writeTimeoutMs } = {}) {
+  writeFileChunk(id, { path, offset, total }, bytes) {
+    const line = JSON.stringify({
+      jsonrpc: "2.0", id, method: "fs.write", params: { path, offset, total, binary: { mode: "single" } },
+    });
+    return this.exchange(line, { upload: bytes });
+  }
+
+  async exchange(line, { upload, keepConnectionOnError = false, onRectRow, onBinaryChunk, onIntermediate, timeoutMs, writeTimeoutMs } = {}) {
     const session = this.#session;
     if (!this.ready || session.pending) throw new Error("NUSへ送信できません");
     if (!line.trim() || /[\r\n]/.test(line)) throw new Error("電文は1行で入力してください");
@@ -192,20 +199,33 @@ export class NusClient {
     if (bytes.length > maxRequest + 1) throw new Error("電文が8192バイトを超えています");
     let request;
     try { request = JSON.parse(line); } catch { /* Send malformed input for testing. */ }
+    const parts = [bytes];
+    const binaryWrite = request?.method === "fs.write" && request.params?.binary?.mode === "single";
+    if (upload !== undefined || binaryWrite) {
+      if (!binaryWrite || !(upload instanceof Uint8Array) || upload.length > 2048)
+        throw new Error("ファイル書き込みのバイナリ電文が不正です");
+      if (upload.length) parts.push(Uint8Array.of(upload.length & 255, upload.length >>> 8), upload);
+      parts.push(Uint8Array.of(0, 0));
+    }
 
     const response = new Promise(resolve => {
       session.pending = { id: request?.id ?? null, method: request?.method, resolve, onRectRow, onBinaryChunk, onIntermediate };
     });
     const signal = session.controller.signal;
-    let offset = 0;
+    let sent = 0;
     try {
-      for (; offset < bytes.length; offset += packetSize)
-        await waitForGatt(session.rx.writeValueWithResponse(bytes.subarray(offset, offset + packetSize)), signal, writeTimeoutMs);
+      for (const part of parts) {
+        for (let offset = 0; offset < part.length; offset += packetSize) {
+          const fragment = part.subarray(offset, offset + packetSize);
+          await waitForGatt(session.rx.writeValueWithResponse(fragment), signal, writeTimeoutMs);
+          sent += fragment.length;
+        }
+      }
       return await waitForGatt(response, signal, timeoutMs);
     } catch (error) {
-      // A partial request has no LF yet. Retrying on this stream would join the two requests.
-      const partialWrite = offset > 0 && offset < bytes.length;
-      if (this.#session === session && (partialWrite || !keepConnectionOnError)) this.disconnect();
+      // Retrying on a partial text line or binary stream would corrupt its boundary.
+      const partialWrite = sent > 0 && sent < bytes.length;
+      if (this.#session === session && (partialWrite || upload !== undefined || !keepConnectionOnError)) this.disconnect();
       throw error;
     } finally {
       session.pending = null;

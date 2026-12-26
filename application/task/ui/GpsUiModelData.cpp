@@ -8,12 +8,30 @@
 
 namespace geoputer {
 
+OperationStatus GpsUiModel::beginRemoteDataset(const DatasetRequest& request) {
+    if (request.screen_generation != generation_) return OperationStatus::StaleContent;
+    if (!data_.boot.complete || mode_ != DisplayMode::View || !remoteDatasetScreen(screen_) ||
+        data_.boot.maintenance || data_.restarting || confirming() || resultNotice() ||
+        remote_dataset_ || actionPending()) return OperationStatus::Unavailable;
+    remote_percent_ = 0;
+    remote_dataset_ = redraw_ = true;
+    return OperationStatus::Ok;
+}
+
+void GpsUiModel::finishRemoteDataset() {
+    remote_dataset_ = false;
+    last_input_ms_ = last_tick_ms_;
+    redraw_ = true;
+}
+
 void GpsUiModel::suppressDatasetResult() {
     if (dataset_borrow_.token) dataset_publishable_ = false;
 }
 
 OperationStatus GpsUiModel::beginDatasetRead(const DatasetRequest& request,map::BufferLease& buffer) {
-    if(!request.token || request.screen_generation!=generation_ || screen_!=ScreenId::Settings || mode_!=DisplayMode::View)
+    const bool owner = request.remote ? remoteDatasetActive() && remoteDatasetScreen(screen_)
+                                      : screen_ == ScreenId::Settings;
+    if(!request.token || request.screen_generation!=generation_ || !owner || mode_!=DisplayMode::View)
         return OperationStatus::StaleContent;
     if(!request.id.valid(true) || request.purpose>DatasetPurpose::Verify || request.action>DatasetAction::MeasureRegions || request.buffer.data || request.buffer.capacity || request.buffer.id)return OperationStatus::InvalidRequest;
     if(request.action==DatasetAction::MeasureRegions &&
@@ -24,7 +42,9 @@ OperationStatus GpsUiModel::beginDatasetRead(const DatasetRequest& request,map::
     if(!validDatasetMemory(dataset_borrow_)) {
         screen_resources_.map.frame.returnWork(request.token,buffer);dataset_borrow_={};return OperationStatus::Unavailable;
     }
-    *beginDatasetMemory(dataset_borrow_)={};dataset_owned_=dataset_publishable_=true;
+    *beginDatasetMemory(dataset_borrow_)={};
+    if (request.remote) return OperationStatus::Ok;
+    dataset_owned_=dataset_publishable_=true;
     auto& view=data_.editDatasets();
     const bool maintenance=request.action==DatasetAction::RebuildIndex || request.action==DatasetAction::VerifyIndex;
     const bool listing=datasetListing(request.action);
@@ -46,6 +66,10 @@ OperationStatus GpsUiModel::discardDatasetRead(const DatasetCompletion& completi
     endDatasetMemory(dataset_borrow_);
     if(!screen_resources_.map.frame.returnWork(request.token,request.buffer))return OperationStatus::InvalidRequest;
     dataset_borrow_={};dataset_publishable_=false;
+    if (request.remote) {
+        finishRemoteDataset();
+        return OperationStatus::Ok;
+    }
     if(request.screen_generation==generation_ && screen_==ScreenId::Settings && dataset_owned_) {
         auto& view=data_.editDatasets();view.loading=view.applying=false;
         if(completion.error!=DatasetError::None) {
@@ -106,7 +130,13 @@ OperationStatus GpsUiModel::commitDatasetRead(const DatasetCompletion& completio
     return discardDatasetRead(completion);
 }
 OperationStatus GpsUiModel::datasetReadError(const DatasetCompletion& completion) {
-    if(completion.request.screen_generation!=generation_ || screen_!=ScreenId::Settings)return OperationStatus::StaleContent;
+    if (completion.request.screen_generation != generation_) return OperationStatus::StaleContent;
+    if (completion.request.remote) {
+        if (!remoteDatasetActive() || dataset_borrow_.token) return OperationStatus::StaleContent;
+        finishRemoteDataset();
+        return OperationStatus::Ok;
+    }
+    if (screen_ != ScreenId::Settings) return OperationStatus::StaleContent;
     const bool measuring=completion.request.action==DatasetAction::MeasureRegions;
     if(measuring && (screen_resources_.settings.page!=SettingsPage::DatasetDetail ||
                      !data_.datasets().detail || data_.datasets().id!=completion.request.id))return OperationStatus::StaleContent;
@@ -119,7 +149,14 @@ OperationStatus GpsUiModel::datasetReadError(const DatasetCompletion& completion
     ++view.revision;redraw_=true;updateDialogState();return OperationStatus::Ok;
 }
 OperationStatus GpsUiModel::updateDatasetProgress(const IndexProgress& progress) {
-    if(!dataset_borrow_.token || !dataset_publishable_ || progress.token!=dataset_borrow_.token || dataset_borrow_.screen_generation!=generation_ || !dataset_owned_)return OperationStatus::StaleContent;
+    if (!dataset_borrow_.token || progress.token != dataset_borrow_.token ||
+        dataset_borrow_.screen_generation != generation_) return OperationStatus::StaleContent;
+    if (dataset_borrow_.remote && remoteDatasetActive()) {
+        remote_percent_ = progress.percent;
+        redraw_ = true;
+        return OperationStatus::Ok;
+    }
+    if (!dataset_publishable_ || !dataset_owned_) return OperationStatus::StaleContent;
     auto& view=data_.editDatasets();view.progress=progress;redraw_=true;return OperationStatus::Ok;
 }
 

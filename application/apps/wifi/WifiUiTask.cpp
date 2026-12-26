@@ -9,5 +9,5 @@ void WifiUiTask::handle(const Channels::UiRequest& request,bool ready) {
 }
 void WifiUiTask::notify() {if(model_.revision()==notified_)return;Channels::Event event{};event.source=TaskId::UI;event.kind=MessageKind::UiContentChanged;if(sendSpeculative(events_,event)==SpeculativeResult::Queued)notified_=model_.revision();}
 void WifiUiTask::render(PanelRenderer& renderer, const StartupDisplay& startup){if(model_.data().clock.phase==StartupPhase::Running&&!model_.data().clock.required)qr_.update(model_.data().storage.wifi,model_.wifiPage());renderer.draw(model_,qr_,startup);}
-void WifiUiTask::run(){panelUiLoop(*this,BootMode::WifiManagement);}
+void WifiUiTask::run(){panelUiLoop<BootMode::WifiManagement>(*this);}
 }

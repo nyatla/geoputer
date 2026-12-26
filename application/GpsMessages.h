@@ -4,6 +4,7 @@
 #include "utils/MessageTypes.h"
 #include <type_traits>
 #include "task/ui/GpsUiTypes.h"
+#include "task/storage/CdcFileTypes.h"
 
 namespace geoputer {
 
@@ -21,6 +22,7 @@ struct SyncReturn {
         StorageSnapshot storage;
         map::BufferLease map_buffer;
         StartupFile* startup_file;
+        CdcFileResult cdc_file;
     };
 };
 
@@ -45,6 +47,7 @@ union UiRequestPayload {
 };
 union StorageRequestPayload {
     ScreenshotWrite* screenshot;
+    CdcFileRequest cdc_file;
     StartupFile* startup_file;
     StorageCommand storage_command;
     ManualClockInput clock_hint;

@@ -24,6 +24,6 @@ void BleUiTask::notify() {
 }
 
 void BleUiTask::render(PanelRenderer& renderer, const StartupDisplay& startup) { renderer.draw(model_,startup); }
-void BleUiTask::run() { panelUiLoop(*this, BootMode::BleRemote); }
+void BleUiTask::run() { panelUiLoop<BootMode::BleRemote>(*this); }
 
 } // namespace geoputer

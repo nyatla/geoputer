@@ -9,11 +9,11 @@
 #include <string_view>
 #include <type_traits>
 
-namespace geoputer::ble {
+namespace geoputer {
 
 // Writes one TX packet. Revisit the same JSON fields to resume at the saved
 // token and byte. Completed tokens are skipped before formatting or escaping.
-class NusJsonWriter {
+class CommandJsonWriter {
 public:
     struct Cursor {
         size_t token = 0;
@@ -21,7 +21,11 @@ public:
         size_t escape = 0;
     };
 
-    NusJsonWriter(uint8_t* output, size_t capacity, Cursor& cursor)
+    using Write = size_t (*)(void*, std::string_view);
+    CommandJsonWriter(Write write, void* context, size_t capacity, Cursor& cursor)
+        : write_(write), context_(context), capacity_(capacity), cursor_(cursor) {}
+
+    CommandJsonWriter(uint8_t* output, size_t capacity, Cursor& cursor)
         : output_(output), capacity_(capacity), cursor_(cursor) {}
 
     size_t size() const { return size_; }
@@ -40,11 +44,28 @@ public:
         assert(depth_ && frames_[depth_-1].type == '{' && frames_[depth_-1].expects_key);
         frames_[depth_-1].expects_key = false;
         nextElement();
-        quoted(name);
+        raw("\"");
+        textPart(name);
+        raw("\"");
         raw(":");
     }
 
-    void value(std::string_view text) { beforeValue(); quoted(text); }
+    void value(std::string_view text) { beginText(); textPart(text); endText(); }
+    void beginText() { beforeValue(); raw("\""); }
+    void textPart(std::string_view text) { if (wantToken()) putEscaped(text); }
+    template<class Integer>
+    void textNumber(Integer number, int base = 10) {
+        if (!wantToken()) return;
+        char digits[24];
+        const auto result = std::to_chars(digits, digits + sizeof(digits), number, base);
+        putRaw({digits, size_t(result.ptr - digits)});
+    }
+    template<class Integer>
+    void textField(std::string_view label, Integer number, int base = 10) {
+        textPart(label);
+        textNumber(number, base);
+    }
+    void endText() { raw("\""); }
     void value(const char* text) { value(std::string_view(text)); }
     void value(bool flag) { encoded(flag ? "true" : "false"); }
     void null() { encoded("null"); }
@@ -58,10 +79,7 @@ public:
     template<class Integer, std::enable_if_t<std::is_integral_v<Integer>, int> = 0>
     void value(Integer number) {
         beforeValue();
-        if (!wantToken()) return;
-        char digits[24];
-        const auto result = std::to_chars(digits, digits + sizeof(digits), number);
-        putRaw({digits, size_t(result.ptr - digits)});
+        textNumber(number);
     }
 
     template<class Value>
@@ -111,7 +129,14 @@ private:
 
     size_t put(std::string_view text) {
         const auto count = std::min(text.size(), capacity_ - size_);
-        if (count) std::memcpy(output_ + size_, text.data(), count);
+        if (!count) return 0;
+        if (write_) {
+            const auto sent = write_(context_, text.substr(0, count));
+            size_ += sent;
+            if (sent < count) capacity_ = size_;
+            return sent;
+        }
+        std::memcpy(output_ + size_, text.data(), count);
         size_ += count;
         return count;
     }
@@ -125,35 +150,38 @@ private:
         if (wantToken()) putRaw(text);
     }
 
-    void quoted(std::string_view text) {
-        raw("\"");
-        if (wantToken()) {
-            while (cursor_.byte < text.size() && size_ < capacity_) {
-                const unsigned char ch = text[cursor_.byte];
-                if (ch >= 0x20 && ch != '"' && ch != '\\') {
-                    output_[size_++] = ch;
-                    ++cursor_.byte;
-                    continue;
+    void putEscaped(std::string_view text) {
+        while (cursor_.byte < text.size() && size_ < capacity_) {
+            const unsigned char ch = text[cursor_.byte];
+            if (ch >= 0x20 && ch != '"' && ch != '\\') {
+                size_t end = cursor_.byte + 1;
+                while (end < text.size() && end - cursor_.byte < capacity_ - size_) {
+                    const unsigned char next = text[end];
+                    if (next < 0x20 || next == '"' || next == '\\') break;
+                    ++end;
                 }
-                constexpr char hex[] = "0123456789abcdef";
-                char escape[]{'\\', 'u', '0', '0', hex[ch >> 4], hex[ch & 15]};
-                size_t length = sizeof(escape);
-                if (ch == '"' || ch == '\\') {
-                    escape[1] = ch;
-                    length = 2;
-                }
-                cursor_.escape += put(std::string_view(escape,length).substr(cursor_.escape));
-                if (cursor_.escape == length) {
-                    cursor_.escape = 0;
-                    ++cursor_.byte;
-                }
+                cursor_.byte += put(text.substr(cursor_.byte, end - cursor_.byte));
+                continue;
             }
-            if (cursor_.byte == text.size()) advanceToken();
+            constexpr char hex[] = "0123456789abcdef";
+            char escape[]{'\\', 'u', '0', '0', hex[ch >> 4], hex[ch & 15]};
+            size_t length = sizeof(escape);
+            if (ch == '"' || ch == '\\') {
+                escape[1] = ch;
+                length = 2;
+            }
+            cursor_.escape += put(std::string_view(escape,length).substr(cursor_.escape));
+            if (cursor_.escape == length) {
+                cursor_.escape = 0;
+                ++cursor_.byte;
+            }
         }
-        raw("\"");
+        if (cursor_.byte == text.size()) advanceToken();
     }
 
-    uint8_t* output_;
+    uint8_t* output_ = nullptr;
+    Write write_ = nullptr;
+    void* context_ = nullptr;
     size_t capacity_;
     Cursor& cursor_;
     size_t size_ = 0;
@@ -163,4 +191,4 @@ private:
     bool complete_ = false;
 };
 
-} // namespace geoputer::ble
+} // namespace geoputer

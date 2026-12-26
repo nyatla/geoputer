@@ -4,7 +4,7 @@
 #include <esp_system.h>
 #include "../../Config.h"
 #include "../../utils/SyncClientBase.h"
-#include "../../utils/Console.h"
+#include "../../utils/CdcDiagnostic.h"
 
 // NimBLE-Arduino 2.5.1 otherwise deletes the saved bond on repeat pairing.
 extern "C" int __wrap_ble_gap_repeat_pairing_event(const struct ble_gap_repeat_pairing*) {
@@ -47,7 +47,10 @@ bool BleStack::begin(const Services& services, BlePhy phy, int32_t idle_timeout_
     // Start the legacy advertisement and initial link on 1M in both modes.
     // A 2M-only default can prevent a Windows connection from reaching pairing.
     const int phy_status = ble_gap_set_prefered_default_le_phy(BLE_GAP_LE_PHY_1M_MASK, BLE_GAP_LE_PHY_1M_MASK);
-    if (phy_status) Console.printf("[BLE] default PHY request failed: %d\n", phy_status);
+    if (phy_status) writeCdcDiagnostic([&](ConsoleText& text) {
+        text.append("[BLE] default PHY request failed: ");
+        text.append(phy_status);
+    });
     NimBLEDevice::setDeviceCallbacks(&bond_store_policy);
     NimBLEDevice::setSecurityAuth(true, true, true);
     NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
@@ -249,7 +252,11 @@ void BleStack::onConnect(NimBLEServer*, NimBLEConnInfo& info) {
     // The central restores encryption with its saved key or starts pairing.
     int result = 0;
     if (!NimBLEDevice::startSecurity(handle, &result)) {
-        Console.printf("[BLE] security request failed: %d\n", result);
+        {
+            ShortLock::Guard guard(lock_);
+            diagnostics_.security_error = result;
+            diagnostics_.valid |= Diagnostics::Security;
+        }
         disconnect(generation);
     }
 }
@@ -262,9 +269,16 @@ void BleStack::onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int reason) {
         if (state_.handle != handle) return;
         current = state_;
         state_.disconnecting = true;
+#if GEOPUTER_DIAGNOSTICS
+        if (phy_ == BlePhy::TwoM) {
+            diagnostics_.disconnect_reason = uint32_t(reason);
+            diagnostics_.phy_requested = current.phy_requested;
+            diagnostics_.valid |= Diagnostics::Disconnect;
+        }
+#else
+        (void)reason;
+#endif
     }
-    if (config::DetailedDiagnostics && phy_ == BlePhy::TwoM)
-        Console.printf("[BLE] disconnect reason=0x%x phy_requested=%u\n",reason,current.phy_requested);
     // A canceled registration can race with NimBLE persisting its keys.
     if (current.new_pairing && NimBLEDevice::isBonded(info.getIdAddress()))
         NimBLEDevice::deleteBond(info.getIdAddress());
@@ -318,13 +332,24 @@ void BleStack::requestPhy(const State& connection, uint32_t now) {
     // Keep the PHY procedure out of the encryption callback and let early GATT I/O settle.
     const bool accepted = server_->updatePhy(connection.handle, BLE_GAP_LE_PHY_2M_MASK,
                                              BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_CODED_ANY);
-    if (config::DetailedDiagnostics || !accepted)
-        Console.printf("[BLE] PHY request tx=2 rx=2 accepted=%u\n",accepted);
+    ShortLock::Guard guard(lock_);
+    diagnostics_.phy_accepted = accepted;
+    if (config::DetailedDiagnostics || !accepted) diagnostics_.valid |= Diagnostics::PhyRequest;
+    else diagnostics_.valid &= ~Diagnostics::PhyRequest;
 }
 
 void BleStack::onPhyUpdate(NimBLEConnInfo&, uint8_t tx, uint8_t rx) {
-    if (config::DetailedDiagnostics && phy_ == BlePhy::TwoM)
-        Console.printf("[BLE] PHY tx=%u rx=%u\n",tx,rx);
+#if GEOPUTER_DIAGNOSTICS
+    if (phy_ == BlePhy::TwoM) {
+        ShortLock::Guard guard(lock_);
+        diagnostics_.tx_phy = tx;
+        diagnostics_.rx_phy = rx;
+        diagnostics_.valid |= Diagnostics::Phy;
+    }
+#else
+    (void)tx;
+    (void)rx;
+#endif
 }
 
 void BleStack::serviceFileInterval(bool transferring, uint32_t now) {
@@ -385,22 +410,29 @@ void BleStack::requestInterval(const State& connection, const ble_gap_upd_params
         if (state_.generation == connection.generation) state_.interval_pending = false;
     }
 #ifdef GEOPUTER_FILE_TRANSFER_TIMING
-    Console.printf("[BLE INTERVAL] requested_us=%u max_us=%u rc=%d\n",
-        unsigned(params.itvl_min) * 1250, unsigned(params.itvl_max) * 1250,result);
+    ShortLock::Guard guard(lock_);
+    diagnostics_.interval_min = params.itvl_min;
+    diagnostics_.interval_max = params.itvl_max;
+    diagnostics_.interval_result = result;
+    diagnostics_.valid |= Diagnostics::IntervalRequest;
 #endif
 }
 
 void BleStack::onConnParamsUpdate(NimBLEConnInfo& info) {
-    {
-        ShortLock::Guard guard(lock_);
-        if (state_.handle != info.getConnHandle()) return;
-        state_.interval_pending = false;
-    }
+    ShortLock::Guard guard(lock_);
+    if (state_.handle != info.getConnHandle()) return;
+    state_.interval_pending = false;
 #ifdef GEOPUTER_FILE_TRANSFER_TIMING
-    Console.printf("[BLE INTERVAL] actual_us=%u latency=%u timeout_ms=%u\n",
-        unsigned(info.getConnInterval()) * 1250, unsigned(info.getConnLatency()),
-        unsigned(info.getConnTimeout()) * 10);
+    diagnostics_.interval = info.getConnInterval();
+    diagnostics_.latency = info.getConnLatency();
+    diagnostics_.timeout = info.getConnTimeout();
+    diagnostics_.valid |= Diagnostics::Interval;
 #endif
+}
+
+BleStack::Diagnostics BleStack::diagnostics() {
+    ShortLock::Guard guard(lock_);
+    return diagnostics_;
 }
 
 } // namespace geoputer::ble

@@ -1,5 +1,4 @@
 #include "SerialUiTest.h"
-#include "KeyBindings.h"
 #include "UiFrameBuffer.h"
 #include "../../utils/Console.h"
 #include <algorithm>
@@ -47,32 +46,14 @@ SerialUiInput SerialUiTest::parse() const {
     std::string_view line(input_, length_);
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
     if (line.compare(0, 5, "/key ") != 0) return {};
-    line.remove_prefix(5);
-    if (line == "ctrl-c") return {Kind::Screenshot};
-
-    static constexpr struct { std::string_view name; UiKey key; } named[] = {
-        {"enter", UiKey::Enter}, {"esc", UiKey::Back}, {"del", UiKey::Back},
-        {"back", UiKey::Back}, {"tab", UiKey::Tab}, {"up", UiKey::Up},
-        {"down", UiKey::Down}, {"left", UiKey::Left}, {"right", UiKey::Right},
-        {"space", UiKey::Other}
-    };
-    for (const auto& item : named)
-        if (line == item.name) return {Kind::Key, item.key};
-    if (line.size() == 1 && line.front() >= ' ' && line.front() <= '~') {
-        char value = line.front();
-        if (value >= 'A' && value <= 'Z') value += 'a' - 'A';
-        auto key = mapPhysicalKey(value, false);
-        if (key == UiKey::Escape) key = UiKey::Back;
-        return {Kind::Key, key};
-    }
-    return {};
+    return decodeUiCommandKey(line.substr(5));
 }
 
-SerialUiInput SerialUiTest::poll(uint32_t now, bool key_enabled) {
+SerialUiInput SerialUiTest::poll(bool key_enabled) {
     const auto pending = events.load(std::memory_order_relaxed)
         ? events.exchange(0, std::memory_order_relaxed) : 0;
     if (pending & Reset) {
-        reply_ = Reply::None;
+        finishReply(true);
         length_ = 0;
         bad_line_ = false;
         discard_ = true;
@@ -108,18 +89,39 @@ SerialUiInput SerialUiTest::poll(uint32_t now, bool key_enabled) {
         length_ = 0;
         bad_line_ = false;
         if (reply_ != Reply::None) {
-            started_ = progress_ = now;
             return key_enabled ? input : SerialUiInput{};
         }
     }
     return {};
 }
 
+void SerialUiTest::finishReply(bool abort) {
+    if (session_) {
+        auto& output = Console.output();
+        if (abort && output.startedWriting()) Console.closeText(session_);
+        output.release();
+        session_ = 0;
+    }
+    reply_ = Reply::None;
+}
+
 void SerialUiTest::finish(uint32_t now, const uint8_t* frame, bool key_ready) {
     if (reply_ == Reply::None) return;
+    auto& output = Console.output();
+    if (!session_) {
+        if (!output.tryAcquire()) return;
+        session_ = Console.legacySession();
+        if (!session_) {
+            output.release();
+            finishReply(false);
+            return;
+        }
+        started_ = now;
+        output.start(now);
+    }
     // A stalled reader must relinquish the frame even if it cannot receive an error.
-    if (now - progress_ >= 2000 || now - started_ >= 30000) {
-        reply_ = Reply::None;
+    if (Console.legacySession() != session_ || !output.inTime(now) || now - started_ >= 30000) {
+        finishReply(true);
         return;
     }
     if (waitingForKey() && !key_ready) return;
@@ -163,11 +165,18 @@ void SerialUiTest::finish(uint32_t now, const uint8_t* frame, bool key_ready) {
             case Reply::FrameEnd: line = "\n@SS END\n"; break;
             case Reply::None: return;
         }
-        if (!Console.tryWriteLine(line, std::strlen(line))) return;
-        progress_ = now;
+        const auto size = std::strlen(line);
+        const auto sent = Console.tryWriteLine(session_, line, size);
+        if (!sent) return;
+        output.recordWrite(now);
+        if (sent != size) {
+            finishReply(true);
+            return;
+        }
         offset_ += count;
         reply_ = next;
     }
+    if (reply_ == Reply::None) finishReply(false);
 }
 
 }  // namespace geoputer

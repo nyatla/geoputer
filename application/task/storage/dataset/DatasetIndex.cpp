@@ -110,7 +110,7 @@ class Source final : public ByteReader {
 public:
     Source(uint8_t drive,std::string_view path,StorageObserver* observer,bool through=false,FileIoTiming* timing=nullptr,
            BorrowedReadBuffer* work=nullptr,ReadFileSlot* file_slot=nullptr,DatasetIndexWork* session=nullptr)
-        : file_(drive,observer,file_slot,timing),observer_(observer),through_(through),timing_(diagnosticTiming(timing)) {
+        : file_(drive,observer,file_slot,timing),observer_(observer),through_(through),timing_(diagnosticTiming(timing)),session_(session) {
         buffer_.resize(config::IndexReadBufferBytes,work?work:session?session->available():nullptr);
         SdAccessScope access(observer_); uint64_t length=0;
         FileIoTime elapsed(timing_,&FileIoTiming::open_us); if(timing_)++timing_->opens;
@@ -153,11 +153,11 @@ protected:
     }
 private:
     void refill() {
-        SdAccessScope access(observer_);
         buffer_start_=position_; buffer_used_=std::min<size_t>(buffer_.size(),size_-position_);
         // Physical position is always immediately after the previous buffer.
-        { FileIoTime elapsed(timing_,&FileIoTiming::read_us); if(timing_)++timing_->reads;
+        { SdAccessScope access(observer_); FileIoTime elapsed(timing_,&FileIoTiming::read_us); if(timing_)++timing_->reads;
           size_t received=0;require(file_.read(buffer_.data(),buffer_used_,received) && received==buffer_used_); if(timing_)timing_->bytes+=buffer_used_; }
+        if(session_)session_->ioCheckpoint();
         if(progress_)progress_->report(IndexPhase::Map,uint64_t(position_)+buffer_used_,size_);
 #ifdef ARDUINO_ARCH_ESP32
         vTaskDelay(1); // Keep input / drawing tasks responsive throughout full-map scans.
@@ -171,11 +171,12 @@ private:
     bool through_;
     Progress* progress_=nullptr;
     FileIoTiming* timing_;
+    DatasetIndexWork* session_;
 };
 class Output {
 public:
     Output(uint8_t drive,std::string_view path,StorageObserver* observer,bool compare=false,ReadFileSlots* files=nullptr,DatasetIndexWork* session=nullptr)
-        : observer_(observer) {
+        : observer_(observer),session_(session) {
         SdAccessScope access(observer_);
         if(compare) comparison_.emplace(drive,path,observer,false,nullptr,nullptr,available(files),session);
         else {
@@ -212,6 +213,7 @@ public:
         while (remaining) {
             const auto n=std::min<size_t>(remaining,buffer_.size());
             { SdAccessScope access(observer_); require(file_->read(buffer_.data(),n)); }
+            if(session_)session_->ioCheckpoint();
             crc=crcUpdate(crc,buffer_.data(),n); remaining-=n;
         }
         seek(end); std::array<uint8_t,4> footer{}; put(footer.data(),crc^UINT32_MAX); write(footer); flush();
@@ -220,10 +222,13 @@ public:
 private:
     void flush() {
         if (!used_) return;
-        SdAccessScope access(observer_); require(file_->write(buffer_.data(),used_)); used_=0;
+        { SdAccessScope access(observer_); require(file_->write(buffer_.data(),used_)); }
+        used_=0;
+        if(session_)session_->ioCheckpoint();
     }
     std::optional<IndexFile> file_;
     StorageObserver* observer_;
+    DatasetIndexWork* session_;
     FileReadBuffer buffer_;
     size_t used_=0;
     uint32_t position_=0;

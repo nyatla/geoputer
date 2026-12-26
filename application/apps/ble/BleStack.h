@@ -4,6 +4,7 @@
 #include <array>
 #include "../../utils/ShortLock.h"
 #include "../../BootMode.h"
+#include "../../Config.h"
 
 namespace geoputer::ble {
 
@@ -43,6 +44,23 @@ public:
     };
 
     bool begin(const Services& services, BlePhy phy, int32_t idle_timeout_ms = 0);
+    struct Diagnostics {
+        enum Flag : uint8_t { Security = 1, PhyRequest = 2, Disconnect = 4, Phy = 8, Interval = 16, IntervalRequest = 32 };
+        int32_t security_error = 0;
+#if GEOPUTER_DIAGNOSTICS
+        uint32_t disconnect_reason = 0;
+        uint8_t tx_phy = 0, rx_phy = 0;
+        bool phy_requested = false;
+#endif
+#ifdef GEOPUTER_FILE_TRANSFER_TIMING
+        int32_t interval_result = 0;
+        uint16_t interval = 0, latency = 0, timeout = 0;
+        uint16_t interval_min = 0, interval_max = 0;
+#endif
+        uint8_t valid = 0;
+        bool phy_accepted = false;
+    };
+    Diagnostics diagnostics();
     void poll(uint32_t now);
     void stop();
     bool disconnect(uint32_t generation = 0);
@@ -74,6 +92,7 @@ private:
         bool restoring = false;
     } file_interval_;
 
+    Diagnostics diagnostics_;
     Services services_{};
     NimBLEServer* server_ = nullptr;
     NimBLEAdvertising* advertising_ = nullptr;

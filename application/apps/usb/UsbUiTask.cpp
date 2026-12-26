@@ -9,5 +9,5 @@ void UsbUiTask::handle(const Channels::UiRequest& request,bool ready) {
 }
 void UsbUiTask::notify() {if(model_.revision()==notified_)return;Channels::Event event{};event.source=TaskId::UI;event.kind=MessageKind::UiContentChanged;if(sendSpeculative(events_,event)==SpeculativeResult::Queued)notified_=model_.revision();}
 void UsbUiTask::render(PanelRenderer& renderer, const StartupDisplay& startup){renderer.draw(model_,startup);}
-void UsbUiTask::run(){panelUiLoop(*this,BootMode::UsbStorage);}
+void UsbUiTask::run(){panelUiLoop<BootMode::UsbStorage>(*this);}
 }

@@ -171,7 +171,7 @@ void GpsUiRenderer::draw(const GpsUiModel& model, const StartupDisplay& startup)
     const Settings fallback = defaultSettings();
     const auto& settings = validSettings(data.settings) ? data.settings : fallback;
     display_.setBrightness(Brightnesses[settings.brightness] * 255 / 100);
-    frame_.setDimmed(model.confirming() || model.resultNotice());
+    frame_.setDimmed(model.confirming() || model.resultNotice() || model.remoteDatasetActive());
     frame_.fillSprite(TFT_BLACK);
     const bool live = content.screen == ScreenId::LivePlace || showingMap(content.screen,data);
     frame_.drawFastHLine(0, SettingsLayout::HeaderBottom, 240, live ? TFT_WHITE : TFT_DARKGREY);
@@ -205,14 +205,28 @@ void GpsUiRenderer::drawBody(const GpsUiModel& model, const UiSnapshot& content,
 
 // GPS screens share status icons; dialogs retain priority over transient names.
 void GpsUiRenderer::present(const GpsUiModel& model,const UiSnapshot& content,UiLanguage language) {
-    frame_.setDimmed(model.confirming() || model.resultNotice());
+    frame_.setDimmed(model.confirming() || model.resultNotice() || model.remoteDatasetActive());
     if(hasPlaybackHeader(content.screen,model.data()))drawPlaybackHeader(model);
     else if(hasRuntimeHeader(content.screen))drawRuntimeHeader(model);
     frame_.setDimmed(false);
-    if(model.screenNameVisible())drawScreenName(model);
-    if (const auto* notice=model.resultNotice())
-        drawResult(frame_,font_,notice,language==UiLanguage::Japanese,model.resultTone());
-    else if(model.confirming())drawDialog(model,content,language);
+    if (model.remoteDatasetActive()) {
+        const bool ja = language == UiLanguage::Japanese;
+        const auto role = ja ? TextRole::UiLarge : TextRole::Ascii8x16;
+        const char* title = ja ? "リモート操作中" : "Remote operation";
+        const char* status = ja ? "データセットを適用中" : "Applying dataset";
+        frame_.fillRect(8, 35, 224, 72, TFT_BLACK);
+        frame_.drawFastHLine(8, 35, 224, TFT_WHITE);
+        frame_.drawFastHLine(8, 106, 224, TFT_WHITE);
+        font_.draw(frame_, (240 - PixelFont::width(title, role)) / 2, 43, title, role, TFT_YELLOW);
+        font_.draw(frame_, (240 - PixelFont::width(status, role)) / 2, 64, status, role, TFT_WHITE);
+        ScreenPainter{frame_,font_}.paintProgress(24, 89, 192, 7, model.remoteDatasetProgress(), 100);
+        frame_.fillRect(0, 121, 240, 14, TFT_BLACK);
+    } else {
+        if (model.screenNameVisible()) drawScreenName(model);
+        if (const auto* notice = model.resultNotice())
+            drawResult(frame_,font_,notice,language==UiLanguage::Japanese,model.resultTone());
+        else if (model.confirming()) drawDialog(model,content,language);
+    }
     drawShortcutGuide(frame_,font_,model.shortcutGuide());
     if (content.screen != ScreenId::Boot) drawHeaderStatus(model);
     frame_.pushSprite(0,0);

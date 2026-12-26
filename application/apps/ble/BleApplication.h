@@ -4,10 +4,13 @@
 #include "BatteryService.h"
 #include "LocationService.h"
 #include "NusRequests.h"
+#include "NusService.h"
 #include "BleRecorder.h"
 #include "FileTransfer.h"
 #include "../common/ModeClockGate.h"
 #include "../common/PanelActionReceipt.h"
+#include "../../utils/CdcCommandTransport.h"
+#include "../../task/ui/AppUiCdc.h"
 
 namespace geoputer {
 
@@ -19,12 +22,13 @@ public:
     bool beginMode();
     void runClockOnce();
     void runOnce();
-
 private:
     bool call(BleChannels::UiRequest& request, BleChannels::Result& result);
     void drainEvents();
     bool publish(uint32_t processed = 0, ActionResult result = ActionResult::None);
     void serviceUi(TickType_t idle_wait=pdMS_TO_TICKS(25));
+    void serviceCdc(uint32_t now);
+    void sendDiagnostics();
     void updateSettingsView();
     void updateClockView(StartupPhase phase);
     void updateRecordingView();
@@ -36,6 +40,9 @@ private:
     BleChannels::Sync sync_{results_};
     BleUiTask ui_;
     PanelActionReceipt receipt_{};
+    AppUiCdc cdc_commands_{BootMode::BleRemote};
+    uint32_t diagnostics_at_ = 0;
+    CommandTransport::Session diagnostics_session_ = 0;
     GpsSnapshotSlot gps_{};
     ModeClockGate clock_;
     ble::BleStack stack_{};

@@ -1,5 +1,6 @@
 #include <HardwareSerial.h>
 #include "ApplicationRuntime.h"
+#include "support/ConsoleStub.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace geoputer;
@@ -18,6 +19,13 @@ void WifiStorageTask::sdBegin(){}void WifiStorageTask::sdEnd(){}
 void BleUiTask::run(){}
 void BleLogStorage::run(){}
 void BleLogStorage::sdBegin(){}void BleLogStorage::sdEnd(){}
+CommandTransport::Session CdcCommandTransport::session() { return 0; }
+size_t CdcCommandTransport::read(Session, uint8_t*, size_t) { return 0; }
+uint16_t CdcCommandTransport::maxWriteSize(Session) { return 0; }
+size_t CdcCommandTransport::write(Session, const uint8_t*, size_t) { return 0; }
+size_t CdcCommandTransport::writeBuffered(Session id, const uint8_t* bytes, size_t size) { return write(id, bytes, size); }
+void CdcCommandTransport::flush(Session) {}
+void CdcCommandTransport::close(Session) {}
 namespace ble {
 void BleStack::onConnect(NimBLEServer*,NimBLEConnInfo&) {}
 void BleStack::onDisconnect(NimBLEServer*,NimBLEConnInfo&,int) {}
@@ -32,6 +40,11 @@ void LocationService::onRead(NimBLECharacteristic*,NimBLEConnInfo&) {}
 void LocationService::onSubscribe(NimBLECharacteristic*,NimBLEConnInfo&,uint16_t) {}
 bool NusService::install(NimBLEServer&) { return false; }
 void NusService::disconnected(uint16_t) {}
+NusService::Session NusService::session() { return 0; }
+uint16_t NusService::maxWriteSize(Session) { return 0; }
+size_t NusService::read(Session,uint8_t*,size_t) { return 0; }
+size_t NusService::write(Session,const uint8_t*,size_t) { return 0; }
+void NusService::close(Session) {}
 void NusService::onWrite(NimBLECharacteristic*,NimBLEConnInfo&) {}
 void NusService::onSubscribe(NimBLECharacteristic*,NimBLEConnInfo&,uint16_t) {}
 bool FileTransferService::install(NimBLEServer&) { return false; }
