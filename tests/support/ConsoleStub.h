@@ -2,10 +2,17 @@
 
 #include "utils/Console.h"
 #include "utils/CdcDiagnostic.h"
+#include "utils/CdcCommandTransport.h"
 #include <cstdio>
 
 namespace geoputer {
 ConsolePort Console;
+
+// These tests model synchronous output with no USB endpoint in flight.
+void CdcCommandTransport::setFileTxWake(bool) {}
+bool CdcCommandTransport::fileTxReady() { return false; }
+bool CdcCommandTransport::takeTxReady() { return true; }
+uint16_t CdcCommandTransport::pendingTx(Session) { return 0; }
 
 bool writeCdcDiagnostic(const void* context, void (*emit)(const void*, ConsoleText&)) {
     ConsoleText text([](void*, std::string_view part) {

@@ -3,6 +3,7 @@
 #include "CdcCommandTransport.h"
 #include <Arduino.h>
 #include <tusb.h>
+#include <device/usbd_pvt.h>
 #include <algorithm>
 
 namespace geoputer {
@@ -101,6 +102,25 @@ size_t ConsolePort::tryWriteCommand(CdcOutput::Session session, const uint8_t* b
     if (sent && flush) tud_cdc_n_write_flush(itf);
     xSemaphoreGive(tx_lock);
     return sent;
+}
+
+uint16_t ConsolePort::pendingCommandOutput(CdcOutput::Session session) {
+    constexpr uint8_t in_endpoint = 0x84; // Arduino USBCDC data IN endpoint.
+    constexpr uint16_t fifo_size = CFG_TUD_CDC_TX_BUFSIZE;
+    if (!tx_lock || xSemaphoreTake(tx_lock, 0) != pdTRUE) return UINT16_MAX;
+    uint16_t pending = fifo_size + 1;
+    if (CdcCommandTransport::connection() == session && tud_cdc_n_connected(itf)) {
+        const auto queued = fifo_size - tud_cdc_n_write_available(itf);
+        pending = queued + 1;
+        // Claiming excludes both an in-flight transfer and a competing FIFO flush.
+        if (!queued && usbd_edpt_claim(0, in_endpoint)) {
+            pending = fifo_size - tud_cdc_n_write_available(itf);
+            usbd_edpt_release(0, in_endpoint);
+        }
+        if (queued) tud_cdc_n_write_flush(itf);
+    }
+    xSemaphoreGive(tx_lock);
+    return pending;
 }
 
 bool ConsolePort::discardCommandOutput() {

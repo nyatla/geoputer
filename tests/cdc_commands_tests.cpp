@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <utility>
 
 namespace {
 class MemoryTransport final : public geoputer::CommandTransport {
@@ -23,8 +24,9 @@ public:
     }
     uint16_t maxWriteSize(Session id) override { return id == current ? 31 : 0; }
     size_t write(Session id, const uint8_t* bytes, size_t size) override {
-        if (!current || id != current || stalled) return 0;
-        const auto count = std::min(size,size_t(7)); // Force partial JSON and frame writes.
+        if (!current || id != current || stalled || !write_budget) return 0;
+        const auto count = std::min({size,size_t(7),write_budget}); // Force partial writes.
+        write_budget -= count;
         output.append(reinterpret_cast<const char*>(bytes),count);
         return count;
     }
@@ -34,6 +36,11 @@ public:
     Session current = 1;
     std::string input, output;
     bool stalled = false;
+    bool automatic_wake = true, tx_ready = false;
+    uint16_t pending_tx = 0;
+    size_t write_budget = SIZE_MAX;
+    bool takeTxReady() override { return automatic_wake || std::exchange(tx_ready,false); }
+    uint16_t pendingTx(Session) override { return pending_tx; }
 };
 }
 
@@ -190,7 +197,7 @@ int main(int argc, char** argv) {
     file.list.entries[0].directory = false;
     file.list.entries[0].size = 7;
     std::strcpy(file.list.entries[0].name,"record.gps.dat");
-    commands.completeFile({&file,CdcFileError::None});
+    commands.completeFile({&file,CdcFileError::None},now);
     pump();
     assert(!commands.holdingFile());
     assert(transport.output == R"({"jsonrpc":"2.0","id":9,"result":{"entries":[{"name":"record.gps.dat","index":30,"directory":false,"bytes":7}],"cursor":31}})" "\n");
@@ -200,9 +207,10 @@ int main(int argc, char** argv) {
     assert(file_request.offset == 2 && file_request.length == CdcFileRange);
     file = CdcFileReply{};
     file.size = CdcFileRange;
+    file.total = CdcFileRange;
     file.eof = true;
     for (unsigned i = 0; i < file.size; ++i) file.data.bytes[i] = i & 255;
-    commands.completeFile({&file,CdcFileError::None});
+    commands.completeFile({&file,CdcFileError::None},now);
     pump();
     assert(!commands.holdingFile());
     auto position = transport.output.find('\n') + 1;
@@ -214,19 +222,98 @@ int main(int argc, char** argv) {
     assert(transport.output.compare(position,2,std::string("\0\0",2)) == 0);
     assert(transport.output.substr(position+2) == R"({"jsonrpc":"2.0","id":10,"result":{"bytes":4096,"eof":true}})" "\n");
 
+    auto multi_read = read;
+    multi_read.replace(multi_read.find("4096"),4,"4294967295");
+    assert(acceptFile(multi_read).length == UINT32_MAX);
+    file.total = CdcFileRange + 3;
+    file.eof = true;
+    commands.completeFile({&file,CdcFileError::None},now);
+    commands.finish(transport,now,frame.data,true);
+    assert(commands.needsFileChunk() && commands.holdingFile() && !output.tryAcquire());
+    position = transport.output.find('\n') + 1;
+    assert(transport.output.substr(0,position).find(R"("bytes":4099)") != std::string::npos);
+    assert(transport.output.compare(position,2,std::string("\0\x10",2)) == 0);
+    position += 2;
+    const std::string first_chunk(reinterpret_cast<char*>(file.data.bytes),CdcFileRange);
+    const auto refill = commands.prepareFileRefill();
+    assert(refill.offset <= CdcFileBufferBytes - CdcFileRange);
+    assert(refill.offset > 0 && transport.output.size() + refill.offset == position+CdcFileRange);
+    commands.fileRefillQueued();
+    // USB can use all remaining bytes while the refill is still pending.
+    commands.finish(transport,now,frame.data,true);
+    assert(transport.output.size() == position+CdcFileRange);
+    assert(transport.output.compare(position,CdcFileRange,first_chunk) == 0);
+    std::memcpy(file.data.bytes+refill.offset,"end",3);
+    commands.completeFileChunk({3,CdcFileError::None});
+    pump();
+    position += CdcFileRange;
+    assert(!commands.holdingFile());
+    assert(transport.output.compare(position,7,std::string("\x03\0" "end\0\0",7)) == 0);
+    assert(transport.output.substr(position+7) == R"({"jsonrpc":"2.0","id":10,"result":{"bytes":4099,"eof":true}})" "\n");
+
+    acceptFile(multi_read);
+    file.size = CdcFileRange;
+    commands.completeFile({&file,CdcFileError::None},now);
+    commands.finish(transport,now,frame.data,true);
+    assert(commands.needsFileChunk());
+    const auto partial_size = transport.output.size();
+    commands.prepareFileRefill();
+    commands.fileRefillQueued();
+    commands.completeFileChunk({0,CdcFileError::Io});
+    commands.finish(transport,now,frame.data,true);
+    assert(!transport.current && !commands.holdingFile() && transport.output.size() == partial_size);
+    transport.current = 1;
+    file.total = CdcFileRange;
+
     acceptFile(read);
-    commands.completeFile({&file,CdcFileError::None});
-    commands.poll(transport,now,true);
+    commands.completeFile({&file,CdcFileError::None},now);
+    transport.automatic_wake = false;
+    transport.write_budget = 80;
+    commands.finish(transport,now,frame.data,true);
+    assert(commands.holdingFile() && !output.tryAcquire());
+    assert(transport.output.size() == 80); // One wake fills all the space available.
+    transport.write_budget = SIZE_MAX;
+    commands.finish(transport,now+10,frame.data,true);
+    assert(transport.output.size() == 80); // Time or unrelated App activity cannot retry a blocked write.
+    transport.tx_ready = true;
+    transport.pending_tx = 1;
+    commands.finish(transport,now+2001,frame.data,true);
+    assert(!commands.holdingFile() && commands.sendingFileRange() && !output.tryAcquire());
+    assert(transport.output.find(R"("bytes":4096,"eof":true)") != std::string::npos);
+    transport.pending_tx = 0;
+    transport.tx_ready = true;
+    commands.finish(transport,now+2002,frame.data,true);
+    assert(!commands.sendingFileRange());
+    now += 2002;
+
+    acceptFile(read);
+    commands.completeFile({&file,CdcFileError::None},now);
+    transport.pending_tx = 1;
+    commands.finish(transport,now,frame.data,true);
+    assert(!commands.holdingFile() && commands.sendingFileRange());
+    commands.finish(transport,now+29999,frame.data,true);
+    assert(commands.sendingFileRange() && transport.current);
+    commands.finish(transport,now+30000,frame.data,true);
+    assert(!commands.sendingFileRange() && !transport.current);
+    now += 30000;
+    transport.current = 2;
+    transport.pending_tx = 0;
+
+    acceptFile(read);
+    commands.completeFile({&file,CdcFileError::None},now);
+    transport.write_budget = 80;
     commands.finish(transport,now,frame.data,true);
     assert(commands.holdingFile() && !output.tryAcquire());
     transport.current = 0;
-    commands.poll(transport,now,true);
+    commands.finish(transport,now,frame.data,true);
     assert(!commands.holdingFile() && output.tryAcquire());
+    transport.write_budget = SIZE_MAX;
+    transport.automatic_wake = true;
     output.release();
     transport.current = 3;
 
     acceptFile(read);
-    commands.completeFile({nullptr,CdcFileError::Active});
+    commands.completeFile({nullptr,CdcFileError::Active},now);
     pump();
     assert(transport.output.find(R"("message":"active_file")") != std::string::npos);
     // BLE CDC supplies the same UI protocol and only the BLE capabilities.

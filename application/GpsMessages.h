@@ -48,6 +48,7 @@ union UiRequestPayload {
 union StorageRequestPayload {
     ScreenshotWrite* screenshot;
     CdcFileRequest cdc_file;
+    CdcFileRefill cdc_refill;
     StartupFile* startup_file;
     StorageCommand storage_command;
     ManualClockInput clock_hint;
@@ -64,6 +65,7 @@ union AppNotificationPayload {
     IndexProgress index_progress;
     LogStatisticsProgress log_progress;
     UiContentChanged changed;
+    CdcFileChunkResult cdc_chunk;
     GpsSnapshot gps;
     StorageCompletion storage_completion;
     RgCacheSnapshot rg;

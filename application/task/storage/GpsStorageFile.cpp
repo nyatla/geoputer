@@ -38,6 +38,7 @@ CdcFileResult GpsStorageTask::readCdcFile(const CdcFileRequest& request) {
     SdAccessScope access(this);
     const auto error = request.list ? listCdcFiles(request,path,*loan) : readCdcRange(request,path,*loan);
     if (error == CdcFileError::None) return {loan,error};
+    cdc_reader_.reset();
     screens.endFile(memory);
     return {nullptr,error};
 }
@@ -91,7 +92,7 @@ CdcFileError GpsStorageTask::listCdcFiles(const CdcFileRequest& request, const M
 
 CdcFileError GpsStorageTask::readCdcRange(const CdcFileRequest& request, const ManagedPath& path,
                                          CdcFileReply& reply) {
-    if (!request.length || request.length > CdcFileRange ||
+    if (!request.length ||
         (path.folder != ManagedFolder::Logs && path.folder != ManagedFolder::Export &&
          path.folder != ManagedFolder::Dataset)) return CdcFileError::Invalid;
 
@@ -133,17 +134,47 @@ CdcFileError GpsStorageTask::readCdcRange(const CdcFileRequest& request, const M
     }
     if (!listedEntry(path,name,(info.fattrib & AM_DIR) != 0,writer.retainedName())) return CdcFileError::Invalid;
     if (request.offset > info.fsize) return CdcFileError::Range;
-    reply.size = std::min<uint32_t>(request.length,info.fsize-request.offset);
-    reply.eof = request.offset + reply.size == info.fsize;
-    if (!reply.size) return CdcFileError::None;
-    auto* slot = work().files().tryAvailable();
-    if (!slot) return CdcFileError::Busy;
-    ReadFile file(drive_,slot);
+    reply.total = std::min<uint32_t>(request.length,info.fsize-request.offset);
+    reply.eof = request.offset + reply.total == info.fsize;
+    if (!reply.total) return CdcFileError::None;
+
+    // Map and local log reads share the primary slot. The map reservation
+    // keeps them out until CDC returns it. Recording owns a separate handle.
+    auto* slot = reply.total <= CdcFileRange ? work().files().tryAvailable() : &work().files().primary();
+    if (!slot || slot->inUse()) return CdcFileError::Busy;
+    auto& file = cdc_reader_.emplace(drive_,slot);
     const auto opened = file.openNativeRead(file_path.view());
     if (opened != FR_OK) return fileError(opened);
-    const bool read = file.seek(request.offset) && file.read(reply.data.bytes,reply.size);
-    const bool closed = file.close();
-    return read && closed ? CdcFileError::None : CdcFileError::Io;
+    if (!file.seek(request.offset)) return CdcFileError::Io;
+    cdc_remaining_ = reply.total;
+    reply.size = std::min<uint32_t>(CdcFileRange,cdc_remaining_);
+    return fillCdcChunk(reply.data.bytes,reply.size);
+}
+
+CdcFileError GpsStorageTask::fillCdcChunk(uint8_t* target, uint16_t size) {
+    if (!cdc_reader_->read(target,size)) {
+        cdc_reader_.reset();
+        return CdcFileError::Io;
+    }
+    cdc_remaining_ -= size;
+    if (cdc_remaining_) return CdcFileError::None;
+    const bool closed = cdc_reader_->close();
+    cdc_reader_.reset();
+    return closed ? CdcFileError::None : CdcFileError::Io;
+}
+
+CdcFileChunkResult GpsStorageTask::continueCdcFile(const CdcFileRefill& request) {
+    if (CdcCommandTransport::connection() != request.session) return {0,CdcFileError::Cancelled};
+    if (!cdc_reader_) return {0,CdcFileError::Io};
+    const auto size = static_cast<uint16_t>(std::min<uint32_t>(CdcFileRange,cdc_remaining_));
+    if (request.offset > CdcFileBufferBytes - size) return {0,CdcFileError::Invalid};
+    auto& reply = gpsState().code_images_.map.file();
+    // The App can run during this read. Publish one access notification, so
+    // starting the read does not force a second synchronous UI update.
+    beginSdAccess(false);
+    const auto error = fillCdcChunk(reply.data.bytes+request.offset,size);
+    sdEnd();
+    return {size,error};
 }
 
 } // namespace geoputer

@@ -9,11 +9,23 @@ namespace {
 std::atomic<CommandTransport::Session> line{0};
 std::atomic<void (*)(void*)> activity_handler{nullptr};
 std::atomic<bool> file_tx_wake{false};
+std::atomic<bool> file_tx_ready{false};
 void* activity_context = nullptr;
 
 void discardInput() {
     for (int pending = Console.available(); pending > 0; --pending)
         if (Console.read() < 0) break;
+}
+
+void notifyActivity() {
+    const auto handler = activity_handler.load();
+    if (handler && Console.commandModeReady()) handler(activity_context);
+}
+
+void notifyFileTx() {
+    if (!file_tx_wake.load()) return;
+    file_tx_ready.store(true);
+    notifyActivity();
 }
 
 void onCdcEvent(void*, esp_event_base_t, int32_t event, void*) {
@@ -32,15 +44,14 @@ void onCdcEvent(void*, esp_event_base_t, int32_t event, void*) {
             break;
         }
         case ARDUINO_USB_CDC_TX_EVENT:
-            if (!file_tx_wake.load()) return;
-            break;
+            notifyFileTx();
+            return;
         case ARDUINO_USB_CDC_RX_EVENT:
             break;
         default:
             return;
     }
-    const auto handler = activity_handler.load();
-    if (handler && Console.commandModeReady()) handler(activity_context);
+    notifyActivity();
 }
 
 } // namespace
@@ -61,6 +72,19 @@ void CdcCommandTransport::setActivityHandler(void (*handler)(void*), void* conte
 
 void CdcCommandTransport::setFileTxWake(bool enabled) {
     file_tx_wake.store(enabled);
+    if (!enabled) file_tx_ready.store(false);
+}
+
+bool CdcCommandTransport::fileTxReady() {
+    return file_tx_ready.load();
+}
+
+bool CdcCommandTransport::takeTxReady() {
+    return file_tx_ready.exchange(false);
+}
+
+uint16_t CdcCommandTransport::pendingTx(Session session) {
+    return Console.pendingCommandOutput(session);
 }
 
 bool CdcCommandTransport::inputPending() const {
@@ -183,6 +207,7 @@ bool CdcCommandTransport::sendJson(const void* context,
     }
     if (!complete) output.abort(*this, expected);
     output.release();
+    notifyFileTx(); // A file response may be waiting for this output lease.
     return complete;
 }
 

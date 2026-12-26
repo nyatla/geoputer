@@ -49,7 +49,7 @@ enum class MessageKind : uint8_t {
     StartLogExport, LogExportProgress, LogExportCompleted,
     BeginPlaceSearch, CommitPlaceSearch, DiscardPlaceSearch,
     BeginDatasetRead, CommitDatasetRead, DiscardDatasetRead, DatasetReadError, UpdateDatasetProgress, ControlAudio,
-    AlarmRegionReady, BeginStartupFile, ReadStartupFile, SaveScreenshot, CdcActivity, BeginRemoteDataset, ReadCdcFile, ReleaseCdcFile,
+    AlarmRegionReady, BeginStartupFile, ReadStartupFile, SaveScreenshot, CdcActivity, BeginRemoteDataset, ReadCdcFile, ReleaseCdcFile, ContinueCdcFile, CdcFileChunkReady,
 };
 enum class OperationStatus : uint8_t { Ok, InvalidRequest, StaleContent, Unavailable };
 struct MessageHeader {

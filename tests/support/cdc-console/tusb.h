@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+inline constexpr uint16_t CFG_TUD_CDC_TX_BUFSIZE = 64;
+
 inline bool tud_cdc_n_connected(int) { return HostCdc::connected; }
 inline size_t tud_cdc_n_write_available(int) { return std::min<size_t>(64, HostCdc::budget); }
 inline size_t tud_cdc_n_write(int, const void* data, size_t size) {

@@ -38,6 +38,7 @@ void deliver(GpsApplication& app) {
 }
 namespace geoputer {
 CommandTransport::Session CdcCommandTransport::session() { return 0; }
+CommandTransport::Session CdcCommandTransport::currentSession() const { return 0; }
 size_t CdcCommandTransport::read(Session, uint8_t*, size_t) { return 0; }
 uint16_t CdcCommandTransport::maxWriteSize(Session) { return 0; }
 size_t CdcCommandTransport::write(Session, const uint8_t*, size_t) { return 0; }

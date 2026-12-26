@@ -12,6 +12,7 @@ public:
 
     // Zero means the stream is unavailable. A new stream has a new session ID.
     virtual Session session() = 0;
+    virtual bool isSessionCurrent(Session id) { return session() == id; }
     virtual size_t read(Session session, uint8_t* bytes, size_t capacity) = 0;
     // Nonblocking. The caller retains unsent bytes after a partial write.
     virtual uint16_t maxWriteSize(Session session) = 0;
@@ -20,6 +21,8 @@ public:
         return write(session, bytes, size);
     }
     virtual void flush(Session) {}
+    virtual bool takeTxReady() { return true; }
+    virtual uint16_t pendingTx(Session) { return 0; }
     virtual void close(Session session) = 0;
 };
 

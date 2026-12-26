@@ -36,9 +36,16 @@ public:
         if (waiting_key && !commands_.waitingForKey()) ui.cancelKey();
     }
 
+    CommandTransport::Session session() const { return commands_.session(); }
     bool sending() const { return commands_.sending(); }
+    bool needsFileChunk() const { return commands_.needsFileChunk(); }
+    CdcFileRefill prepareFileRefill() { return commands_.prepareFileRefill(); }
+    void fileRefillQueued() { commands_.fileRefillQueued(); }
+    void completeFileChunk(CdcFileChunkResult result) { commands_.completeFileChunk(result); }
     bool holdingFile() const { return commands_.holdingFile(); }
-    void completeFile(CdcFileResult result) { commands_.completeFile(result); }
+    void completeFile(CdcFileResult result, uint32_t now) { commands_.completeFile(result, now); }
+    bool sendingFileRange() const { return commands_.sendingFileRange(); }
+    uint32_t fileTxWait(uint32_t now) const { return commands_.fileTxWait(now); }
     void completeDataset(DatasetError error) { commands_.completeDataset(error); }
 
 private:

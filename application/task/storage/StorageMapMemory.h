@@ -20,6 +20,7 @@ public:
     bool exporting()const {return role_==Role::Export;}
     bool sendingFile()const {return role_==Role::File;}
     map::CodeImageBuffer& image() {assert(available());return data_.map;}
+    CdcFileReply& file() {assert(sendingFile());return data_.file;}
     LogExporter& exporter() {assert(exporting());return data_.exporter;}
 private:
     friend class StorageIndexLease;

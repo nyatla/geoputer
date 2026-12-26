@@ -32,6 +32,7 @@ bool reject_ui_update=false;
 CommandTransport::Session cdc_session = 0;
 std::string cdc_input, cdc_output;
 CdcFileReply cdc_file_reply{};
+AppNotification pending_cdc_chunk{};
 bool cdc_file_pinned=false, cdc_stalled=false;
 ActionResult last_ui_result=ActionResult::None;
 void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
@@ -106,18 +107,35 @@ void route(QueueHandle_t queue) {
         if(hold_place_queries)return;
         StorageRequest command{};app->storage_.inbox().receive(command);calls.push_back(command.kind);
         prepareSyncReturn(reply,TaskId::Storage,command,1);auto& result=reply.payload.result;
-        if (command.kind == MessageKind::ReadCdcFile || command.kind == MessageKind::ReleaseCdcFile) {
+        if (command.kind == MessageKind::ReadCdcFile || command.kind == MessageKind::ContinueCdcFile ||
+            command.kind == MessageKind::ReleaseCdcFile) {
             if (command.kind == MessageKind::ReadCdcFile) {
                 check(!cdc_file_pinned && !command.payload.cdc_file.list &&
                       command.payload.cdc_file.path == "/geoputer/logs/sample.gps.dat" &&
-                      command.payload.cdc_file.offset == 0 && command.payload.cdc_file.length == 64,
+                      command.payload.cdc_file.offset == 0,
                       "App submits the CDC read to Storage");
                 cdc_file_pinned = true;
                 cdc_file_reply = CdcFileReply{};
-                cdc_file_reply.size = 5;
+                const auto length = command.payload.cdc_file.length;
+                check(length == 64 || length == CdcFileRange + 5,"CDC sends the requested range to Storage");
+                cdc_file_reply.total = length == 64 ? 5 : length;
+                cdc_file_reply.size = length == 64 ? 5 : CdcFileRange;
                 cdc_file_reply.eof = true;
+                std::memset(cdc_file_reply.data.bytes,'x',cdc_file_reply.size);
                 std::memcpy(cdc_file_reply.data.bytes,"track",5);
                 result.cdc_file = {&cdc_file_reply,CdcFileError::None};
+            } else if (command.kind == MessageKind::ContinueCdcFile) {
+                const auto refill = command.payload.cdc_refill;
+                check(cdc_file_pinned && refill.session == cdc_session &&
+                      refill.offset > 0 && refill.offset <= CdcFileBufferBytes - CdcFileRange,
+                      "refill appends to untransmitted data in the same CDC loan");
+                check(!pending_cdc_chunk.request_id,"only one CDC refill can be pending");
+                std::memcpy(cdc_file_reply.data.bytes+refill.offset,"tail!",5);
+                pending_cdc_chunk.kind = MessageKind::CdcFileChunkReady;
+                pending_cdc_chunk.source = TaskId::Storage;
+                pending_cdc_chunk.request_id = command.request_id;
+                pending_cdc_chunk.payload.cdc_chunk = {5,CdcFileError::None};
+                return;
             } else {
                 check(cdc_file_pinned,"App returns exactly one Storage loan");
                 cdc_file_pinned = false;
@@ -198,6 +216,7 @@ void CdcCommandTransport::setActivityHandler(void (*)(void*), void*) {}
 void CdcCommandTransport::startCommands() {}
 bool CdcCommandTransport::inputPending() const { return !cdc_input.empty(); }
 CommandTransport::Session CdcCommandTransport::session() { return cdc_session; }
+CommandTransport::Session CdcCommandTransport::currentSession() const { return cdc_session; }
 size_t CdcCommandTransport::read(Session id, uint8_t* bytes, size_t capacity) {
     if (id != cdc_session) return 0;
     const auto count = std::min(capacity, cdc_input.size());
@@ -544,8 +563,15 @@ int main(){
     const auto before_remote = app->generation_;
     app->ui_.cdcExchange().markReady();
     cdc_session=1;
+    const auto deliverCdcChunk = [&] {
+        if (!pending_cdc_chunk.request_id) return;
+        const auto ready = pending_cdc_chunk;
+        pending_cdc_chunk = {};
+        app->handleNotification(ready);
+    };
     const auto runCdc = [&] {
         for (unsigned i = 0; i < 16; ++i) {
+            deliverCdcChunk();
             app->serviceCdc(host_tick);
             if (cdc_input.empty() && !app->cdc_commands_.sending()) return;
         }
@@ -616,6 +642,27 @@ int main(){
     check(!cdc_file_pinned && cdc_output.find("track") != std::string::npos &&
           cdc_output.find(R"("bytes":5,"eof":true)") != std::string::npos,
           "CDC read during normal recording returns the loan after the entire response");
+    const auto call_start = calls.size();
+    const auto multi_file_line = R"({"jsonrpc":"2.0","id":8,"method":"fs.read","params":{"file":"/geoputer/logs/sample.gps.dat","offset":0,"length":4101}})" "\n";
+    sendCdc(multi_file_line);
+    const auto body = cdc_output.find('\n') + 1;
+    check(!cdc_file_pinned && cdc_output.compare(body,7,std::string("\0\x10" "track",7)) == 0 &&
+          cdc_output.compare(body+CdcFileRange+2,9,std::string("\x05\0" "tail!\0\0",9)) == 0 &&
+          cdc_output.find(R"("result":{"bytes":4101,"eof":true})") != std::string::npos,
+          "one CDC request sends both Storage chunks before the final response");
+    check(std::vector<MessageKind>(calls.begin()+call_start,calls.end()) ==
+          std::vector<MessageKind>{MessageKind::ReadCdcFile,MessageKind::ContinueCdcFile,MessageKind::ReleaseCdcFile},
+          "one read, one refill, and one release through the App");
+    cdc_input = multi_file_line;
+    while (!cdc_input.empty()) app->serviceCdc(host_tick);
+    check(pending_cdc_chunk.request_id && cdc_file_pinned,"CDC has a refill in flight");
+    cdc_session = 0;
+    app->serviceCdc(host_tick);
+    check(cdc_file_pinned,"disconnect defers return while Storage owns the append region");
+    deliverCdcChunk();
+    app->serviceCdc(host_tick);
+    check(!cdc_file_pinned,"refill completion returns the loan after disconnect");
+    cdc_session = 2;
     cdc_input = file_line;
     cdc_stalled = true;
     while (!cdc_input.empty()) app->serviceCdc(host_tick);

@@ -255,6 +255,10 @@ bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult
 }
 
 void GpsApplication::handleNotification(const AppNotification& event) {
+    if (event.source == TaskId::Storage && event.kind == MessageKind::CdcFileChunkReady) {
+        cdc_commands_.completeFileChunk(event.payload.cdc_chunk);
+        return;
+    }
     if (event.kind == MessageKind::CdcActivity) {
         if (event.source == TaskId::Application) cdc_wake_pending_.store(false);
         return;
@@ -1273,8 +1277,16 @@ void GpsApplication::runOnce() {
     if(clock_acquire_pending_ &&
        (wait==portMAX_DELAY || wait>pdMS_TO_TICKS(100)))wait=pdMS_TO_TICKS(100);
     if(browse_cancel_ || browse_release_generation_ || (screenResources().hasLogs() && screenResources().logs().need && !browse_waiting_)) { if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(50)) wait=pdMS_TO_TICKS(50); }
-    if ((cdc_file_borrowed_ || cdc_commands_.sending() || CdcCommandTransport::system().inputPending()) &&
-        (wait == portMAX_DELAY || wait > pdMS_TO_TICKS(10))) wait = pdMS_TO_TICKS(10);
+    if (cdc_commands_.sendingFileRange()) {
+        auto cdc_wait = CdcCommandTransport::fileTxReady() ? 0 :
+            pdMS_TO_TICKS(cdc_commands_.fileTxWait(taskTimeMs()));
+        // A refill still due after serviceCdc means the Storage mailbox was occupied.
+        if (cdc_commands_.needsFileChunk() && cdc_wait > 1) cdc_wait = 1;
+        if (wait == portMAX_DELAY || wait > cdc_wait) wait = cdc_wait;
+    } else if ((cdc_file_borrowed_ || cdc_commands_.sending() || CdcCommandTransport::system().inputPending()) &&
+               (wait == portMAX_DELAY || wait > pdMS_TO_TICKS(10))) {
+        wait = pdMS_TO_TICKS(10);
+    }
     if (notifications_.receive(event, wait)) handleNotification(event);
 }
 

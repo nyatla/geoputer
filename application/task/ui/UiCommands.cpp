@@ -7,6 +7,7 @@
 #include "../../Settings.h"
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 #include <new>
 
 namespace geoputer {
@@ -14,6 +15,7 @@ namespace {
 constexpr unsigned FrameWidth = 240, FrameHeight = 135;
 constexpr unsigned FrameBytes = FrameWidth * FrameHeight * config::UiColorDepth / 8;
 constexpr uint16_t FrameChunkBytes = 256;
+constexpr uint32_t FileTxStallMs = 30000;
 static_assert(FrameBytes <= UINT16_MAX);
 
 std::string_view stringToken(std::string_view token) {
@@ -40,7 +42,7 @@ bool readFileRequest(bool listing, const ble::NusRequestParser::Request::Paramet
         if (!file.cursor.empty() && file.cursor != "null" && !numberToken(file.cursor,out.offset)) return false;
     } else {
         if (!file.cursor.empty() || !numberToken(file.offset,out.offset) || !numberToken(file.length,out.length) ||
-            !out.length || out.length > CdcFileRange) return false;
+            !out.length) return false;
         if (file.index.empty()) {
             if (!file.directory.empty()) return false;
             out.path = stringToken(file.id);
@@ -92,11 +94,14 @@ SerialUiInput decodeUiCommandKey(std::string_view line) {
 void UiCommands::reset() {
     reply_ = Reply::None;
     file_ = nullptr;
+    file_sent_ = 0;
     json_cursor_ = {};
     length_ = 0;
     id_ = {};
     too_long_ = false;
     offset_ = chunk_pos_ = 0;
+    file_tx_blocked_ = false;
+    file_drain_pending_ = UINT16_MAX;
 }
 
 void UiCommands::releaseOutput() {
@@ -157,15 +162,51 @@ void UiCommands::completeDataset(DatasetError error) {
 
 }
 
-void UiCommands::completeFile(CdcFileResult result) {
+void UiCommands::completeFile(CdcFileResult result, uint32_t now) {
     if (reply_ != Reply::FilePending) return;
     file_ = result.data;
+    file_end_ = file_ ? file_->size : 0;
     file_error_ = result.error;
     reply_ = !file_ ? Reply::FileError : list_file_ ? Reply::FileList :
         file_->size ? Reply::FileHeader : Reply::FileDone;
+    started_ = now;
+}
+
+bool UiCommands::needsFileChunk() const {
+    if (reply_ != Reply::FileData || file_refill_pending_) return false;
+    const auto queued = file_end_ - offset_;
+    const auto sent = file_sent_ + (chunk_pos_ > 2 ? chunk_pos_ - 2 : 0);
+    return queued <= CdcFileBufferBytes - CdcFileRange && sent + queued < file_->total;
+}
+
+CdcFileRefill UiCommands::prepareFileRefill() {
+    if (CdcFileBufferBytes - file_end_ < CdcFileRange) {
+        const auto queued = file_end_ - offset_;
+        auto* bytes = file_->data.bytes;
+        std::memmove(bytes,bytes+offset_,queued);
+        offset_ = 0;
+        file_end_ = queued;
+    }
+    return {session_,file_end_};
+}
+
+void UiCommands::completeFileChunk(CdcFileChunkResult result) {
+    if (!file_refill_pending_) return;
+    file_refill_pending_ = false;
+    if (reply_ != Reply::FileData) return; // The stream can abort before Storage returns.
+    if (result.error != CdcFileError::None) reply_ = Reply::FileAbort;
+    else file_end_ += result.size;
+    file_tx_blocked_ = false;
+}
+
+uint32_t UiCommands::fileTxWait(uint32_t now) const {
+    if (owns_output_) return output_.stallRemaining(now, FileTxStallMs);
+    const auto elapsed = now - started_;
+    return elapsed < FileTxStallMs ? FileTxStallMs - elapsed : 0;
 }
 
 SerialUiInput UiCommands::poll(CommandTransport& transport, uint32_t now, bool key_enabled) {
+    if (sendingFileRange()) return {}; // finish() owns the event-driven response.
     const bool acquiring = !owns_output_;
     if (acquiring) {
         if (!output_.tryAcquire()) return {};
@@ -303,7 +344,7 @@ void UiCommands::writeJson(CommandJsonWriter& json) const {
             json.key("params");
             json.object();
             json.field("index",0);
-            json.field("bytes",file_->size);
+            json.field("bytes",file_->total);
             json.key("binary");
             json.object();
             json.field("mode","single");
@@ -314,7 +355,7 @@ void UiCommands::writeJson(CommandJsonWriter& json) const {
         case Reply::FileDone:
             json.key("result");
             json.object();
-            json.field("bytes",file_->size);
+            json.field("bytes",file_->total);
             json.field("eof",file_->eof);
             json.end();
             break;
@@ -366,13 +407,38 @@ void UiCommands::writeJson(CommandJsonWriter& json) const {
     json.newline();
 }
 
-bool UiCommands::sendChunk(CommandTransport& transport, const uint8_t* frame, uint16_t size, uint32_t now) {
+bool UiCommands::sendChunkHeader(CommandTransport& transport, uint16_t size, uint32_t now) {
     if (chunk_pos_ < 2) {
         const uint8_t header[]{static_cast<uint8_t>(size),static_cast<uint8_t>(size >> 8)};
         const auto sent = output_.write(transport,session_,header+chunk_pos_,2-chunk_pos_,now);
         chunk_pos_ += sent;
-        if (chunk_pos_ < 2) return false;
     }
+    return chunk_pos_ >= 2;
+}
+
+bool UiCommands::sendFileData(CommandTransport& transport, uint32_t now) {
+    const auto size = std::min<uint32_t>(CdcFileRange,file_->total-file_sent_);
+    while (!needsFileChunk() && offset_ < file_end_) {
+        if (!sendChunkHeader(transport,size,now)) return false;
+        constexpr auto refill_threshold = CdcFileBufferBytes - CdcFileRange;
+        const auto queued = file_end_ - offset_;
+        const auto available = !file_refill_pending_ && queued > refill_threshold ? queued-refill_threshold : queued;
+        const auto count = std::min<unsigned>(available,size+2-chunk_pos_);
+        const auto sent = output_.write(transport,session_,file_->data.bytes+offset_,count,now);
+        if (!sent) return false;
+        offset_ += sent;
+        chunk_pos_ += sent;
+        if (chunk_pos_ == size+2) {
+            file_sent_ += size;
+            chunk_pos_ = 0;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool UiCommands::sendChunk(CommandTransport& transport, const uint8_t* frame, uint16_t size, uint32_t now) {
+    if (!sendChunkHeader(transport,size,now)) return false;
     if (size) {
         const auto sent = output_.write(transport,session_,frame+offset_+chunk_pos_-2,size+2-chunk_pos_,now);
         chunk_pos_ += sent;
@@ -384,8 +450,29 @@ bool UiCommands::sendChunk(CommandTransport& transport, const uint8_t* frame, ui
 }
 
 void UiCommands::finish(CommandTransport& transport, uint32_t now, const uint8_t* frame, bool key_ready, bool frame_ready) {
-    if (!owns_output_) return;
-    if (!output_.available(transport, session_, now) || now - started_ >= 30000) {
+    const bool sending_file = sendingFileRange();
+    if (sending_file) {
+        // Check session and deadline even when no TX wake has arrived.
+        if (reply_ == Reply::FileAbort || !transport.isSessionCurrent(session_) || !fileTxWait(now)) {
+            if (owns_output_) {
+                output_.abort(transport, session_);
+                releaseOutput();
+            }
+            reset();
+            return;
+        }
+        const bool ready = transport.takeTxReady();
+        if (file_tx_blocked_ && !ready) return;
+        // Consume the old wake before writing; any wake arriving during a write stays pending.
+        file_tx_blocked_ = true;
+        if (!owns_output_) {
+            if (!output_.tryAcquire()) return;
+            owns_output_ = true;
+            output_.start(started_);
+        }
+    } else if (!owns_output_) {
+        return;
+    } else if (!output_.available(transport, session_, now) || now - started_ >= 30000) {
         output_.abort(transport, session_);
         reset();
         releaseOutput();
@@ -408,16 +495,42 @@ void UiCommands::finish(CommandTransport& transport, uint32_t now, const uint8_t
             if (!sendChunk(transport,frame,size,now)) return;
             if (reply_ == Reply::FrameTerminator) reply_ = Reply::FrameDone;
             else if (offset_ == FrameBytes) reply_ = Reply::FrameTerminator;
-        } else if (reply_ == Reply::FileData || reply_ == Reply::FileTerminator) {
-            const auto size = reply_ == Reply::FileData ? file_->size : 0;
-            if (!sendChunk(transport,file_->data.bytes,size,now)) return;
-            reply_ = reply_ == Reply::FileData ? Reply::FileTerminator : Reply::FileDone;
+        } else if (reply_ == Reply::FileData) {
+            if (!sendFileData(transport,now)) {
+                if (needsFileChunk()) file_tx_blocked_ = false;
+                return;
+            }
+            if (file_sent_ == file_->total) reply_ = Reply::FileTerminator;
+        } else if (reply_ == Reply::FileTerminator) {
+            if (!sendChunk(transport,nullptr,0,now)) return;
+            reply_ = Reply::FileDone;
+        } else if (reply_ == Reply::FileDrain) {
+            const auto pending = transport.pendingTx(session_);
+            if (pending) {
+                if (pending < file_drain_pending_) {
+                    if (file_drain_pending_ != UINT16_MAX)
+                        output_.recordWrite(now); // The FIFO drained further.
+                    file_drain_pending_ = pending;
+                }
+                return;
+            }
+            reset();
+            releaseOutput();
         } else {
-            if (!output_.writeJson(transport, session_, now, json_cursor_,
-                                   [this](CommandJsonWriter& json) { writeJson(json); })) return;
+            auto position = json_cursor_;
+            while (!output_.writeJson(transport, session_, now, json_cursor_,
+                                      [this](CommandJsonWriter& json) { writeJson(json); })) {
+                if (!sending_file ||
+                    (position.token == json_cursor_.token && position.byte == json_cursor_.byte)) return;
+                position = json_cursor_;
+            }
             if (reply_ == Reply::FrameHeader) reply_ = Reply::FrameData;
             else if (reply_ == Reply::FileHeader) reply_ = Reply::FileData;
-            else {
+            else if (reply_ == Reply::FileDone) {
+                // TinyUSB has copied the reply. Keep the stream lease until its final transfer completes.
+                file_ = nullptr;
+                reply_ = Reply::FileDrain;
+            } else {
                 reset();
                 releaseOutput();
                 return;

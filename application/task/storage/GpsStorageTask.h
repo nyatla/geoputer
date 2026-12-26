@@ -3,6 +3,7 @@
 #include <SPI.h>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include "SettingsStore.h"
 #include "galuchat/PlaceLookup.h"
 #include "log/LogWriter.h"
@@ -38,6 +39,8 @@ private:
     bool hasJob() const { return job_kind_ != JobKind::None; }
     void handle(const StorageRequest& request);
     CdcFileResult readCdcFile(const CdcFileRequest& request);
+    CdcFileChunkResult continueCdcFile(const CdcFileRefill& request);
+    CdcFileError fillCdcChunk(uint8_t* target, uint16_t size);
     CdcFileError listCdcFiles(const CdcFileRequest&, const ManagedPath&, CdcFileReply&);
     CdcFileError readCdcRange(const CdcFileRequest&, const ManagedPath&, CdcFileReply&);
     void sendReturn();
@@ -49,6 +52,7 @@ private:
     void notifyActivity();
     static void indexProgress(void*,const IndexProgress&);
     void sdBegin() override;
+    void beginSdAccess(bool publish);
     void sdEnd() override;
     void cacheState(RgCacheState state, bool new_dataset = false) override;
     static void indexIoCheckpoint(void*);
@@ -92,6 +96,8 @@ private:
     JobKind job_kind_ = JobKind::None;
     // Destroy readers/writers while observer state and SPI are still alive.
     GpsStorageResources resources_;
+    std::optional<ReadFile> cdc_reader_;
+    uint32_t cdc_remaining_ = 0;
 
 };
 

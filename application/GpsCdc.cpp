@@ -39,7 +39,7 @@ void GpsApplication::serviceCdc(uint32_t now) {
             callTask(TaskId::Storage,storage_.inbox(),request,result) && result.status == OperationStatus::Ok)
             response = result.cdc_file;
         cdc_file_borrowed_ = cdc_file_borrowed_ || response.data != nullptr;
-        cdc_commands_.completeFile(response);
+        cdc_commands_.completeFile(response, taskTimeMs());
     } else if (input.kind == SerialUiInput::Kind::DatasetApply) {
         DatasetRequest request{};
         request.remote = true;
@@ -49,10 +49,21 @@ void GpsApplication::serviceCdc(uint32_t now) {
         if (!requestDataset(request)) cdc_commands_.completeDataset(DatasetError::Busy);
     }
     // Arm before writing: a TX completion can arrive while finish() is running.
-    const bool sending_file = cdc_commands_.holdingFile();
+    const bool sending_file = cdc_commands_.sendingFileRange();
     cdc.setFileTxWake(sending_file);
     cdc_commands_.finish(cdc, ui, ui_.frameBuffer(), taskTimeMs());
-    if (sending_file && !cdc_commands_.holdingFile()) cdc.setFileTxWake(false);
+    if (cdc_commands_.needsFileChunk() && cdc.isSessionCurrent(cdc_commands_.session())) {
+        StorageRequest request{};
+        request.kind = MessageKind::ContinueCdcFile;
+        request.source = TaskId::Application;
+        request.request_id = cdc_commands_.session();
+        request.payload.cdc_refill = cdc_commands_.prepareFileRefill();
+        if (sendSpeculative(storage_.inbox(),request) == SpeculativeResult::Queued) {
+            cdc_commands_.fileRefillQueued();
+            cdc_commands_.finish(cdc, ui, ui_.frameBuffer(), taskTimeMs());
+        }
+    }
+    if (sending_file && !cdc_commands_.sendingFileRange()) cdc.setFileTxWake(false);
     returnFile();
 }
 

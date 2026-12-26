@@ -35,7 +35,11 @@ public:
         return count;
     }
 
-    bool inTime(uint32_t now) const { return now - progress_ < StallMs; }
+    uint32_t stallRemaining(uint32_t now, uint32_t limit) const {
+        const auto elapsed = now - progress_;
+        return elapsed < limit ? limit - elapsed : 0;
+    }
+    bool inTime(uint32_t now) const { return stallRemaining(now, StallMs) != 0; }
     bool startedWriting() const { return written_; }
 
     void recordWrite(uint32_t now) {

@@ -23,11 +23,15 @@ public:
     static Session connection();
     static void setActivityHandler(void (*handler)(void*), void* context);
     static void setFileTxWake(bool enabled);
+    static bool fileTxReady();
+    bool takeTxReady() override;
+    uint16_t pendingTx(Session session) override;
     bool inputPending() const;
     void enable();
     void startCommands();
     Session currentSession() const;
     Session session() override;
+    bool isSessionCurrent(Session id) override { return currentSession() == id; }
     size_t read(Session session, uint8_t* bytes, size_t capacity) override;
     uint16_t maxWriteSize(Session session) override;
     size_t write(Session session, const uint8_t* bytes, size_t size) override;

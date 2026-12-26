@@ -22,6 +22,7 @@ public:
     void closeText(CdcOutput::Session session);
     size_t tryWriteCommand(CdcOutput::Session session, const uint8_t* bytes, size_t size, bool flush = true);
     void flushOutput(CdcOutput::Session session);
+    uint16_t pendingCommandOutput(CdcOutput::Session session);
     bool discardCommandOutput();
     size_t tryWriteLine(CdcOutput::Session session, const char* line, size_t size);
 

@@ -3,6 +3,7 @@
 #include "utils/CdcCommandTransport.h"
 #include "task/ui/SerialUiTest.h"
 #include <Arduino.h>
+#include <device/usbd_pvt.h>
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -90,6 +91,12 @@ int main() {
     cdc.setFileTxWake(true);
     Console.emit(ARDUINO_USB_CDC_TX_EVENT);
     assert(wake_count == 1);
+    assert(cdc.fileTxReady() && cdc.takeTxReady() && !cdc.takeTxReady());
+    const auto state_session = cdc.currentSession();
+    HostCdc::tx_in_flight = true;
+    assert(cdc.pendingTx(state_session) == 1); // Empty FIFO, one USB transfer in flight.
+    HostCdc::tx_in_flight = false;
+    assert(cdc.pendingTx(state_session) == 0);
     cdc.setFileTxWake(false);
     Console.emit(ARDUINO_USB_CDC_TX_EVENT);
     assert(wake_count == 1);
