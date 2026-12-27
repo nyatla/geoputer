@@ -24,10 +24,6 @@ public:
         written_ = false;
     }
 
-    bool available(CommandTransport& transport, Session session, uint32_t now) const {
-        return transport.session() == session && inTime(now);
-    }
-
     size_t write(CommandTransport& transport, Session session, const uint8_t* bytes,
                  size_t size, uint32_t now) {
         const auto count = transport.write(session, bytes, size);

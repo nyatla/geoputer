@@ -15,6 +15,14 @@ struct DatasetMapIndex {
     std::array<uint8_t,index_format::Header::Bytes> header{};
     int32_t west=0,south=0,width=0,height=0;
 };
+// Wire API revision is the verified map identity, independent of Wordbook choice.
+inline uint32_t datasetMapRevision(const DatasetMapIndex& map) {
+    uint32_t hash = 2166136261u;
+    for (size_t i = index_format::Header::MapBytes; i < index_format::Header::IndexedChunkMinBytes; ++i)
+        hash = (hash ^ map.header[i]) * 16777619u;
+    return hash ? hash : 1;
+}
+
 struct DatasetWordBookIndex {
     std::array<uint8_t,index_format::Wordbook::Bytes> header{};
     uint32_t section_offset=0;

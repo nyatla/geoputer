@@ -22,6 +22,7 @@ public:
     }
     virtual void flush(Session) {}
     virtual bool takeTxReady() { return true; }
+    // Includes data in flight. UINT16_MAX means the driver could not be inspected.
     virtual uint16_t pendingTx(Session) { return 0; }
     virtual void close(Session session) = 0;
 };

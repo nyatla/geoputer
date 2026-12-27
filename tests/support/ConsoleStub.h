@@ -9,8 +9,8 @@ namespace geoputer {
 ConsolePort Console;
 
 // These tests model synchronous output with no USB endpoint in flight.
-void CdcCommandTransport::setFileTxWake(bool) {}
-bool CdcCommandTransport::fileTxReady() { return false; }
+void CdcCommandTransport::setTxWake(bool) {}
+bool CdcCommandTransport::txReady() { return false; }
 bool CdcCommandTransport::takeTxReady() { return true; }
 uint16_t CdcCommandTransport::pendingTx(Session) { return 0; }
 

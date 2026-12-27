@@ -2,8 +2,20 @@
 #include "USBCDC.h"
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 
 inline constexpr uint16_t CFG_TUD_CDC_TX_BUFSIZE = 64;
+
+inline std::string_view TinyUsbRx;
+inline bool tud_mounted() { return HostCdc::connected; }
+inline unsigned tud_cdc_n_available(uint8_t) { return TinyUsbRx.size(); }
+inline unsigned tud_cdc_n_read(uint8_t,void* bytes,unsigned size) {
+    const auto n = std::min<size_t>(size,TinyUsbRx.size());
+    if (n) std::memcpy(bytes,TinyUsbRx.data(),n);
+    TinyUsbRx.remove_prefix(n);
+    return n;
+}
+inline void tud_cdc_n_read_flush(uint8_t) { TinyUsbRx = {}; }
 
 inline bool tud_cdc_n_connected(int) { return HostCdc::connected; }
 inline size_t tud_cdc_n_write_available(int) { return std::min<size_t>(64, HostCdc::budget); }

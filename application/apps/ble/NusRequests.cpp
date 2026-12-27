@@ -1,6 +1,7 @@
 #include "NusRequests.h"
 
 #include "../common/CommandProtocol.h"
+#include "../common/ReferenceArguments.h"
 #include "../../task/storage/log/LogFormat.h"
 #include "../../task/storage/StoragePath.h"
 #include <algorithm>
@@ -11,123 +12,17 @@
 namespace geoputer::ble {
 namespace {
 using Result = NusRequestParser::Result;
-constexpr uint8_t GpsTopic = 1, SystemTopic = 2, LoggerTopic = 4, PlaceTopic = 8;
 constexpr uint32_t InfoLogger = 1, InfoBrowse = 2, InfoGeo = 4, InfoReboot = 8, InfoRect = 16, InfoWrite = 32;
 constexpr uint32_t UploadChunkBytes = 2048;
 static_assert(UploadChunkBytes <= BleBulkChunkBytes);
 constexpr uint32_t InitialSubscription = 16;
 
-void skipSpace(std::string_view& text) {
-    const auto next = text.find_first_not_of(" \t\r");
-    text.remove_prefix(next == text.npos ? text.size() : next);
-}
-
-bool coordinate(std::string_view token, uint32_t limit, int32_t& output) {
-    const bool negative = !token.empty() && token.front() == '-';
-    if (negative) token.remove_prefix(1);
-    uint32_t magnitude = 0;
-    if (token.empty()) return false;
-    for (const char ch : token) {
-        if (ch < '0' || ch > '9' || magnitude > (limit - (ch-'0'))/10) return false;
-        magnitude = magnitude*10 + (ch-'0');
-    }
-    output = negative ? -static_cast<int32_t>(magnitude) : static_cast<int32_t>(magnitude);
-    return true;
-}
-
-// The outer parser has already validated JSON grammar and duplicate keys.
-bool nextPoint(std::string_view& points,int32_t& lat,int32_t& lon) {
-    const auto end = points.find('}');
-    if (end == points.npos) return false;
-    auto point = points.substr(0,end);
-    skipSpace(point);
-    if (point.empty() || point.front() != '{') return false;
-    point.remove_prefix(1);
-    bool have_lat = false, have_lon = false;
-    for (unsigned i=0; i<2; ++i) {
-        skipSpace(point);
-        const auto colon = point.find(':');
-        if (colon == point.npos) return false;
-        const auto key = point.substr(0,colon);
-        const auto key_end = key.find_last_not_of(" \t\r");
-        point.remove_prefix(colon+1);
-        skipSpace(point);
-        const auto comma = point.find(',');
-        if ((i == 0) != (comma != point.npos)) return false;
-        auto value = point.substr(0,comma);
-        const auto value_end = value.find_last_not_of(" \t\r");
-        value = value.substr(0,value_end == value.npos ? 0 : value_end+1);
-        if (key.substr(0,key_end+1) == "\"lat\"" && !have_lat)
-            have_lat = coordinate(value,900000000,lat);
-        else if (key.substr(0,key_end+1) == "\"lon\"" && !have_lon)
-            have_lon = coordinate(value,1800000000,lon);
-        else return false;
-        if (i == 0) point.remove_prefix(comma+1);
-    }
-    points.remove_prefix(end+1);
-    skipSpace(points);
-    if (!points.empty()) {
-        if (points.front() != ',') return false;
-        points.remove_prefix(1);
-    }
-    return have_lat && have_lon;
-}
-
-uint8_t readTopics(std::string_view text) {
-    if (text.size() < 2 || text.front() != '[' || text.back() != ']') return 0;
-    text.remove_prefix(1);
-    text.remove_suffix(1);
-    uint8_t topics = 0;
-    while (!text.empty()) {
-        skipSpace(text);
-        uint8_t topic;
-        if (text.substr(0,5) == "\"gps\"") {
-            text.remove_prefix(5);
-            topic = GpsTopic;
-        } else if (text.substr(0,8) == "\"system\"") {
-            text.remove_prefix(8);
-            topic = SystemTopic;
-        } else if (text.substr(0,8) == "\"logger\"") {
-            text.remove_prefix(8);
-            topic = LoggerTopic;
-        } else if (text.substr(0,7) == "\"place\"") {
-            text.remove_prefix(7);
-            topic = PlaceTopic;
-        } else return 0;
-        topics |= topic;
-        skipSpace(text);
-        if (text.empty()) break;
-        if (text.front() != ',') return 0;
-        text.remove_prefix(1);
-    }
-    return topics;
-}
-
-bool readUint32(std::string_view token, uint32_t& output) {
-    if (token.empty()) return false;
-    uint32_t value = 0;
-    for (const auto ch : token) {
-        if (ch < '0' || ch > '9' || value > (UINT32_MAX - (ch - '0')) / 10) return false;
-        value = value * 10 + (ch - '0');
-    }
-    output = value;
-    return true;
-}
+using namespace geoputer::reference;
 
 bool readDatasetRef(const NusRequestParser::Request::Parameters::Dataset& token,DatasetId& id,uint32_t& rev) {
     if (token.id.size() < 3 || token.id.front() != '"' || token.id.back() != '"') return false;
     const auto name = token.id.substr(1,token.id.size()-2);
     return id.assign(name) && readUint32(token.rev,rev) && rev;
-}
-
-bool nextRegion(std::string_view& regions,uint32_t& code) {
-    skipSpace(regions);
-    const auto comma = regions.find(',');
-    auto token = regions.substr(0,comma);
-    const auto end = token.find_last_not_of(" \t\r");
-    if (end == token.npos || !readUint32(token.substr(0,end+1),code)) return false;
-    regions.remove_prefix(comma == regions.npos ? regions.size() : comma+1);
-    return true;
 }
 
 bool readName(std::string_view token,char (&name)[BleFileNameBytes],bool* exported=nullptr) {
@@ -165,16 +60,6 @@ bool readManagedPath(std::string_view token, BleLogBrowseRequest& work, bool dir
     return true;
 }
 
-bool readFileVersion(std::string_view token, uint64_t& version) {
-    if (token.size() != 18 || token.front() != '"' || token.back() != '"') return false;
-    for (const auto ch : token.substr(1,16)) {
-        if (ch >= '0' && ch <= '9') version = (version << 4) | unsigned(ch - '0');
-        else if (ch >= 'a' && ch <= 'f') version = (version << 4) | unsigned(ch - 'a' + 10);
-        else return false;
-    }
-    return true;
-}
-
 const char* browseError(LogReadError error) {
     switch (error) {
         case LogReadError::None: return nullptr;
@@ -188,55 +73,6 @@ const char* browseError(LogReadError error) {
     }
 }
 
-bool hasFix(const GpsSnapshot& gps) { return gps.reception == GpsReception::Fix && gps.fix.valid; }
-
-const char* receptionName(GpsReception reception) {
-    switch (reception) {
-        case GpsReception::Waiting: return "waiting";
-        case GpsReception::NoData: return "no_data";
-        case GpsReception::NoFix: return "no_fix";
-        case GpsReception::Fix: return "fix";
-        case GpsReception::Unavailable: return "unavailable";
-    }
-    return "unavailable";
-}
-const char* cardName(CardState card) {
-    switch (card) {
-        case CardState::Unknown: return "unknown";
-        case CardState::NoCard: return "no_card";
-        case CardState::Mounted: return "mounted";
-        case CardState::Unmounted: return "unmounted";
-        case CardState::Unsupported: return "unsupported";
-        case CardState::Failed: return "failed";
-        case CardState::NeedsSetup: return "needs_setup";
-    }
-    return "unknown";
-}
-
-const char* loggerName(const BleLogView& log) {
-    if (log.stopping) return "stopping";
-    if (log.control_pending && log.recording.state == RecordingState::Stopped) return "starting";
-    switch (log.recording.state) {
-        case RecordingState::Stopped: return "stopped";
-        case RecordingState::Starting: return "starting";
-        case RecordingState::Recording: return "recording";
-        case RecordingState::Paused: return "paused";
-    }
-    return "stopped";
-}
-
-const char* logFault(LogError error) {
-    switch (error) {
-        case LogError::None: return nullptr;
-        case LogError::Io: return "io_error";
-        case LogError::BufferFull: return "buffer_full";
-        case LogError::Capacity: return "capacity";
-        case LogError::Busy: return "busy";
-        case LogError::Invalid: return "invalid_state";
-        case LogError::SessionExists: return "session_exists";
-    }
-    return "io_error";
-}
 
 }
 
@@ -383,10 +219,7 @@ void NusRequests::execute(Result result, std::string_view id, const NusState& st
                 (state.reboot ? InfoReboot : 0) | (state.rect ? InfoRect : 0) |
                 (state.files_write && browsing ? InfoWrite : 0));
         }
-        const auto& settings = state.settings;
-        response_data_ = ConfigValues{unsigned(LogIntervals[settings.log_interval]) * 1000,
-            unsigned(FlushIntervals[settings.flush_interval]) * 1000, settings.utc_offset_hours * 60,
-            settings.clock_mode == SystemClockMode::Gps};
+        response_data_ = referenceConfig(state.settings);
         return startResponse(Response::Config,id);
     } else if (request.method == "live.get" || (!request.slash && request.method == "live.sub") ||
                (request.method == "log.get" && state.log)) {
@@ -394,7 +227,7 @@ void NusRequests::execute(Result result, std::string_view id, const NusState& st
         const bool logger_only = request.method == "log.get";
         const uint8_t available = GpsTopic | SystemTopic | (state.log ? LoggerTopic : 0) | (state.geo ? PlaceTopic : 0);
         const uint8_t topics = logger_only ? LoggerTopic :
-            params.topics.empty() && !subscribe ? available : readTopics(params.topics);
+            params.topics.empty() && !subscribe ? available : readReferenceTopics(params.topics);
         uint32_t interval = MinIntervalMs;
         if (!topics || (topics & ~available) || (logger_only && !params.empty()) || params.other || !params.file.empty() || !params.geoEmpty() ||
             !params.subscription.empty() || !params.target.empty() || !params.session.empty() ||
@@ -1117,13 +950,6 @@ void NusRequests::rememberLogger(const BleLogView& log) {
 
 namespace {
 
-void writeDatasetRef(NusJsonWriter& json,const DatasetId& id,uint32_t rev) {
-    json.object();
-    json.field("id",id.view());
-    json.field("rev",rev);
-    json.end();
-}
-
 void writeStrings(NusJsonWriter& json,const char* text,unsigned count) {
     json.array();
     for (unsigned i=0; i<count; ++i) {
@@ -1132,14 +958,6 @@ void writeStrings(NusJsonWriter& json,const char* text,unsigned count) {
         text += name.size()+1;
     }
     json.end();
-}
-
-void writeScaled(NusJsonWriter& json,const char* key,double value,double scale,bool known) {
-    const auto rounded = std::round(value * scale);
-    json.key(key);
-    if (known && std::isfinite(rounded) && rounded >= INT32_MIN && rounded <= INT32_MAX)
-        json.value(static_cast<int32_t>(rounded));
-    else json.null();
 }
 
 } // namespace
@@ -1173,92 +991,12 @@ void NusRequests::writePlace(NusJsonWriter& json,const BleGeoReply& reply,const 
 }
 
 void NusRequests::writeTopics(NusJsonWriter& json,const LiveSnapshot& state,uint8_t topics) const {
-    if (topics & GpsTopic) {
-        const auto& gps = state.gps;
-        const auto& sample = gps.fix;
-        const bool fix = hasFix(gps);
-        json.key("gps");
-        json.object();
-        json.field("fix",fix);
-        json.numberOrNull("sequence",gps.sample_seq,fix);
-        json.field("reception",receptionName(gps.reception));
-        json.numberOrNull("age",state.now - gps.received_at_ms,gps.received);
-        writeScaled(json,"lat",sample.latitude,1e7,fix);
-        writeScaled(json,"lon",sample.longitude,1e7,fix);
-        json.numberOrNull("timestamp",sample.utc_epoch_ms,(sample.fields & GpsTime) && sample.utc_epoch_ms != UINT64_MAX);
-        writeScaled(json,"speed",sample.speed_kmh,10000.0/36.0,fix && (sample.fields & GpsSpeed));
-        writeScaled(json,"heading",sample.course_deg,100,fix && (sample.fields & GpsCourse));
-        writeScaled(json,"altitude",sample.altitude_m,1000,fix && (sample.fields & GpsAltitude));
-        json.numberOrNull("satellites",sample.satellites,sample.fields & GpsSatellites);
-        writeScaled(json,"hdop",sample.hdop,100,sample.fields & GpsHdop);
-        json.end();
-    }
-    if (topics & SystemTopic) {
-        json.key("system");
-        json.object();
-        json.field("mode","ble_remote");
-        json.numberOrNull("clock",state.clock_utc_ms,state.clock_utc_ms != UINT64_MAX);
-        json.field("timezone",state.utc_offset_hours * 60);
-        json.field("sd",cardName(state.log.card));
-        json.numberOrNull("battery",state.battery.percent,state.battery.percent >= 0 && state.battery.percent <= 100);
-        json.key("charging");
-        if (state.battery.charge_known) json.value(state.battery.charging);
-        else json.null();
-        json.key("dataset");
-        if (dataset_revision_) writeDatasetRef(json,dataset_,dataset_revision_);
-        else json.null();
-        json.end();
-    }
-    if (topics & LoggerTopic) {
-        const auto& log = state.log;
-        json.key("logger");
-        json.object();
-        json.field("state",loggerName(log));
-        json.numberOrNull("session",log.session_id,log.session_id != 0);
-        json.numberOrNull("started",log.started_utc_ms,log.started_utc_ms != UINT64_MAX);
-        json.field("elapsed",log.recording.elapsed_ms);
-        json.field("saved",log.log.saved);
-        json.field("buffered",log.log.buffered);
-        json.field("capacity",LogBufferCount);
-        json.field("dropped",log.recording.dropped);
-        json.key("filename");
-        if (log.log.name[0] && !(log.control_pending && log.recording.state == RecordingState::Stopped))
-            json.value(log.log.name);
-        else json.null();
-        json.key("fault");
-        if (const auto* error = logFault(log.error == LogError::None ? log.log.error : log.error)) json.value(error);
-        else json.null();
-        json.key("actions");
-        json.array();
-        constexpr const char* names[]{"start","pause","resume","stop"};
-        constexpr LogAction actions[]{LogAction::Start,LogAction::Pause,LogAction::Resume,LogAction::Stop};
-        for (unsigned i=0; i<4; ++i) if (log.allowed(actions[i])) json.value(names[i]);
-        json.end();
-        json.end();
-    }
+    writeReferenceTopics(json,state,topics,"ble_remote",dataset_,dataset_revision_);
     if (topics & PlaceTopic) {
         json.key("place");
         const std::string_view status(place_status_);
         writePlace(json,live_place_,place_status_,place_fix_,status=="ok" || status=="out_of_coverage");
     }
-}
-
-void NusRequests::writeLogPoint(NusJsonWriter& json,const BleLogBrowseReply& reply) const {
-    const auto* record = reply.record;
-    const auto flags = record[27];
-    json.object();
-    json.key("point");
-    json.object();
-    json.numberOrNull("time",logGet(record,8),flags & GpsTime);
-    json.field("lat",static_cast<int32_t>(logGet(record+8,4)));
-    json.field("lon",static_cast<int32_t>(logGet(record+12,4)));
-    json.numberOrNull("altitude",static_cast<int32_t>(logGet(record+16,4)),flags & GpsAltitude);
-    json.numberOrNull("speed",logGet(record+20,2) * 10,flags & GpsSpeed);
-    json.numberOrNull("heading",logGet(record+22,2),flags & GpsCourse);
-    json.numberOrNull("hdop",logGet(record+24,2),flags & GpsHdop);
-    json.numberOrNull("satellites",record[26],flags & GpsSatellites);
-    json.end();
-    json.end();
 }
 
 void NusRequests::writeLogList(NusJsonWriter& json,const BleLogBrowseReply& reply) const {
@@ -1293,11 +1031,9 @@ void NusRequests::writeLogList(NusJsonWriter& json,const BleLogBrowseReply& repl
             json.numberOrNull("records",count_known ? (file.size_bytes - LogHeaderBytes) / LogRecordBytes : 0,count_known);
         }
         json.numberOrNull("modified",file.modified_utc_ms,file.modified_utc_ms != UINT64_MAX);
-        char version[16];
-        constexpr char hex[] = "0123456789abcdef";
-        for (unsigned digit=0; digit<sizeof(version); ++digit)
-            version[digit] = hex[(file.version >> (60 - digit*4)) & 15];
-        json.field("version",std::string_view(version,sizeof(version)));
+        char version[17];
+        reference::formatFileVersion(file.version,version);
+        json.field("version",version);
         json.field("readable",file.readable);
         json.end();
     }
@@ -1439,24 +1175,16 @@ void NusRequests::writeInfo(NusJsonWriter& json) const {
 void NusRequests::writeResult(NusJsonWriter& json) const {
     switch (response_) {
         case Response::Info: return writeInfo(json);
-        case Response::LogPoint: return writeLogPoint(json,log_reply_);
+        case Response::LogPoint: return writeLogPoint(json,log_reply_.record);
         case Response::LogList: return writeLogList(json,log_reply_);
         default: break;
     }
 
     json.object();
     switch (response_) {
-        case Response::Config: {
-            const auto& cfg = std::get<ConfigValues>(response_data_);
-            json.key("values");
-            json.object();
-            json.field("logging",cfg.log_ms);
-            json.field("flush",cfg.flush_ms);
-            json.field("sync",cfg.gps_clock ? "gps" : "manual");
-            json.field("timezone",cfg.offset_minutes);
-            json.end();
+        case Response::Config:
+            writeReferenceConfig(json,std::get<ReferenceConfig>(response_data_));
             break;
-        }
         case Response::Live:
             if (response_value_ & InitialSubscription) {
                 json.field("subscription",subscription_id_);

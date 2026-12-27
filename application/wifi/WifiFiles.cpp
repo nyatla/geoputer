@@ -249,7 +249,12 @@ bool Files::finish() {
     if(!erasePrivate("backup") || !erasePrivate("transaction"))return fail("File saved; recovery cleanup required");
     return true;
 }
-void Files::abort(){close();writing_=false;erasePrivate("upload");}
+bool Files::abort() {
+    const bool closed = close();
+    writing_ = false;
+    const bool erased = erasePrivate("upload");
+    return closed && erased;
+}
 bool Files::remove(const char* logical,bool(*cancelled)(void*),void* context) {
     if(!validPath(logical,false) || !writeAllowed(logical))return fail("Cannot delete protected or invalid path");
     // Iterative depth-first removal: one directory object, no recursive stack or

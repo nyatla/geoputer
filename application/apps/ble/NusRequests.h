@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../common/CommandJsonWriter.h"
+#include "../common/ReferenceJson.h"
 #include "NusRequestParser.h"
 #include "BleLinkInfo.h"
 #include "../common/CommandTransport.h"
@@ -75,14 +75,7 @@ private:
         LogPoint, LogList, Dataset, Lookup, BatchItem, BatchDone, RectHeader, RectDone,
         FileHeader, FileDone, BlockHeader, BlockDone, LogInfo, RecordsDone, Mutation, Upload
     };
-    struct LiveSnapshot {
-        GpsSnapshot gps;
-        BleLogView log;
-        BatteryStatus battery;
-        uint64_t clock_utc_ms;
-        uint32_t now;
-        int8_t utc_offset_hours;
-    };
+    using LiveSnapshot = ReferenceLiveState;
     bool sending() const { return response_ != Response::None; }
     void startResponse(Response kind, std::string_view id, uint32_t value = 0);
     void startLiveResponse(Response kind, std::string_view id, const NusState& state, uint8_t topics);
@@ -93,7 +86,6 @@ private:
     void writeTopics(NusJsonWriter& json, const LiveSnapshot& state, uint8_t topics) const;
     void writePlace(NusJsonWriter& json, const BleGeoReply& reply, const char* status,
                     uint32_t fix = 0, bool has_fix = false, bool include_context = true) const;
-    void writeLogPoint(NusJsonWriter& json, const BleLogBrowseReply& reply) const;
     void writeLogList(NusJsonWriter& json, const BleLogBrowseReply& reply) const;
     void writeRectHeader(NusJsonWriter& json) const;
     void rememberSystem(const NusState& state);
@@ -159,13 +151,8 @@ private:
     int response_error_ = 0;
     const char* error_message_ = nullptr;
     const char* error_reason_ = nullptr;
-    struct ConfigValues {
-        unsigned log_ms, flush_ms;
-        int offset_minutes;
-        bool gps_clock;
-    };
     // The current response retains its data until its LF is sent.
-    std::variant<LiveSnapshot,ConfigValues,BleLinkInfo> response_data_{};
+    std::variant<LiveSnapshot,ReferenceConfig,BleLinkInfo> response_data_{};
     // Storage writes here while live notifications can still use response_data_.
     BleLogBrowseReply log_reply_{};
     BleFileMutation mutation_{};

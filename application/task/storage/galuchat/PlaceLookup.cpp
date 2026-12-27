@@ -89,6 +89,7 @@ PlaceState PlaceLookup::open(BorrowedReadBuffer* work) {
     book_source_.emplace(selected_.file(DatasetFile::Wordbook,root_),observer_,&timing_.wordbook_io,
         FileReadOptions{config::WordBookReadBufferBytes,config::FileReadThroughSkipBytes},drive_,files_?&files_->secondary():nullptr);
     wordbook_.emplace(selected_.book_index,*book_source_,*index_source_);
+    selected_.info.protocol_revision = datasetMapRevision(selected_.map_index);
     selected_.info.state = PlaceState::Ready;
     return PlaceState::Ready;
 }

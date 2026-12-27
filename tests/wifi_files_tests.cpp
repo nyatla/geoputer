@@ -68,7 +68,7 @@ int main(){
  assert(files.mkdir("/geoputer/dataset"));assert(files.mkdir("/geoputer/dataset/01"));
  const char* name="/geoputer/dataset/01/日本語.ini";save(files,name,"日本語\nline 2\r\n");assert(load(files,name)=="日本語\nline 2\r\n");
  char version[17];assert(files.inspectText(name,version));assert(!files.beginWrite(name,3,false));assert(!files.beginWrite(name,3,true,"0000000000000000",true));
- assert(files.beginWrite(name,10,true));assert(files.write("short",5));assert(!files.finish());files.abort();assert(load(files,name)=="日本語\nline 2\r\n");
+ assert(files.beginWrite(name,10,true));assert(files.write("short",5));assert(!files.finish());assert(files.abort());assert(load(files,name)=="日本語\nline 2\r\n");
  save(files,name,"changed",true,version,true);assert(load(files,name)=="changed");
  assert(files.beginWrite(name,3,true,nullptr,true));assert(!files.write("a\0b",3));files.abort();assert(load(files,name)=="changed");
  std::string payload(100003,'x');for(size_t i=0;i<payload.size();++i)payload[i]=char(i*137);
@@ -104,6 +104,35 @@ int main(){
   assert(!files.remove(alias.c_str()) && !files.beginWrite((alias+"/map.glc").c_str(),3,true));
  }
  assert(load(files,selected)=="unchanged");
+ {
+  using namespace geoputer;
+  const auto change=[&](DatasetFileChange op,const char* from,const char* to="") {
+   return changeDatasetFiles(files,op,from,to,[](void*) { return false; },nullptr);
+  };
+  using Change=DatasetFileChange;
+  const char* staging="/geoputer/dataset/cdc-staging";
+  const char* moved="/geoputer/dataset/cdc-moved";
+  const char* original="/geoputer/dataset/cdc-staging/original.bin";
+  const char* renamed="/geoputer/dataset/cdc-staging/renamed.bin";
+  assert(change(Change::Mkdir,staging)==LogReadError::None);
+  assert(change(Change::Mkdir,staging)==LogReadError::None);
+  save(files,original,"source");
+  save(files,renamed,"destination");
+  assert(change(Change::Move,original,renamed)==LogReadError::Io);
+  assert(load(files,original)=="source" && load(files,renamed)=="destination");
+  assert(change(Change::Move,original,selected)==LogReadError::Active);
+  assert(change(Change::Move,original,moved)==LogReadError::InvalidName);
+  assert(change(Change::Remove,"/geoputer/logs")==LogReadError::Active);
+  assert(change(Change::Remove,selected)==LogReadError::Active);
+  assert(change(Change::Remove,renamed)==LogReadError::None);
+  assert(change(Change::Move,original,renamed)==LogReadError::None && load(files,renamed)=="source");
+  assert(files.beginWrite(renamed,6,true) && files.write("new",3) && files.abort());
+  assert(load(files,renamed)=="source" && f_stat("0:/geoputer/.rgp-wifi/upload",&info)==FR_NO_FILE);
+  assert(change(Change::Move,staging,moved)==LogReadError::None);
+  assert(change(Change::Remove,moved)==LogReadError::None);
+  assert(files.stat(moved,info)==FR_NO_FILE);
+  assert(load(files,selected)=="unchanged");
+ }
  assert(files.remove("/geoputer/dataset/01"));
  assert(sd_fatfs_f_stat("0:/geoputer/dataset/01",&info)==SD_FATFS_FR_NO_FILE);
  {

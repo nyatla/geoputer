@@ -62,7 +62,9 @@ void setup() {
             start_usb=geoputer::power::policy(boot_settings.power_level,mode).usb_enabled;
     }
     if (start_usb) {
-        if (mode == geoputer::BootMode::GpsLogger || mode == geoputer::BootMode::BleRemote)
+        if (mode == geoputer::BootMode::GpsLogger)
+            geoputer::CdcCommandTransport::useDirectRx();
+        else if (mode == geoputer::BootMode::BleRemote)
             geoputer::Console.setRxBufferSize(geoputer::UiCommands::MaxLineBytes + 2); // Include CRLF.
         geoputer::Console.begin(115200);
         const bool legacy_ui = geoputer::SerialUiTest::supports(mode);

@@ -28,13 +28,13 @@ void fatFileInfo(const FILINFO& status, int8_t offset, BleLogFileInfo& info) {
         localMinuteUtc({1980u + (status.fdate >> 9), (status.fdate >> 5) & 15u, status.fdate & 31u,
                         unsigned(status.ftime >> 11), (status.ftime >> 5) & 63u, 0},offset,utc))
         info.modified_utc_ms = utc + seconds * 1000u;
-    info.version = (uint64_t(info.size_bytes) << 32) | stamp;
+    info.version = logFileVersion(info.size_bytes,stamp);
 }
 #else
 LogReadError hostFileInfo(const struct stat& status, BleLogFileInfo& info) {
     if (status.st_size < 0 || uint64_t(status.st_size) > UINT32_MAX) return LogReadError::Io;
     info.size_bytes = static_cast<uint32_t>(status.st_size);
-    info.version = (uint64_t(info.size_bytes) << 32) | static_cast<uint32_t>(status.st_mtime);
+    info.version = logFileVersion(info.size_bytes,static_cast<uint32_t>(status.st_mtime));
     if (status.st_mtime > 0) info.modified_utc_ms = uint64_t(status.st_mtime) * 1000;
     return LogReadError::None;
 }

@@ -15,6 +15,7 @@ inline constexpr size_t ManagedNameBytes = 128;
 inline constexpr size_t ManagedPathBytes = ManagedDatasets.size() + 1 + DatasetId::Capacity + ManagedNameBytes + 1;
 
 enum class ManagedFolder : uint8_t { Invalid, Root, Geoputer, Datasets, Dataset, Logs, Export };
+enum class DatasetFileChange : uint8_t { Mkdir, Remove, Move };
 
 struct ManagedPath {
     ManagedFolder folder = ManagedFolder::Invalid;

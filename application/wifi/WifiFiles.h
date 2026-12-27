@@ -38,7 +38,7 @@ public:
     bool beginWrite(const char* path,uint32_t size,bool replace,const char* version=nullptr,bool text=false);
     bool write(const void* data,unsigned bytes);
     bool finish();
-    void abort();
+    bool abort();
     bool writing() const { return writing_; }
     uint32_t written() const { return written_; }
     uint32_t expected() const { return expected_; }

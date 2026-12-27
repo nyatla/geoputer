@@ -5,6 +5,7 @@
 #include "task/storage/galuchat/MapSource.h"
 #include "task/storage/ReadFile.h"
 #include "task/storage/galuchat/ObservedFileReader.h"
+#include "task/storage/galuchat/ReferenceGrid.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -29,6 +30,33 @@ int main(int argc,char**argv){try{
     CodeCacheBuffer lookup_pixels{};SelectedDataset selected;test_storage::Lookup lookup(lookup_pixels,selected,"",dataset_root);
     lookup.configure("a01","ja");check(lookup.prepare().state==PlaceState::Ready,"prepare shared dataset");
     fs::rename(dir/"dataset.ini",dir/"dataset.hidden"); // Map reads cannot depend on INI after initialization.
+    {
+        ReadFileSlot slot;
+        const FileReadSource index(selected.file(DatasetFile::Index,dataset_root),nullptr,nullptr,
+            {config::IndexReadBufferBytes,0},0,&slot);
+        const FileReadSource source(selected.file(DatasetFile::Map,dataset_root),nullptr,nullptr,
+            {config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},0,&slot);
+        const DiskIndexedMapReader map(selected.map_index,source,index);
+        const int x = referenceCell(1400271940,map.unitInvX());
+        const int y = referenceCell(356816410,map.unitInvY());
+        constexpr unsigned width = 15, height = 17;
+        std::array<uint32_t,width*height> south_to_north{}, north_to_south{};
+        std::array<uint8_t,config::IndexReadBufferBytes> bytes;
+        BorrowedReadBuffer scratch(bytes.data(),bytes.size());
+        map.readRect({x,y,width,height},south_to_north.data(),&scratch);
+        readReferenceRows(map,x,y+height-1,width,6,north_to_south.data(),scratch);
+        readReferenceRows(map,x,y+height-7,width,height-6,north_to_south.data()+6*width,scratch);
+        for (unsigned row = 0; row < height; ++row)
+            check(std::equal(north_to_south.data()+row*width,north_to_south.data()+(row+1)*width,
+                             south_to_north.data()+(height-row-1)*width),"grid band row order");
+        const auto east = 180LL*map.unitInvX();
+        const auto north = 90LL*map.unitInvY();
+        readReferenceRows(map,east-2,north+2,width,height,north_to_south.data(),scratch);
+        check(std::all_of(north_to_south.begin(),north_to_south.end(),[](uint32_t cell) { return cell == 0; }),
+              "grid clipped past map coverage");
+        check(!slot.inUse() && !scratch.inUse(),"grid releases borrowed file and scratch before TX");
+        std::cout<<"PASS: file-backed reference grid band order, edge clipping and loan release\n";
+    }
     for(unsigned scale:{1u,2u,4u}){
         map::Request req{};req.token=scale;req.screen_generation=1;req.dataset_generation=selected.info.generation;req.latitude=35.681641;req.longitude=140.027194;req.scale=scale;
         map::FixedBoundaryImage output;req.buffer={output.storageData(),output.Capacity,1};

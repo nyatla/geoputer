@@ -1,3 +1,4 @@
+#include "../../task/storage/galuchat/ReferenceGrid.h"
 #include "BleGeo.h"
 #include <algorithm>
 #include <climits>
@@ -8,13 +9,6 @@ namespace geoputer {
 namespace {
 static_assert(config::DatasetLineBytes + config::MaxDatasetLanguages * config::DatasetLanguageBytes
               <= sizeof(BleGeoReply::text),"dataset title and all Wordbook IDs must fit");
-uint32_t revisionOf(const DatasetMapIndex& map) {
-    uint32_t hash = 2166136261u;
-    for (size_t i = index_format::Header::MapBytes; i < index_format::Header::IndexedChunkMinBytes; ++i)
-        hash = (hash ^ map.header[i]) * 16777619u;
-    return hash ? hash : 1;
-}
-
 [[gnu::noinline]] void readDatasetDetails(std::string_view directory, UiLanguage language, const char* selected,
                                          DatasetMetadata& metadata, StorageObserver& observer, BleGeoReply& details,
                                          DatasetMetadataSource source) {
@@ -109,7 +103,7 @@ void BleGeo::read(BleGeoReply& out,const BleLogBrowseRequest& request,uint8_t dr
         if ((!selected_.ready() || details) &&
             !prepare(work,drive,observer,request.title_language,details ? &out : nullptr)) return;
         out.dataset = selected_.id;
-        out.revision = revisionOf(selected_.map_index);
+        out.revision = datasetMapRevision(selected_.map_index);
         std::memcpy(out.language,selected_.language,sizeof(out.language));
         if (by_region && request.region.dataset &&
             (request.region.dataset != out.dataset || request.region.revision != out.revision)) {
@@ -189,42 +183,17 @@ void BleGeo::readRect(BleRectBand& out,const BleRectRequest& rect,uint8_t drive,
             {config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},drive,file_);
         const DiskIndexedMapReader map(selected_.map_index,source,index);
         const int inv_x = map.unitInvX(), inv_y = map.unitInvY();
-        const double scale = 1e7;
-        const int64_t west = std::llround(double(rect.longitude)*inv_x/scale) - rect.width/2;
-        const int64_t north = std::llround(double(rect.latitude)*inv_y/scale) + rect.height/2;
-        out.longitude_e9 = std::llround(double(west)*1e9/inv_x);
-        out.latitude_e9 = std::llround(double(north)*1e9/inv_y);
-        out.east_e9 = std::llround(1e9/inv_x);
-        out.south_e9 = std::llround(1e9/inv_y);
+        const auto west = referenceCell(rect.longitude,inv_x) - rect.width/2;
+        const auto north = referenceCell(rect.latitude,inv_y) + rect.height/2;
+        out.longitude_e9 = referenceDegrees(west,inv_x);
+        out.latitude_e9 = referenceDegrees(north,inv_y);
+        out.east_e9 = referenceDegrees(1,inv_x);
+        out.south_e9 = referenceDegrees(1,inv_y);
         out.width = rect.width;
         out.height = std::min<unsigned>(out.cells.size()/rect.width,rect.height-rect.y);
-        const int64_t left = west, top = north-rect.y;
-        const int64_t bottom = top-out.height+1;
-        const int64_t min_x = std::max<int64_t>({left,-180LL*inv_x,INT_MIN});
-        const int64_t min_y = std::max<int64_t>({bottom,-90LL*inv_y,INT_MIN});
-        const int64_t max_x = std::min<int64_t>({left+out.width,180LL*inv_x+1,INT_MAX});
-        const int64_t max_y = std::min<int64_t>({top+1,90LL*inv_y+1,INT_MAX});
-        const unsigned cells = out.width*out.height;
-        if (min_x < max_x && min_y < max_y) {
-            const unsigned w = max_x-min_x, h = max_y-min_y;
-            map.readRect({int(min_x),int(min_y),int(w),int(h)},out.cells.data(),&work);
-            // Reader rows run south to north. Expand clipped rows in place, then reverse them.
-            const unsigned dx=min_x-left, dy=min_y-bottom;
-            for (unsigned row=h; row>0; --row) {
-                auto* dest = out.cells.data()+(row-1+dy)*out.width;
-                std::memmove(dest+dx,out.cells.data()+(row-1)*w,w*sizeof(uint32_t));
-                std::fill_n(dest,dx,0);
-                std::fill_n(dest+dx+w,out.width-dx-w,0);
-            }
-            std::fill_n(out.cells.data(),dy*out.width,0);
-            std::fill(out.cells.data()+(dy+h)*out.width,out.cells.data()+cells,0);
-            for (unsigned y=0; y<out.height/2; ++y) {
-                auto* row = out.cells.data()+y*out.width;
-                std::swap_ranges(row,row+out.width,out.cells.data()+(out.height-y-1)*out.width);
-            }
-        } else std::fill_n(out.cells.data(),cells,0);
+        readReferenceRows(map,west,north-rect.y,out.width,out.height,out.cells.data(),work);
         out.dataset = selected_.id;
-        out.rev = revisionOf(selected_.map_index);
+        out.rev = datasetMapRevision(selected_.map_index);
         out.available = true;
     } catch(const std::exception&) {
         invalidateSelection();
@@ -244,19 +213,19 @@ LogReadError BleGeo::locateBlock(BleBlockInfo& out,uint32_t& offset,uint32_t& by
             {config::MapRectReadBufferBytes,config::FileReadThroughSkipBytes},drive,file_);
         const DiskIndexedMapReader map(selected_.map_index,source,index);
         const int inv_x = map.unitInvX(), inv_y = map.unitInvY();
-        const auto x = std::llround(double(longitude) * inv_x / 1e7);
-        const auto y = std::llround(double(latitude) * inv_y / 1e7);
+        const auto x = referenceCell(longitude,inv_x);
+        const auto y = referenceCell(latitude,inv_y);
         out.dataset = selected_.id;
-        out.rev = revisionOf(selected_.map_index);
+        out.rev = datasetMapRevision(selected_.map_index);
         if (x < INT_MIN || x > INT_MAX || y < INT_MIN || y > INT_MAX) return LogReadError::None;
         DiskIndexedMapReader::Block block;
         const auto status = map.locateBlock(int(x),int(y),block,&work);
         if (status == DiskIndexedMapReader::BlockStatus::Outside) return LogReadError::None;
         if (status == DiskIndexedMapReader::BlockStatus::Ambiguous) return LogReadError::Unsupported;
-        out.longitude_e9 = std::llround(double(block.west) * 1e9 / inv_x);
-        out.latitude_e9 = std::llround(double(int64_t(block.south) + block.height - 1) * 1e9 / inv_y);
-        out.east_e9 = std::llround(1e9 / inv_x);
-        out.south_e9 = std::llround(1e9 / inv_y);
+        out.longitude_e9 = referenceDegrees(block.west,inv_x);
+        out.latitude_e9 = referenceDegrees(int64_t(block.south) + block.height - 1,inv_y);
+        out.east_e9 = referenceDegrees(1,inv_x);
+        out.south_e9 = referenceDegrees(1,inv_y);
         out.width = block.width;
         out.height = block.height;
         out.square_unit = block.square_unit;

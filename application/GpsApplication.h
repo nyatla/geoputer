@@ -1,5 +1,6 @@
 #pragma once
 
+#include "apps/common/ReferenceJson.h"
 #include "GpsMessages.h"
 #include "alarm/AlarmEngine.h"
 #include "GpsAppState.h"
@@ -109,6 +110,9 @@ private:
     SyncClient sync_;
     GpsUiTask ui_;
     AppUiCdc cdc_commands_{BootMode::GpsLogger};
+    CdcReferenceSnapshot cdc_reference_{};
+    uint64_t log_reference_started_ = UINT64_MAX;
+    uint32_t log_reference_session_ = 0;
     std::atomic<bool> cdc_wake_pending_{false};
     bool cdc_file_borrowed_ = false;
     GpsStorageTask storage_;

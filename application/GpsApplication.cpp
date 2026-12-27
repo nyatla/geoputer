@@ -1165,6 +1165,10 @@ void GpsApplication::processLog() {
             ok = false;
         }
         if (ok) ok = logRequest(MessageKind::OpenLogSession, command);
+        if (ok) {
+            if (++log_reference_session_ == 0) ++log_reference_session_;
+            log_reference_started_ = command.created_utc_ms;
+        }
     } else if (control.action != LogAction::Resume && data_.recording.state != RecordingState::Stopped) {
         ok = logRequest(control.action == LogAction::Stop ? MessageKind::CloseLogSession : MessageKind::FlushLog, command);
     }
@@ -1277,13 +1281,17 @@ void GpsApplication::runOnce() {
     if(clock_acquire_pending_ &&
        (wait==portMAX_DELAY || wait>pdMS_TO_TICKS(100)))wait=pdMS_TO_TICKS(100);
     if(browse_cancel_ || browse_release_generation_ || (screenResources().hasLogs() && screenResources().logs().need && !browse_waiting_)) { if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(50)) wait=pdMS_TO_TICKS(50); }
-    if (cdc_commands_.sendingFileRange()) {
-        auto cdc_wait = CdcCommandTransport::fileTxReady() ? 0 :
-            pdMS_TO_TICKS(cdc_commands_.fileTxWait(taskTimeMs()));
+    if (cdc_commands_.receivingFile()) {
+        const auto cdc_wait = CdcCommandTransport::system().inputPending() ? 0 :
+            pdMS_TO_TICKS(cdc_commands_.fileRxWait(taskTimeMs()));
+        if (wait == portMAX_DELAY || wait > cdc_wait) wait = cdc_wait;
+    } else if (cdc_commands_.sending()) {
+        const auto delay_ms = cdc_commands_.txWait(taskTimeMs(),CdcCommandTransport::txReady());
+        auto cdc_wait = delay_ms ? std::max<TickType_t>(1,pdMS_TO_TICKS(delay_ms)) : 0;
         // A refill still due after serviceCdc means the Storage mailbox was occupied.
         if (cdc_commands_.needsFileChunk() && cdc_wait > 1) cdc_wait = 1;
         if (wait == portMAX_DELAY || wait > cdc_wait) wait = cdc_wait;
-    } else if ((cdc_file_borrowed_ || cdc_commands_.sending() || CdcCommandTransport::system().inputPending()) &&
+    } else if (((cdc_file_borrowed_ && !cdc_commands_.holdingFile()) || CdcCommandTransport::system().inputPending()) &&
                (wait == portMAX_DELAY || wait > pdMS_TO_TICKS(10))) {
         wait = pdMS_TO_TICKS(10);
     }

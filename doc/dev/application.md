@@ -331,9 +331,31 @@ GPSロガーとBLEリモートのCDC要求はLFまたはCRLFで区切り、本�
 
 PC側では `python3 tools/ui_serial.py COM3 --info --key space --frame screen.bmp` で状態確認、キー入力、BMP保存ができる。Wi-Fi管理モードでは `--key` と `--frame` を使う。PC側ツールにはpyserialが必要。
 
-USB CDCの送信権はポートにつき1つとし、診断通知とコマンド応答で共用する。GPSロガー、BLEリモート、Wi-Fi管理では、CDC接続後から購読操作なしで診断を `debug` Notify として送る。USBマスストレージの診断は従来の平文形式を使う。送信権がコマンド応答に使われている場合、その間に発生した診断は保留しない。GPSロガーとBLEリモートではAppがCDCのセッションと応答を管理する。GPSロガーはUSB受信でAppを起こし、BLEリモートはNUSを処理してからCDCを少量ずつ進める。UIタスクは物理キーと同じ経路で受信キーを処理し、画面取得時には既存の描画領域をAppへ貸す。送信完了・中断でAppが貸出しを終了する。
+USB CDCの送信権はポートにつき1つとし、診断通知とコマンド応答で共用する。GPSロガー、BLEリモート、Wi-Fi管理では、CDC接続後から購読操作なしで診断を `debug` Notify として送る。USBマスストレージの診断は従来の平文形式を使う。送信権がコマンド応答に使われている場合、その間に発生した診断は保留しない。GPSロガーとBLEリモートではAppがCDCのセッションと応答を管理する。BLEリモートはNUSを処理してからCDCを少量ずつ進める。UIタスクは物理キーと同じ経路で受信キーを処理し、画面取得時には既存の描画領域をAppへ貸す。送信完了・中断でAppが貸出しを終了する。
 
-CDC診断は1行のNotify `{"event":"debug","data":{"text":"..."}}` で送る。BLEコールバックは診断項目ごとの最終値を保持する。AppはCDC接続時と約5秒ごとに、コマンド応答の合間に最新の診断値を読み出す。通常ビルドは接続やPHY要求のエラーがある場合に出力し、詳細診断ビルドでは接続状態やPHYも出力する。画面取得はヘッダからバイナリ本体、最終応答までを1回の貸出しで送る。平文とJSONの断片はUSB送信FIFOへ書き込む。送信権を取得した後、送信が2秒間進まなければ中断する。電文の一部を送った場合はCDCセッションを閉じる。PCツールはNotifyをコマンド応答から除く。
+GPSロガーはUSB受信でAppを起こす。短いJSON応答、画面取得、ファイル転送は共通の送信処理で進める。FIFOに入り切らなかった場合はTX完了イベントでAppを起こして再開する。SD補充とUI応答の待機は各タスクの完了通知で再開する。送信権やドライバのロックの競合でTX完了を見込めない場合は短時間で再試行する。JSONは既存のカーソルから生成を再開し、画面とファイルはそれぞれの貸出し領域から送る。
+
+CDC診断は1行のNotify `{"event":"debug","data":{"text":"..."}}` で送る。BLEコールバックは診断項目ごとの最終値を保持する。AppはCDC接続時と約5秒ごとに、コマンド応答の合間に最新の診断値を読み出す。通常ビルドは接続やPHY要求のエラーがある場合に出力し、詳細診断ビルドでは接続状態やPHYも出力する。画面取得はヘッダからバイナリ本体、最終応答までを1回の貸出しで送る。平文とJSONの断片はUSB送信FIFOへ書き込む。短い応答や画面取得は送信が2秒間進まなければ中断する。電文の一部を送った場合はCDCセッションを閉じる。PCツールはNotifyをコマンド応答から除く。
+
+#### GPSロガーの参照API
+
+GPSロガーのUSB CDCで、次のJSON-RPCメソッドを使える。`live.get` 以外の `params` は省略するか空のオブジェクトを渡す。
+
+| メソッド | 応答 |
+| --- | --- |
+| `sys.info` | 動作モード、API版、ファーム版、`capabilities`、`limits`、取得可能な `topics`。CDC参照機能の検出にはこのJSONメソッドを使う。従来の `/sys.info` も利用できる。 |
+| `cfg.get` | 記録間隔、保存間隔、GPSによる時計同期、時差の設定。 |
+| `live.get` | `revision` と `state`。`params.topics` には `gps`、`system`、`logger` のうち必要なものを配列で指定する。省略時と `/live.get` は全3件を返す。 |
+| `log.get` | `live.get` の `topics: ["logger"]` と同じ応答。`/log.get` でも取得できる。CDCの `logger.actions` は空配列。 |
+| `geo.dataset` | 選択中のデータセットの `id`、`rev`、`title`、`wordbook`、`wordbooks`。 |
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"live.get","params":{"topics":["gps","logger"]}}
+```
+
+`live.get` と `log.get` の `revision` は、起動後の状態取得ごとに進む。両コマンドの状態は応答を作る時点でAppが採取する。`geo.dataset` は既存の地図作業領域とSDファイルスロットを借りてメタデータを読む。領域またはスロットが使用中の場合は `error.data.reason` に `busy`、選択中のデータセットが利用できない場合は `dataset_unavailable` を返す。
+
+参照応答のJSON行を送信している間は、その応答がCDCの送信権を保持する。診断用の `debug` Notify は従来どおり応答の合間に届く。ライブ状態の購読はBLEリモートモードのNUSで利用できる。
 
 #### データセットの適用
 
@@ -353,6 +375,8 @@ GPSロガーモードの `/sys.info` が `files_read` を返す場合、USB CDC�
 
 `fs.list` は `directory` と省略可能な数値の `cursor` を受け取る。応答の `entries` は最大8件で、各項目に `name`、`index`、`directory`、`bytes` を返す。次ページは応答の `cursor` を渡す。`null` は最終ページを示す。
 
+`/geoputer/logs` の項目には、詳細参照用の絶対パス `id` と、ファイルサイズ・FAT更新日時から作る16桁の16進文字列 `version` も含まれる。
+
 ```json
 {"jsonrpc":"2.0","id":1,"method":"fs.list","params":{"directory":"/geoputer/logs"}}
 ```
@@ -366,6 +390,55 @@ GPSロガーモードの `/sys.info` が `files_read` を返す場合、USB CDC�
 データがある場合は、先行JSONの `params.bytes` に今回返す合計バイト数を入れる。続く1件の `chunk_u16le;file` 電文は、最大4 KiBのデータチャンクを順に送信し、ゼロ長チャンクで閉じる。チャンク間にホストからの追加要求は不要。最終応答の `result.bytes` は送信した合計バイト数、`result.eof` はファイル末尾に達したかを表す。指定範囲の続きを取得する場合は元の `offset` に `result.bytes` を足して要求する。空ファイルを含め、末尾で0バイトの場合は最終応答だけ返す。
 
 Storageは既存の地図作業領域を使い、6 KiBの単一バッファに4 KiBずつ読み出す。使うファイルスロットは1つ。AppはTX完了イベントに応じてCDCのFIFOを補充する。未送信データが2 KiB以下になったら、末尾に連続した4 KiBの空きがない場合だけAppが未送信データを前に詰め、Storageに次の読出しを非同期で要求する。補充は同時に1件とし、Appは完了通知を受け取ったデータまでを送信する。補充によるSDアクセス表示の更新は読出し完了時にまとめる。Storageはファイルを開いたまま順に読み、要求範囲の読出しが終わった時点で閉じる。先行JSONから最終応答までは同じCDC送信権を保持する。開始前に地図処理やローカルのログ閲覧と競合した場合は処理中のエラーを返す。バイナリ送信開始後に読出しに失敗した場合、または送信が30秒間進まない場合は接続を中断する。完了・切断・中断時に作業領域を返却する。補充が進行中なら、Storageからの完了通知を受けてから返す。転送中も別ハンドルでのGPS記録は継続する。
+
+#### 保存済みログと地図の詳細参照
+
+GPSロガーのUSB CDCで次のメソッドを使える。引数とデータ項目はBLE NUSと共通。対応機能と上限はJSON-RPCの `sys.info` で取得する。
+
+| メソッド | 引数と応答 |
+| --- | --- |
+| [`log.info`](../BLE/controller-api/log.info.md) | `file` と `version` を指定し、DATの形式・完全なレコード数・開始時刻を返す。 |
+| [`log.point`](../BLE/controller-api/log.point.md) | `file`、`version`、`index` で1点を選ぶ。 |
+| [`log.record`](../BLE/controller-api/log.record.md) | `file`、`version`、`index`、`count` を指定し、生の32バイトレコードを1つのバイナリ電文で送る。最終応答は `count` と `eof`。 |
+| [`geo.lookup`](../BLE/controller-api/geo.lookup.md) | `lat` と `lon` に対して、選択中の地図と辞書で区域を検索する。 |
+| [`geo.batch`](../BLE/controller-api/geo.batch.md) | 最大16点の `points` を入力順に、1点ずつ途中結果で返す。 |
+| [`geo.names`](../BLE/controller-api/geo.names.md) | 最大16件の `codes` を入力順に解決する。 `dataset` を指定すると、 `id` と `rev` で選択中の地図の版を照合する。 |
+| [`geo.rect`](../BLE/controller-api/geo.rect.md) | `lat`、`lon`、`width`、`height` を指定する。各辺は最大512セル。 `encoding` は `rle`（既定）または `raw`。 |
+| [`geo.block`](../BLE/controller-api/geo.block.md) | `lat` と `lon` を含むGI01ブロックの格子情報とGLCバイト列を返す。範囲外は `status: "out_of_coverage"`。 |
+
+ログの `file` には `fs.list` が返した `id` を渡す。`index` は0始まり。対象ファイルが変更された場合は `stale_state`、記録中・一時停止中・終了処理中のファイルは `busy` を返す。`log.record` で末尾を越える件数を指定すると、最後の完全なレコードまで送る。件数と同じ `index` を指定した場合はバイナリを省略して0件で完了する。
+
+地図座標は度の1千万倍の整数。各要求は512バイトのCDC上限内に収める。地図の利用不能は `dataset_unavailable`、版や辞書の切替を検出した場合は `stale_state` を返す。途中結果を受け取った場合も、最終成功応答で処理完了を確認する。
+
+`log.record`、`geo.rect`、`geo.block` のデータは、先行JSONの `params.binary.mode` に `single` を指定し、4 KiB以下のチャンクで送る。チャンクのバイト数は2バイトのリトルエンディアン。ゼロ長チャンクの後に最終JSONを送る。矩形は行単位で展開して北から南に送る。RLEのランは展開した行のまとまりの境界で切れることがある。
+
+複数件の途中結果やバイナリを送る間はCDC送信権を保持する。詳細参照は既存の地図作業領域とSD読出し用ファイルスロットを借りる。借りられない場合は `busy`。転送中も別ハンドルでGPS記録を継続する。バイナリ開始後の障害や送信が30秒間進まない場合はCDCセッションを閉じ、作業領域を返す。
+
+#### ファイルの管理
+
+GPSロガーのJSON-RPC `sys.info` が `files_manage` を返す場合、CDCで以下の操作を使える。パスはSD内の絶対パスを指定する。
+
+| メソッド | 引数 | 動作 |
+| --- | --- | --- |
+| `fs.mkdir` | `path` | `/geoputer/dataset/<識別名>` を作る。同名のディレクトリがすでにあれば成功する。 |
+| `fs.remove` | `path` | 未使用データセットまたはその直下の項目を削除する。ディレクトリは中身も削除する。 |
+| `fs.move` | `path`、`to` | 未使用データセットまたはその直下のファイルを移動・改名する。移動先が存在する場合は失敗する。 |
+
+成功時は `result.ok` に `true` を返す。選択中のデータセット、管理用ルート、ログ、エクスポートに対する変更は `read_only` を返す。ディレクトリ削除の途中で障害や切断が発生すると、一部の項目だけ削除されることがある。
+
+#### ファイルのアップロード
+
+GPSロガーモードの `/sys.info` が `files_write` を返す場合、USB CDCで `fs.write` を使える。書込み先は選択中でない既存データセットの直下とする。`logs` と `export` は読取り専用。1回の要求でファイル全体を送る。`total` はファイルの総バイト数（0〜2,147,483,647）。`offset` は省略するか0を指定する。
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"fs.write","params":{"path":"/geoputer/dataset/staging/sample.bin","total":4096,"binary":{"mode":"single","format":"chunk_u16le;file"}}}
+```
+
+ホストは同じ `id` の途中応答 `{"jsonrpc":"2.0","id":3,"params":{"ready":true}}` を受け取ってからバイナリを送る。開始時にエラーが返った場合はバイナリを送らない。データチャンクに続けてゼロ長チャンクを送り、空ファイルではゼロ長チャンクだけを送る。CDCはTinyUSBの受信FIFOを直接読み、Storageへ4 KiBを渡して書込み完了を待つ間はFIFOを読み進めない。受信には既存の地図作業領域を貸し出す。
+
+総バイト数とゼロ長終端がそろった時点で、一時ファイルを同期して正式名へ反映する。最終成功応答は `result.offset` に保存したバイト数、`result.complete` に `true` を返す。既存ファイルを置き換える場合も確定まで元のファイルを残す。書込み中に切断した場合や受信が15秒間進まない場合は中断し、一時ファイルを破棄する。
+
+JSON-RPC `sys.info` が `files_cancel` を返す場合は、`fs.write` 開始時の `binary.format` に `chunk_u16le;file;cancel` を指定できる。データチャンクの長さは1〜65,534バイトで、ゼロ長終端は従来どおり。中止するときは、送信済みチャンクの末尾に `FF FF` を送る。端末は一時ファイルを破棄し、元の `fs.write` のIDに `cancelled` を返す。破棄に失敗した場合は同じIDに `io_error` を返す。後続の引数なし `fs.cancel` は自身のIDに `result.ok: true` を返す。`FF FF` と `fs.cancel` のJSON行は続けて送ってよい。進行中のアップロードがない場合も `fs.cancel` は成功する。
 
 ### 起動モードとUSBストレージ
 

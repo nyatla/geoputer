@@ -33,6 +33,8 @@ CommandTransport::Session cdc_session = 0;
 std::string cdc_input, cdc_output;
 CdcFileReply cdc_file_reply{};
 AppNotification pending_cdc_chunk{};
+std::string cdc_upload_body;
+bool cdc_upload_committed = false;
 bool cdc_file_pinned=false, cdc_stalled=false;
 ActionResult last_ui_result=ActionResult::None;
 void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
@@ -107,6 +109,77 @@ void route(QueueHandle_t queue) {
         if(hold_place_queries)return;
         StorageRequest command{};app->storage_.inbox().receive(command);calls.push_back(command.kind);
         prepareSyncReturn(reply,TaskId::Storage,command,1);auto& result=reply.payload.result;
+        if (command.kind == MessageKind::ReadCdcDetail) {
+            const auto& detail = command.payload.cdc_detail;
+            check(!cdc_file_pinned && detail.session == cdc_session && detail.kind == CdcDetail::LogInfo &&
+                  detail.input == "/geoputer/logs/record.gps.dat" && detail.version == 0x123abcd,
+                  "App sends the CDC log path and file version to Storage");
+            cdc_file_pinned = true;
+            cdc_file_reply = CdcFileReply{};
+            cdc_file_reply.log_info = {1760000000000ULL,150,1};
+            result.cdc_file = {&cdc_file_reply,CdcFileError::None};
+            result.status = OperationStatus::Ok;
+            check(app->results_.send(reply),"CDC detail Storage return");
+            return;
+        }
+        if (command.kind == MessageKind::ReadCdcDataset) {
+            check(!cdc_file_pinned && command.payload.cdc_session == cdc_session,"geo.dataset borrows one Storage result");
+            cdc_file_pinned = true;
+            new (&cdc_file_reply.dataset) CdcDatasetReply{};
+            auto& dataset = cdc_file_reply.dataset;
+            dataset.id.assign("test-map");
+            dataset.revision = 19;
+            std::strcpy(dataset.title,"Map");
+            std::strcpy(dataset.wordbook,"ja");
+            std::strcpy(dataset.available.ids[0].data(),"ja");
+            dataset.available.count=1;
+            result.cdc_file = {&cdc_file_reply,CdcFileError::None};
+            result.status = OperationStatus::Ok;
+            check(app->results_.send(reply),"CDC dataset Storage return");
+            return;
+        }
+        if (command.kind == MessageKind::MutateCdcFile || command.kind == MessageKind::AbortCdcUpload) {
+            if (command.kind == MessageKind::MutateCdcFile) {
+                const auto& mutation = command.payload.cdc_mutation;
+                check(!cdc_file_pinned && mutation.session == cdc_session && mutation.change == DatasetFileChange::Move &&
+                      mutation.path == "/geoputer/dataset/staging/source.bin" &&
+                      mutation.target == "/geoputer/dataset/staging/dest.bin","App sends move paths to Storage");
+            } else {
+                check(cdc_file_pinned && command.payload.cdc_session == cdc_session &&
+                      !cdc_upload_committed && cdc_upload_body.size() == CdcFileRange,
+                      "App aborts the staged upload before returning its Storage loan");
+                cdc_upload_body.clear();
+            }
+            result.cdc_file = {nullptr,CdcFileError::None};
+            result.status = OperationStatus::Ok;
+            check(app->results_.send(reply),"CDC mutation Storage return");
+            return;
+        }
+        if (command.kind == MessageKind::BeginCdcUpload || command.kind == MessageKind::WriteCdcUpload) {
+            if (command.kind == MessageKind::BeginCdcUpload) {
+                const auto upload = command.payload.cdc_upload;
+                check(!cdc_file_pinned && upload.session == cdc_session && upload.total == 4099 &&
+                      upload.path == "/geoputer/dataset/staging/from-cdc.bin","App passes the upload destination and size");
+                cdc_file_pinned = true;
+                cdc_upload_body.clear();
+                cdc_upload_committed = false;
+                cdc_file_reply = CdcFileReply{};
+                result.cdc_file = {&cdc_file_reply,CdcFileError::None};
+            } else {
+                const auto piece = command.payload.cdc_upload_piece;
+                check(cdc_file_pinned && piece.session == cdc_session && piece.size <= CdcFileRange,
+                      "one SD write uses the borrowed upload buffer");
+                cdc_upload_body.append(reinterpret_cast<const char*>(cdc_file_reply.data.bytes),piece.size);
+                if (piece.final) {
+                    check(cdc_upload_body.size() == 4099,"only a complete stream may commit");
+                    cdc_upload_committed = true;
+                }
+                result.cdc_file = {nullptr,CdcFileError::None};
+            }
+            result.status = OperationStatus::Ok;
+            check(app->results_.send(reply),"CDC upload Storage return");
+            return;
+        }
         if (command.kind == MessageKind::ReadCdcFile || command.kind == MessageKind::ContinueCdcFile ||
             command.kind == MessageKind::ReleaseCdcFile) {
             if (command.kind == MessageKind::ReadCdcFile) {
@@ -680,6 +753,66 @@ int main(){
           !app->notifications_.receive(extra_event), "USB events coalesce while App has a pending wake-up");
     app->handleNotification(cdc_event);
     check(!app->cdc_wake_pending_.load(), "servicing a CDC event rearms the wake-up");
+
+    app->ui_.cdcExchange().publishBattery({79,true,true});
+    sendCdc(R"({"jsonrpc":"2.0","id":25,"method":"live.get","params":{"topics":["system"]}})" "\n");
+    check(cdc_output.find(R"("battery":79,"charging":true)") != std::string::npos &&
+          cdc_output.find(R"("mode":"gps_logger")") != std::string::npos,
+          "CDC live.get snapshots App state with the UI battery reading");
+    const auto referenceStart = calls.size();
+    sendCdc(R"({"jsonrpc":"2.0","id":26,"method":"geo.dataset"})" "\n");
+    check(cdc_output.find(R"("id":"test-map","rev":19,"wordbook":"ja","title":"Map","wordbooks":["ja"])") != std::string::npos &&
+          !cdc_file_pinned,
+          "geo.dataset returns Metadata and releases the Storage loan");
+    check(std::vector<MessageKind>(calls.begin()+referenceStart,calls.end()) ==
+          std::vector<MessageKind>{MessageKind::ReadCdcDataset,MessageKind::ReleaseCdcFile},
+          "geo.dataset performs exactly one request and one release");
+
+    const auto detailStart = calls.size();
+    sendCdc(R"({"jsonrpc":"2.0","id":27,"method":"log.info","params":{"file":"/geoputer/logs/record.gps.dat","version":"000000000123abcd"}})" "\n");
+    check(cdc_output.find(R"("format":1,"records":150,"started":1760000000000)") != std::string::npos &&
+          !cdc_file_pinned,"log.info returns the borrowed result");
+    check(std::vector<MessageKind>(calls.begin()+detailStart,calls.end()) ==
+          std::vector<MessageKind>{MessageKind::ReadCdcDetail,MessageKind::ReleaseCdcFile},
+          "log.info performs exactly one request and one release");
+
+    const auto uploadStart = calls.size();
+    cdc_output.clear();
+    cdc_input = R"({"jsonrpc":"2.0","id":22,"method":"fs.write","params":{"path":"/geoputer/dataset/staging/from-cdc.bin","total":4099,"binary":{"mode":"single"}}})" "\n";
+    for (unsigned i=0;i<10 && !app->cdc_commands_.receivingFile();++i) app->serviceCdc(host_tick);
+    check(app->cdc_commands_.receivingFile() && cdc_file_pinned &&
+          cdc_output.find(R"("params":{"ready":true})") != std::string::npos,"only a Storage loan starts CDC binary input");
+    const std::string firstUpload(4096,'z');
+    cdc_input = std::string("\0\x10",2) + firstUpload;
+    while (!cdc_input.empty()) app->serviceCdc(host_tick);
+    check(cdc_upload_body == firstUpload && !cdc_upload_committed,"the first 4 KiB is staged before the terminator");
+    cdc_input = std::string("\x03\0" "end\0\0",7);
+    runCdc();
+    check(!cdc_file_pinned && cdc_upload_committed && cdc_upload_body == firstUpload+"end" &&
+          cdc_output.find(R"("result":{"offset":4099,"complete":true})") != std::string::npos,
+          "one CDC upload streams both parts and releases the loan");
+    check(std::vector<MessageKind>(calls.begin()+uploadStart,calls.end()) ==
+          std::vector<MessageKind>{MessageKind::BeginCdcUpload,MessageKind::WriteCdcUpload,
+                                   MessageKind::WriteCdcUpload,MessageKind::ReleaseCdcFile},
+          "CDC commits once after the zero-length terminator");
+    sendCdc(R"({"jsonrpc":"2.0","id":28,"method":"fs.move","params":{"path":"/geoputer/dataset/staging/source.bin","to":"/geoputer/dataset/staging/dest.bin"}})" "\n");
+    check(cdc_output.find(R"("id":28,"result":{"ok":true})") != std::string::npos,"CDC returns Storage move result");
+    cdc_output.clear();
+    cdc_input = R"({"jsonrpc":"2.0","id":29,"method":"fs.write","params":{"path":"/geoputer/dataset/staging/from-cdc.bin","total":4099,"binary":{"mode":"single","format":"chunk_u16le;file;cancel"}}})" "\n";
+    for (unsigned i=0;i<10 && !app->cdc_commands_.receivingFile();++i) app->serviceCdc(host_tick);
+    check(app->cdc_commands_.receivingFile() && cdc_file_pinned,"cancellable upload starts");
+    cdc_input = std::string("\0\x10",2) + firstUpload;
+    while (!cdc_input.empty()) app->serviceCdc(host_tick);
+    const auto cancelStart = calls.size();
+    cdc_input = std::string("\xff\xff",2) + R"({"jsonrpc":"2.0","id":30,"method":"fs.cancel"})" "\n";
+    runCdc();
+    check(!cdc_file_pinned && !cdc_upload_committed && cdc_upload_body.empty() &&
+          cdc_output.find(R"("id":29,"error":{"code":-32010,"message":"cancelled")") != std::string::npos &&
+          cdc_output.find(R"("id":30,"result":{"ok":true})") != std::string::npos,
+          "upload cancellation discards staged bytes and returns to JSON");
+    check(std::vector<MessageKind>(calls.begin()+cancelStart,calls.end()) ==
+          std::vector<MessageKind>{MessageKind::AbortCdcUpload,MessageKind::ReleaseCdcFile},
+          "CDC cancels before releasing without a final write");
     cdc_session=0;
     remote_recorder = {};
     app->data_.recording = {};

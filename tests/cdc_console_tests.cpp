@@ -4,11 +4,16 @@
 #include "task/ui/SerialUiTest.h"
 #include <Arduino.h>
 #include <device/usbd_pvt.h>
+#include <tusb.h>
 #include <cassert>
 #include <cstdio>
 #include <string>
 
 using namespace geoputer;
+
+static unsigned arduinoRxCalls = 0;
+extern "C" void __real_tud_cdc_rx_cb(uint8_t) { ++arduinoRxCalls; }
+extern "C" void __wrap_tud_cdc_rx_cb(uint8_t);
 
 int main() {
     const auto wire = [] { return std::string_view(HostCdc::output.data(), HostCdc::size); };
@@ -88,16 +93,16 @@ int main() {
     cdc.setActivityHandler([](void* context) { ++*static_cast<unsigned*>(context); }, &wake_count);
     Console.emit(ARDUINO_USB_CDC_TX_EVENT);
     assert(wake_count == 0);
-    cdc.setFileTxWake(true);
+    cdc.setTxWake(true);
     Console.emit(ARDUINO_USB_CDC_TX_EVENT);
     assert(wake_count == 1);
-    assert(cdc.fileTxReady() && cdc.takeTxReady() && !cdc.takeTxReady());
+    assert(cdc.txReady() && cdc.takeTxReady() && !cdc.takeTxReady());
     const auto state_session = cdc.currentSession();
     HostCdc::tx_in_flight = true;
     assert(cdc.pendingTx(state_session) == 1); // Empty FIFO, one USB transfer in flight.
     HostCdc::tx_in_flight = false;
     assert(cdc.pendingTx(state_session) == 0);
-    cdc.setFileTxWake(false);
+    cdc.setTxWake(false);
     Console.emit(ARDUINO_USB_CDC_TX_EVENT);
     assert(wake_count == 1);
     Console.emit(ARDUINO_USB_CDC_RX_EVENT);
@@ -177,5 +182,22 @@ int main() {
     assert(writeCdcDiagnostic(diagnostic) && emitted == 1);
     assert(wire().find("@SS END\n\n{\"event\":\"debug\"") != wire().npos);
     assert(wire().find(R"( \"ready\" -42"}})" "\n") != wire().npos);
-    std::puts("PASS: streamed console text, shared Wi-Fi frame lease, stalls and command transition");
+    __wrap_tud_cdc_rx_cb(0);
+    assert(arduinoRxCalls == 1); // Legacy and BLE still use the Arduino RX path.
+    cdc.useDirectRx();
+    unsigned rawWakes = 0;
+    cdc.setActivityHandler([](void* context) { ++*static_cast<unsigned*>(context); },&rawWakes);
+    TinyUsbRx = "occupied FIFO";
+    __wrap_tud_cdc_rx_cb(0);
+    assert(arduinoRxCalls == 1 && rawWakes == 1 && TinyUsbRx == "occupied FIFO");
+    const auto rawSession = cdc.session();
+    HostCdc::input = "old Arduino queue";
+    uint8_t two[2]{};
+    assert(cdc.inputPending() && cdc.read(rawSession,two,sizeof(two)) == sizeof(two));
+    assert(two[0] == 'o' && two[1] == 'c' && TinyUsbRx == "cupied FIFO");
+    assert(HostCdc::input == "old Arduino queue");
+    cdc.close(rawSession);
+    assert(TinyUsbRx.empty());
+    cdc.setActivityHandler(nullptr,nullptr);
+    std::puts("PASS: streamed console, legacy leases, command transition and notification-only TinyUSB RX");
 }

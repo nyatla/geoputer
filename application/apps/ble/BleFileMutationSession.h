@@ -2,7 +2,7 @@
 
 #include "BleLogBrowseTypes.h"
 #include "../../task/storage/ReadFile.h"
-#include "../../wifi/WifiFiles.h"
+#include "../../task/storage/ManagedDatasetFiles.h"
 #include <optional>
 
 namespace geoputer {
@@ -44,22 +44,17 @@ private:
         using Op = BleFileMutation::Operation;
         if (cancelled(context)) return LogReadError::Cancelled;
         auto& files = *files_;
-        const auto arg = managedPath(job.path);
-        if (job.operation != Op::Append && (arg.folder != ManagedFolder::Dataset || !files.writeAllowed(job.path)))
-            return LogReadError::Active;
         switch (job.operation) {
             case Op::Mkdir:
-                return arg.directory() && files.mkdir(job.path, true) ? LogReadError::None : LogReadError::Io;
+                return changeDatasetFiles(files,DatasetFileChange::Mkdir,job.path,"",cancelled,context);
             case Op::Remove:
-                return files.remove(job.path, cancelled, context) ? LogReadError::None : LogReadError::Io;
-            case Op::Move: {
-                const auto target = managedPath(job.target);
-                if (target.folder != ManagedFolder::Dataset || !files.writeAllowed(job.target)) return LogReadError::Active;
-                if (arg.directory() != target.directory()) return LogReadError::InvalidName;
-                return files.move(job.path, job.target) ? LogReadError::None : LogReadError::Io;
-            }
+                return changeDatasetFiles(files,DatasetFileChange::Remove,job.path,"",cancelled,context);
+            case Op::Move:
+                return changeDatasetFiles(files,DatasetFileChange::Move,job.path,job.target,cancelled,context);
             case Op::Begin:
-            case Op::Write:
+            case Op::Write: {
+                const auto arg = managedPath(job.path);
+                if (arg.folder != ManagedFolder::Dataset || !files.writeAllowed(job.path)) return LogReadError::Active;
                 if (!job.offset) {
                     if (arg.directory()) return LogReadError::InvalidName;
                     const auto parent = TemporaryPath({ManagedDatasets,"/",arg.dataset});
@@ -70,6 +65,7 @@ private:
                 if (job.operation == Op::Write && (files.target() != job.path || files.expected() != job.total))
                     return LogReadError::Changed;
                 break;
+            }
             case Op::Append:
             case Op::Cancel:
                 break;

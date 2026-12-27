@@ -41,6 +41,7 @@ struct DatasetInfo {
     uint32_t generation = 1; // Explicit reopen only; errors retain the same generation.
     int unit_inv_x = 0, unit_inv_y = 0; // Validated dataset lattice; zero until opened.
     PlaceTextMode place_text_mode = PlaceTextMode::Japanese16; // Resolved Wordbook language, not UI language.
+    uint32_t protocol_revision = 0; // Validated map identity exposed by the reference API.
 };
 
 struct PlaceRequest {

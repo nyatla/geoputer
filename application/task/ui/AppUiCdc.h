@@ -37,6 +37,12 @@ public:
     }
 
     CommandTransport::Session session() const { return commands_.session(); }
+    void completeUploadBegin(CdcFileResult result, uint32_t now) { commands_.completeUploadBegin(result,now); }
+    void completeUploadWrite(CdcFileError error, bool final, uint32_t now) { commands_.completeUploadWrite(error,final,now); }
+    void completeUploadCancel(CdcFileError error, uint32_t now) { commands_.completeUploadCancel(error,now); }
+    void completeMutation(CdcFileError error, uint32_t now) { commands_.completeMutation(error,now); }
+    bool receivingFile() const { return commands_.receivingFile(); }
+    uint32_t fileRxWait(uint32_t now) const { return commands_.fileRxWait(now); }
     bool sending() const { return commands_.sending(); }
     bool needsFileChunk() const { return commands_.needsFileChunk(); }
     CdcFileRefill prepareFileRefill() { return commands_.prepareFileRefill(); }
@@ -44,9 +50,10 @@ public:
     void completeFileChunk(CdcFileChunkResult result) { commands_.completeFileChunk(result); }
     bool holdingFile() const { return commands_.holdingFile(); }
     void completeFile(CdcFileResult result, uint32_t now) { commands_.completeFile(result, now); }
-    bool sendingFileRange() const { return commands_.sendingFileRange(); }
-    uint32_t fileTxWait(uint32_t now) const { return commands_.fileTxWait(now); }
-    void completeDataset(DatasetError error) { commands_.completeDataset(error); }
+    uint32_t txWait(uint32_t now, bool tx_ready) const { return commands_.txWait(now,tx_ready); }
+    void completeReference(const CdcReferenceSnapshot& snapshot, uint32_t now) { commands_.completeReference(snapshot,now); }
+    void completeDatasetReference(CdcFileResult result, uint32_t now) { commands_.completeDatasetReference(result,now); }
+    void completeDataset(DatasetError error, uint32_t now) { commands_.completeDataset(error,now); }
 
 private:
     UiCommands commands_;

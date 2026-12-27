@@ -18,6 +18,8 @@
 
 namespace geoputer {
 
+namespace wifi { class Files; }
+
 class GpsStorageTask final : public Task<StorageRequest, 1>, private StorageObserver {
 public:
     GpsStorageTask(Queue<AppNotification,8>& notifications,Queue<ReturnMessage,1>& results)
@@ -38,6 +40,18 @@ private:
     enum class JobKind : uint8_t { None, LoadSettings, SearchPlace, ReadPlaceName, CheckDataset, BrowseDatasets, Operation, Export };
     bool hasJob() const { return job_kind_ != JobKind::None; }
     void handle(const StorageRequest& request);
+    CdcFileResult beginCdcUpload(const CdcUploadRequest& request);
+    CdcFileError writeCdcUpload(const CdcUploadPiece& piece);
+    bool closeCdcUpload();
+    CdcFileError mutateCdcFile(const CdcFileMutation& request);
+    CdcFileResult readCdcDataset(uint32_t session);
+    CdcFileResult readCdcDetail(const CdcDetailRequest& request);
+    CdcFileError readCdcLog(const CdcDetailRequest&, CdcFileReply&, ReadFileSlot&);
+    CdcFileError beginCdcMap(const CdcDetailRequest&, CdcFileReply&, ReadFileSlot&);
+    CdcFileError nextCdcMap(CdcFileReply&, ReadFileSlot&);
+    static CdcFileError nativeCdcError(int error);
+    CdcFileError beginCdcRange(FileReadPath path, uint32_t offset, CdcFileReply&, ReadFileSlot&);
+    CdcFileError startCdcChunks(CdcFileReply&);
     CdcFileResult readCdcFile(const CdcFileRequest& request);
     CdcFileChunkResult continueCdcFile(const CdcFileRefill& request);
     CdcFileError fillCdcChunk(uint8_t* target, uint16_t size);
@@ -97,6 +111,7 @@ private:
     // Destroy readers/writers while observer state and SPI are still alive.
     GpsStorageResources resources_;
     std::optional<ReadFile> cdc_reader_;
+    wifi::Files* cdc_writer_ = nullptr; // Lives in the unused tail of the CDC upload loan.
     uint32_t cdc_remaining_ = 0;
 
 };

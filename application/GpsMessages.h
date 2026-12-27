@@ -48,7 +48,12 @@ union UiRequestPayload {
 union StorageRequestPayload {
     ScreenshotWrite* screenshot;
     CdcFileRequest cdc_file;
+    CdcDetailRequest cdc_detail;
+    uint32_t cdc_session;
     CdcFileRefill cdc_refill;
+    CdcUploadRequest cdc_upload;
+    CdcUploadPiece cdc_upload_piece;
+    CdcFileMutation cdc_mutation;
     StartupFile* startup_file;
     StorageCommand storage_command;
     ManualClockInput clock_hint;

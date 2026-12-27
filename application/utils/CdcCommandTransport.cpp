@@ -1,18 +1,25 @@
 #include "CdcCommandTransport.h"
 #include "Console.h"
 #include <Arduino.h>
+#include <tusb.h>
 #include <limits>
 
 namespace geoputer {
 namespace {
 
+constexpr uint8_t consoleInterface = 0;
+std::atomic<bool> direct_rx{false};
 std::atomic<CommandTransport::Session> line{0};
 std::atomic<void (*)(void*)> activity_handler{nullptr};
-std::atomic<bool> file_tx_wake{false};
-std::atomic<bool> file_tx_ready{false};
+std::atomic<bool> tx_wake{false};
+std::atomic<bool> tx_ready{false};
 void* activity_context = nullptr;
 
 void discardInput() {
+    if (direct_rx) {
+        if (tud_mounted()) tud_cdc_n_read_flush(consoleInterface);
+        return;
+    }
     for (int pending = Console.available(); pending > 0; --pending)
         if (Console.read() < 0) break;
 }
@@ -22,9 +29,9 @@ void notifyActivity() {
     if (handler && Console.commandModeReady()) handler(activity_context);
 }
 
-void notifyFileTx() {
-    if (!file_tx_wake.load()) return;
-    file_tx_ready.store(true);
+void notifyTx() {
+    if (!tx_wake.load()) return;
+    tx_ready.store(true);
     notifyActivity();
 }
 
@@ -44,7 +51,7 @@ void onCdcEvent(void*, esp_event_base_t, int32_t event, void*) {
             break;
         }
         case ARDUINO_USB_CDC_TX_EVENT:
-            notifyFileTx();
+            notifyTx();
             return;
         case ARDUINO_USB_CDC_RX_EVENT:
             break;
@@ -55,6 +62,21 @@ void onCdcEvent(void*, esp_event_base_t, int32_t event, void*) {
 }
 
 } // namespace
+
+extern "C" void __real_tud_cdc_rx_cb(uint8_t interface);
+extern "C" void __wrap_tud_cdc_rx_cb(uint8_t interface) {
+    if (direct_rx && interface == consoleInterface) {
+        // Keep data in TinyUSB until App can consume it. A full FIFO
+        // leaves the OUT endpoint unarmed until tud_cdc_n_read().
+        notifyActivity();
+    } else {
+        __real_tud_cdc_rx_cb(interface);
+    }
+}
+
+void CdcCommandTransport::useDirectRx() {
+    direct_rx = true;
+}
 
 void CdcCommandTransport::listen() {
     Console.onEvent(onCdcEvent);
@@ -70,17 +92,17 @@ void CdcCommandTransport::setActivityHandler(void (*handler)(void*), void* conte
     activity_handler.store(handler);
 }
 
-void CdcCommandTransport::setFileTxWake(bool enabled) {
-    file_tx_wake.store(enabled);
-    if (!enabled) file_tx_ready.store(false);
+void CdcCommandTransport::setTxWake(bool enabled) {
+    tx_wake.store(enabled);
+    if (!enabled) tx_ready.store(false);
 }
 
-bool CdcCommandTransport::fileTxReady() {
-    return file_tx_ready.load();
+bool CdcCommandTransport::txReady() {
+    return tx_ready.load();
 }
 
 bool CdcCommandTransport::takeTxReady() {
-    return file_tx_ready.exchange(false);
+    return tx_ready.exchange(false);
 }
 
 uint16_t CdcCommandTransport::pendingTx(Session session) {
@@ -88,7 +110,7 @@ uint16_t CdcCommandTransport::pendingTx(Session session) {
 }
 
 bool CdcCommandTransport::inputPending() const {
-    return enabled_ && Console.available() > 0;
+    return enabled_ && (direct_rx ? tud_cdc_n_available(consoleInterface) > 0 : Console.available() > 0);
 }
 
 void CdcCommandTransport::enable() {
@@ -128,7 +150,7 @@ CommandTransport::Session CdcCommandTransport::session() {
 
 size_t CdcCommandTransport::read(Session session, uint8_t* bytes, size_t capacity) {
     if (!session || this->session() != session) return 0;
-    return Console.read(bytes,capacity);
+    return direct_rx ? tud_cdc_n_read(consoleInterface,bytes,capacity) : Console.read(bytes,capacity);
 }
 
 uint16_t CdcCommandTransport::maxWriteSize(Session session) {
@@ -207,7 +229,7 @@ bool CdcCommandTransport::sendJson(const void* context,
     }
     if (!complete) output.abort(*this, expected);
     output.release();
-    notifyFileTx(); // A file response may be waiting for this output lease.
+    notifyTx(); // A file response may be waiting for this output lease.
     return complete;
 }
 

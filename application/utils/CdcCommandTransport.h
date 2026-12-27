@@ -9,6 +9,7 @@ namespace geoputer {
 class CdcCommandTransport final : public CommandTransport {
 public:
     static void listen();
+    static void useDirectRx(); // Select once, before USB is started.
     static CdcCommandTransport& system() {
         static CdcCommandTransport transport;
         return transport;
@@ -22,8 +23,8 @@ public:
     bool legacyUi() const { return legacy_ui_; }
     static Session connection();
     static void setActivityHandler(void (*handler)(void*), void* context);
-    static void setFileTxWake(bool enabled);
-    static bool fileTxReady();
+    static void setTxWake(bool enabled);
+    static bool txReady();
     bool takeTxReady() override;
     uint16_t pendingTx(Session session) override;
     bool inputPending() const;

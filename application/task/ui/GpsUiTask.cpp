@@ -192,6 +192,7 @@ void GpsUiTask::run() {
                 const auto charging = M5.Power.isCharging();
                 model_.setBattery(M5.Power.getBatteryLevel(), charging == m5::Power_Class::is_charging,
                                   charging != m5::Power_Class::charge_unknown);
+                cdc_exchange_.publishBattery(model_.battery());
                 battery_sampled = true; battery_at = now;
             }
             if ((screenshot && !was_screenshot) || cdc_input.kind == SerialUiInput::Kind::Screenshot) {
@@ -267,22 +268,26 @@ void GpsUiTask::run() {
         }
         if (const auto* error = screenshotError(capture.takeResult(), model_.data().settings.language == UiLanguage::Japanese))
             model_.showScreenshotError(error);
-        const bool frame_held = cdc_exchange_.grantFrame(have_frame && !capture.pending());
+        bool cdc_changed = false;
+        const bool frame_held = cdc_exchange_.grantFrame(have_frame && !capture.pending(),&cdc_changed);
         if (ready && !capture.pending() && !frame_held && model_.takeRedraw()) {
             renderer.draw(model_, model_.showingStartup() ? readStartupDisplay() : StartupDisplay{});
             capture_rendered = capture_allowed();
             if (!have_frame && capture_rendered) {
                 have_frame = true;
                 cdc_exchange_.markReady();
-                AppNotification event{};
-                event.kind = MessageKind::CdcActivity;
-                event.source = TaskId::UI;
-                sendSpeculative(notifications_, event);
+                cdc_changed = true;
             }
         }
         if (cdc_key && !model_.actionPending()) {
-            cdc_exchange_.completeKey(cdc_key);
+            cdc_changed |= cdc_exchange_.completeKey(cdc_key);
             cdc_key = 0;
+        }
+        if (cdc_changed) {
+            AppNotification event{};
+            event.kind = MessageKind::CdcActivity;
+            event.source = TaskId::UI;
+            sendSpeculative(notifications_,event);
         }
         // Rendering/SD-driven updates can exceed 10 ms. An absolute deadline
         // would then run catch-up iterations without blocking and starve IDLE.

@@ -113,13 +113,13 @@ void GpsApplication::processDataset() {
         }
         gpsState().dataset_borrow_={};gpsState().dataset_waiting_=0;gpsState().dataset_ready_=gpsState().dataset_queued_=gpsState().dataset_discard_=false;
         gpsState().dataset_applying_=gpsState().dataset_pending_ && datasetExclusive(gpsState().dataset_next_.action);
-        if (completion.request.remote) cdc_commands_.completeDataset(completion.error);
+        if (completion.request.remote) cdc_commands_.completeDataset(completion.error,taskTimeMs());
     }
     if(gpsState().dataset_borrow_.token || !gpsState().dataset_pending_)return;
     DatasetRequest request=gpsState().dataset_next_;
     if ((!request.remote && screen_!=ScreenId::Settings) || request.screen_generation!=generation_) {
         gpsState().dataset_pending_=gpsState().dataset_applying_=false;
-        if (request.remote) cdc_commands_.completeDataset(DatasetError::Busy);
+        if (request.remote) cdc_commands_.completeDataset(DatasetError::Busy,taskTimeMs());
         return;
     }
     if(mode_!=DisplayMode::View || data_.storage.busy || gpsState().map_request_.token ||
@@ -129,7 +129,7 @@ void GpsApplication::processDataset() {
     if (rejected != DatasetError::None) {
         if (datasetUiCommand(MessageKind::DatasetReadError,{request,rejected}) || !request.remote) {
             gpsState().dataset_pending_=gpsState().dataset_applying_=false;
-            if (request.remote) cdc_commands_.completeDataset(rejected);
+            if (request.remote) cdc_commands_.completeDataset(rejected,taskTimeMs());
         }
         return;
     }
@@ -139,7 +139,7 @@ void GpsApplication::processDataset() {
         if (request.remote) {
             if (datasetUiCommand(MessageKind::DatasetReadError,{request,DatasetError::Busy})) {
                 gpsState().dataset_pending_=gpsState().dataset_applying_=false;
-                cdc_commands_.completeDataset(DatasetError::Busy);
+                cdc_commands_.completeDataset(DatasetError::Busy,taskTimeMs());
             }
         } else if(request.action==DatasetAction::MeasureRegions) {
             gpsState().dataset_pending_=gpsState().dataset_applying_=false;

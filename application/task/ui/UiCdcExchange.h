@@ -16,6 +16,15 @@ public:
         UiKey key = UiKey::Other;
     };
 
+    void publishBattery(BatteryStatus value) {
+        ShortLock::Guard guard(battery_lock_);
+        battery_ = value;
+    }
+    BatteryStatus battery() {
+        ShortLock::Guard guard(battery_lock_);
+        return battery_;
+    }
+
     bool ready() const { return ready_.load(); }
     void markReady() { ready_.store(true); }
 
@@ -24,11 +33,12 @@ public:
         frame_.compare_exchange_strong(state, Frame::Requested);
     }
     Frame frame() const { return frame_.load(); }
-    bool grantFrame(bool available) {
+    bool grantFrame(bool available, bool* granted = nullptr) {
         auto state = Frame::Requested;
         const auto next = available ? Frame::Borrowed : Frame::Unavailable;
-        if (frame_.compare_exchange_strong(state, next)) return available;
-        return state == Frame::Borrowed;
+        const bool changed = frame_.compare_exchange_strong(state, next);
+        if (granted) *granted = changed;
+        return changed ? available : state == Frame::Borrowed;
     }
     void returnFrame() { frame_.store(Frame::Idle); }
 
@@ -44,9 +54,11 @@ public:
         key_state_ = KeyState::Handling;
         return key_;
     }
-    void completeKey(uint32_t id) {
+    bool completeKey(uint32_t id) {
         ShortLock::Guard guard(key_lock_);
-        if (key_state_ == KeyState::Handling && key_.id == id) key_state_ = KeyState::Done;
+        if (key_state_ != KeyState::Handling || key_.id != id) return false;
+        key_state_ = KeyState::Done;
+        return true;
     }
     bool keyReady() {
         ShortLock::Guard guard(key_lock_);
@@ -61,6 +73,8 @@ private:
     enum class KeyState : uint8_t { Idle, Waiting, Handling, Done };
     std::atomic<Frame> frame_{Frame::Idle};
     std::atomic<bool> ready_{false};
+    ShortLock battery_lock_;
+    BatteryStatus battery_{};
     ShortLock key_lock_;
     Key key_{};
     uint32_t next_key_ = 0;

@@ -8,6 +8,9 @@
 namespace geoputer {
 constexpr size_t LogHeaderBytes = 512, LogRecordBytes = 32, LogBufferCount = 64;
 constexpr uint32_t LogMaxRecords = 134217711;
+inline uint64_t logFileVersion(uint32_t bytes, uint32_t stamp) {
+    return (uint64_t(bytes) << 32) | stamp;
+}
 inline uint32_t logCrc32(const uint8_t* data, size_t count) {
     uint32_t crc = 0xffffffffu;
     while (count--) {
