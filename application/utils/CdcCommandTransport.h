@@ -25,6 +25,7 @@ public:
     static void setActivityHandler(void (*handler)(void*), void* context);
     static void setTxWake(bool enabled);
     static bool txReady();
+    static bool activityLit();
     bool takeTxReady() override;
     uint16_t pendingTx(Session session) override;
     bool inputPending() const;
@@ -37,6 +38,8 @@ public:
     uint16_t maxWriteSize(Session session) override;
     size_t write(Session session, const uint8_t* bytes, size_t size) override;
     size_t writeBuffered(Session session, const uint8_t* bytes, size_t size) override;
+    size_t writeBlock(Session session, const uint8_t* bytes, size_t size) override;
+    bool txSourcePending() override;
     void flush(Session session) override;
     void close(Session session) override;
 

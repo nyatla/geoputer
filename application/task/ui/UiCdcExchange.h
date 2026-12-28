@@ -27,6 +27,8 @@ public:
 
     bool ready() const { return ready_.load(); }
     void markReady() { ready_.store(true); }
+    bool transferActive() const { return transfer_active_.load(); }
+    void setTransferActive(bool active) { transfer_active_.store(active); }
 
     void requestFrame() {
         auto state = Frame::Idle;
@@ -73,6 +75,7 @@ private:
     enum class KeyState : uint8_t { Idle, Waiting, Handling, Done };
     std::atomic<Frame> frame_{Frame::Idle};
     std::atomic<bool> ready_{false};
+    std::atomic<bool> transfer_active_{false};
     ShortLock battery_lock_;
     BatteryStatus battery_{};
     ShortLock key_lock_;

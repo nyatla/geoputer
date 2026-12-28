@@ -259,7 +259,7 @@ void SettingsScreen::draw(ScreenPainter& painter, const GpsUiModel& model, const
         painter.drawText(4,57,label(SettingsLabel::ResetScope),information_role,TFT_LIGHTGREY);
         painter.drawText(4,87,label(SettingsLabel::KeepSd),information_role,TFT_LIGHTGREY);
     } else {
-        drawSettingsLicenses(painter,model.licenseOffset());
+        drawSettingsLicenses(painter,model.licenseOffset(),gps_header::TitleRight);
     }
     if (content.page==SettingsPage::Clock && data.message[0]) {
         painter.canvas().fillRect(0,106,240,12,TFT_BLACK);

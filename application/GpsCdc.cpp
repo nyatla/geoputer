@@ -20,16 +20,22 @@ void GpsApplication::serviceCdc(uint32_t now) {
     if (!usb_started_ || !ui.ready()) return;
     auto& cdc = CdcCommandTransport::system();
     cdc.startCommands();
-    const auto input = cdc_commands_.poll(cdc, ui, now, !remoteDatasetActive());
     const auto returnFile = [&] {
-        if (!cdc_file_borrowed_ || cdc_commands_.holdingFile()) return;
+        if (!cdc_file_borrowed_ || cdc_commands_.holdingFile() || cdc.txSourcePending()) return;
         StorageRequest release{};
         release.kind = MessageKind::ReleaseCdcFile;
         SyncReturn result{};
         if (callTask(TaskId::Storage,storage_.inbox(),release,result) && result.status == OperationStatus::Ok)
             cdc_file_borrowed_ = false;
     };
-    returnFile();
+    const auto settleTransfer = [&] {
+        returnFile();
+        if (ui.transferActive() && !cdc_file_borrowed_ && !cdc_commands_.sending())
+            ui.setTransferActive(false);
+    };
+    settleTransfer();
+    if (ui.transferActive() && !cdc_commands_.sending()) return;
+    const auto input = cdc_commands_.poll(cdc, ui, now, !remoteDatasetActive());
     if (input.kind == SerialUiInput::Kind::File || input.kind == SerialUiInput::Kind::Detail) {
         StorageRequest request{};
         const bool detail = input.kind == SerialUiInput::Kind::Detail;
@@ -137,10 +143,15 @@ void GpsApplication::serviceCdc(uint32_t now) {
         if (!requestDataset(request)) cdc_commands_.completeDataset(DatasetError::Busy,taskTimeMs());
     }
     // Arm before writing: a TX completion can arrive while finish() is running.
-    const bool sending = cdc_commands_.sending() && !cdc_commands_.receivingFile();
-    cdc.setTxWake(sending);
+    if (cdc_commands_.startingBinaryTransfer()) ui.setTransferActive(true);
+    const auto needsTxWake = [&] {
+        return (cdc_file_borrowed_ && !cdc_commands_.holdingFile()) ||
+               (cdc_commands_.sending() && !cdc_commands_.receivingFile()) ||
+               ui.frame() == UiCdcExchange::Frame::Borrowed;
+    };
+    cdc.setTxWake(needsTxWake());
     cdc_commands_.finish(cdc, ui, ui_.frameBuffer(), taskTimeMs());
-    if (cdc_commands_.needsFileChunk() && cdc.isSessionCurrent(cdc_commands_.session())) {
+    if (cdc.isSessionCurrent(cdc_commands_.session()) && cdc_commands_.canPrepareFileRefill(cdc)) {
         StorageRequest request{};
         request.kind = MessageKind::ContinueCdcFile;
         request.source = TaskId::Application;
@@ -151,8 +162,8 @@ void GpsApplication::serviceCdc(uint32_t now) {
             cdc_commands_.finish(cdc, ui, ui_.frameBuffer(), taskTimeMs());
         }
     }
-    if (sending && (!cdc_commands_.sending() || cdc_commands_.receivingFile())) cdc.setTxWake(false);
-    returnFile();
+    cdc.setTxWake(needsTxWake());
+    settleTransfer();
 }
 
 } // namespace geoputer

@@ -20,6 +20,7 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
  bool was_screenshot=false,capture_rendered=false,was_screen_off=false;
  SerialUiTest serial;
  [[maybe_unused]] uint32_t cdc_key=0;
+ bool transfer_drawn=false, ignore_press=false;
  bool have_frame=false;
  auto& capture=task.frame_buffer_.screenshot;
  const auto capture_allowed=[&] {
@@ -58,7 +59,10 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
   if(state.enter)pressed|=32;
   const auto now=taskTimeMs();
   SerialUiInput serial_input{};
+  bool transferring=false;
   if constexpr(ble_ui) {
+   transferring=task.cdc_exchange_.transferActive();
+   task.model_.setTransferActive(transferring);
    const auto key=task.cdc_exchange_.takeKey();
    if(key.id) {
     cdc_key=key.id;
@@ -72,18 +76,22 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
   const bool serial_off=serial_key && serial_input.key==UiKey::ScreenOff;
   constexpr UiKey keys[]={UiKey::Escape,UiKey::Left,UiKey::Right,UiKey::Up,UiKey::Down,UiKey::Enter,UiKey::Recalculate,UiKey::ZoomIn,UiKey::ZoomOut,UiKey::OpenSettings,UiKey::GpsControl,UiKey::DeleteLog};
   const bool any=keyboard.isPressed() || state.fn || state.shift || state.ctrl || state.alt;
+  if (transferring || !any) ignore_press=transferring && any;
   const bool was_dark=task.model_.screenOff();
   const bool keep_screen_on=task.model_.keepScreenOn();
-  const bool power_key=ready && received_view && task.model_.handleScreenPower(
-      now, any || serial_key || serial_capture, (screen_off && !was_screen_off) || serial_off, keep_screen_on);
+  // Keep the power state while presenting the transfer and discard held keys until release.
+  if(transferring && !transfer_drawn && !was_dark)task.model_.handleScreenPower(now,true,false);
+  const bool power_key=transferring || (ready && received_view && task.model_.handleScreenPower(
+      now, (any && !ignore_press) || serial_key || serial_capture,
+      (screen_off && !was_screen_off && !ignore_press) || serial_off, keep_screen_on));
   if(!was_dark && task.model_.screenOff()){
    renderer.setBacklight(0);
    capture_rendered=false;
   }
   was_screen_off=screen_off;
-  if(!power_key && ((screenshot && !was_screenshot) || serial_capture) && capture_rendered && capture_allowed())capture.request();
+  if(!power_key && ((!ignore_press && screenshot && !was_screenshot) || serial_capture) && capture_rendered && capture_allowed())capture.request();
   was_screenshot=screenshot;
-  if(power_key)repeat=0;
+  if(power_key || ignore_press)repeat=0;
   else if(task.model_.resultError()) {
    if(any && !was_any && !(capture_enabled && state.ctrl))task.model_.key(UiKey::Other);
    repeat=0;
@@ -105,7 +113,7 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
      }
    }
   }
-  if(ready && received_view && !any && (serial_key || serial_capture))
+  if(!transferring && ready && received_view && !any && (serial_key || serial_capture))
    task.model_.handleScreenPower(now,false,false,keep_screen_on);
   was_any=any;held=pressed;task.model_.tick(now);
   if((!task.model_.screenOff() || task.model_.needsBatteryWhileScreenOff()) && (!sampled||now-battery_at>=5000)){const auto charging=M5.Power.isCharging();task.model_.setBattery(M5.Power.getBatteryLevel(),charging==m5::Power_Class::is_charging,charging!=m5::Power_Class::charge_unknown);battery_at=now;sampled=true;}
@@ -113,10 +121,12 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
   if(const auto* error=screenshotError(capture.takeResult(),task.model_.data().settings.language==UiLanguage::Japanese))
    task.model_.showScreenshotError(error);
   bool frame_held=serial.holdingFrame();
-  if constexpr(ble_ui) frame_held=task.cdc_exchange_.grantFrame(have_frame);
-  if(ready&&received_view&&!task.model_.screenOff()&&!capture.pending()&&!frame_held&&task.model_.takeRedraw()){
+  if constexpr(ble_ui) frame_held=task.cdc_exchange_.grantFrame(have_frame && !transferring && !transfer_drawn);
+  const bool draw_allowed=transferring ? !transfer_drawn : (!task.model_.screenOff() || transfer_drawn);
+  if(ready&&received_view&&draw_allowed&&!capture.pending()&&!frame_held&&task.model_.takeRedraw()){
    task.render(renderer,task.model_.data().clock.phase!=StartupPhase::Running?readStartupDisplay():StartupDisplay{});
-   capture_rendered=capture_allowed();
+   transfer_drawn=transferring;
+   capture_rendered=!transferring && !task.model_.screenOff() && capture_allowed();
    if constexpr(ble_ui) {
     if(!have_frame && capture_rendered) task.cdc_exchange_.markReady();
    }

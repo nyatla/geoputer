@@ -13,6 +13,13 @@ std::atomic<CommandTransport::Session> line{0};
 std::atomic<void (*)(void*)> activity_handler{nullptr};
 std::atomic<bool> tx_wake{false};
 std::atomic<bool> tx_ready{false};
+constexpr uint32_t ActivityHoldMs = 200;
+std::atomic<uint32_t> activity_until{0};
+
+void recordUsbActivity() {
+    const uint32_t until = millis() + ActivityHoldMs;
+    activity_until.store(until ? until : 1, std::memory_order_relaxed);
+}
 void* activity_context = nullptr;
 
 void discardInput() {
@@ -51,9 +58,11 @@ void onCdcEvent(void*, esp_event_base_t, int32_t event, void*) {
             break;
         }
         case ARDUINO_USB_CDC_TX_EVENT:
+            recordUsbActivity();
             notifyTx();
             return;
         case ARDUINO_USB_CDC_RX_EVENT:
+            recordUsbActivity();
             break;
         default:
             return;
@@ -68,6 +77,7 @@ extern "C" void __wrap_tud_cdc_rx_cb(uint8_t interface) {
     if (direct_rx && interface == consoleInterface) {
         // Keep data in TinyUSB until App can consume it. A full FIFO
         // leaves the OUT endpoint unarmed until tud_cdc_n_read().
+        if (tud_cdc_n_available(interface)) recordUsbActivity();
         notifyActivity();
     } else {
         __real_tud_cdc_rx_cb(interface);
@@ -95,6 +105,11 @@ void CdcCommandTransport::setActivityHandler(void (*handler)(void*), void* conte
 void CdcCommandTransport::setTxWake(bool enabled) {
     tx_wake.store(enabled);
     if (!enabled) tx_ready.store(false);
+}
+
+bool CdcCommandTransport::activityLit() {
+    const auto until = activity_until.load(std::memory_order_relaxed);
+    return until && (until - millis() - 1u) < ActivityHoldMs;
 }
 
 bool CdcCommandTransport::txReady() {
@@ -165,6 +180,15 @@ size_t CdcCommandTransport::write(Session session, const uint8_t* bytes, size_t 
 size_t CdcCommandTransport::writeBuffered(Session session, const uint8_t* bytes, size_t size) {
     if (!session || currentSession() != session || opened_ != session) return 0;
     return Console.tryWriteCommand(session, bytes, size, false);
+}
+
+size_t CdcCommandTransport::writeBlock(Session session, const uint8_t* bytes, size_t size) {
+    if (!session || currentSession() != session || opened_ != session) return 0;
+    return Console.tryWriteBlock(session,bytes,size);
+}
+
+bool CdcCommandTransport::txSourcePending() {
+    return Console.txSourcePending();
 }
 
 void CdcCommandTransport::flush(Session session) {

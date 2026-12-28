@@ -4,7 +4,6 @@
 #include "SettingsLayout.h"
 #include "SettingsText.h"
 #include "LicenseText.h"
-#include "GpsHeaderLayout.h"
 #include "LivePlaceLayout.h"
 #include "../../BuildInfo.h"
 #include <cstdio>
@@ -22,11 +21,11 @@ inline void drawSettingsAbout(ScreenPainter& painter) {
     painter.drawText(4,97,line,TextRole::Ascii8x16,TFT_LIGHTGREY);
 }
 
-inline void drawSettingsLicenses(ScreenPainter& painter, uint32_t offset) {
+inline void drawSettingsLicenses(ScreenPainter& painter, uint32_t offset, int title_right = 144) {
     char line[32];
     std::snprintf(line,sizeof(line),"%lu/%lu",static_cast<unsigned long>(offset+1),
                   static_cast<unsigned long>(licenseLineCount()));
-    painter.valueText(80,gps_header::TitleRight,SettingsLayout::HeaderTextY,line,TFT_LIGHTGREY);
+    painter.valueText(80,title_right,SettingsLayout::HeaderTextY,line,TFT_LIGHTGREY);
     for (unsigned row=0; row<SettingsLayout::LicenseRows; ++row)
         painter.text(4,SettingsLayout::FirstRowY+row*SettingsLayout::LicenseRowStep,licenseLine(offset+row));
 }

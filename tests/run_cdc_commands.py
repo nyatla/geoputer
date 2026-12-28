@@ -29,7 +29,8 @@ with TemporaryDirectory(prefix="geoputer-cdc-") as directory:
     sources = ["tests/cdc_console_tests.cpp", "application/utils/Console.cpp",
                "application/utils/CdcCommandTransport.cpp", "application/task/ui/SerialUiTest.cpp",
                "application/utils/ConsoleText.cpp", "application/utils/CdcDiagnostic.cpp",
-               "application/task/ui/UiCommands.cpp"]
+               "application/task/ui/UiCommands.cpp", "application/apps/ble/NusRequestParser.cpp",
+               "application/Settings.cpp"]
     subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pedantic",
                     "-fsanitize=undefined", "-fno-sanitize-recover=all",
                     "-I", str(root / "tests/support/cdc-console"), "-I", str(root / "application"),

@@ -100,6 +100,12 @@ public:
     // A PIN must stay visible and cancellable even if a result arrived in the background.
     const char* resultError() const { return showingPasskey() ? nullptr : PanelModel::resultError(); }
     bool keepScreenOn() const { return showingPasskey(); }
+    bool transferActive() const { return transfer_active_; }
+    void setTransferActive(bool active) {
+        if (transfer_active_ == active) return;
+        transfer_active_ = active;
+        requestRedraw();
+    }
     bool pairingMode() const { return data_.ble.pairing_seconds != 0; }
     bool canPair() const {
         return !pairingMode() && !data_.ble.connected && !data_.ble.disconnecting &&
@@ -138,7 +144,7 @@ private:
     RecordingState log_dialog_state_ = RecordingState::Stopped;
     uint32_t license_offset_ = 0, log_dialog_session_ = 0;
     uint8_t row_ = 0, choice_ = 0, saved_row_ = 0;
-    bool editing_ = false;
+    bool editing_ = false, transfer_active_ = false;
     ble::PeerId confirmation_peer_ = 0;
     uint32_t confirmation_connection_ = 0;
     ShortLock battery_lock_;

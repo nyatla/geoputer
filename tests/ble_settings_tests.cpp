@@ -26,6 +26,14 @@ void testConnectionScreen() {
     data.ble.phase = Phase::Advertising;
     model.update(data,0,ActionResult::None);
     assert(model.canPair() && hasShortcut(model,UiKey::Enter));
+    model.takeRedraw();
+    model.setTransferActive(true);
+    assert(model.takeRedraw());
+    model.key(UiKey::Enter);
+    model.key(UiKey::OpenSettings);
+    assert(!model.pending() && model.page() == BleUiModel::Page::Status);
+    model.setTransferActive(false);
+    assert(model.takeRedraw());
     model.key(UiKey::Enter);
     auto action = model.action();
     assert(action.kind == BleActionKind::StartPairing);

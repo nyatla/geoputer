@@ -799,7 +799,8 @@ void GpsApplication::refreshPlace() {
 }
 
 bool GpsApplication::canSearchPlace() const {
-    return canRequestRegion() && !data_.boot.maintenance && (screen_ == ScreenId::LivePlace || screen_ == ScreenId::Map ||
+    return !ui_.cdcExchange().transferActive() && canRequestRegion() && !data_.boot.maintenance &&
+           (screen_ == ScreenId::LivePlace || screen_ == ScreenId::Map ||
             (viewingLogPoint(screen_) && data_.browse().point_loaded && !data_.browse().loading && data_.browse().error==LogReadError::None)) &&
            mode_ == DisplayMode::View && displayedFix(screen_,data_).valid;
 }
@@ -1195,7 +1196,7 @@ void GpsApplication::saveScreenshot() {
         output.result = ScreenshotResult::NoCard;
     else if (data_.storage.card_state != CardState::Mounted || !storage_started_)
         output.result = ScreenshotResult::CardUnavailable;
-    else if (storage_operation_id_ || remoteDatasetActive() || gpsState().dataset_waiting_ ||
+    else if (ui_.cdcExchange().transferActive() || storage_operation_id_ || remoteDatasetActive() || gpsState().dataset_waiting_ ||
              (data_.hasBrowse() && data_.browse().export_job.phase == ExportPhase::Running))
         output.result = ScreenshotResult::Busy;
     else {
@@ -1230,34 +1231,39 @@ void GpsApplication::runOnce() {
     updateLogElapsed();
     processLog();
     serviceCdc(taskTimeMs());
-    if (ui_changed_) {
-        readUiContent();
-        return;
-    }
-    processClockAcquisition();
-    advanceBoot();
-    processDatasetCheck();
-    processReplay();
-    processBrowser();
-    // Both requests use a single Storage worker. Alternate when both can start.
-    if(gpsState().place_started_last_) {
-        processMap();
-        requestPlace();
+    const bool transferring = ui_.cdcExchange().transferActive();
+    if (transferring) {
+        requestPlace(); // Keep live alarm checks running without updating the displayed name.
     } else {
-        requestPlace();
-        processMap();
-    }
-    if (ui_data_dirty_) {
-        if (!publishUiContent()) vTaskDelay(pdMS_TO_TICKS(10));
-        return;
-    }
-    if (screen_ == ScreenId::Boot && data_.boot.complete && taskTimeMs() - gpsState().boot_completed_at_ >= data_.boot.holdMs()) {
-        if (!setScreen(ScreenId::LivePlace)) vTaskDelay(pdMS_TO_TICKS(10));
-        return;
+        if (ui_changed_) {
+            readUiContent();
+            return;
+        }
+        processClockAcquisition();
+        advanceBoot();
+        processDatasetCheck();
+        processReplay();
+        processBrowser();
+        // Both requests use a single Storage worker. Alternate when both can start.
+        if(gpsState().place_started_last_) {
+            processMap();
+            requestPlace();
+        } else {
+            requestPlace();
+            processMap();
+        }
+        if (ui_data_dirty_) {
+            if (!publishUiContent()) vTaskDelay(pdMS_TO_TICKS(10));
+            return;
+        }
+        if (screen_ == ScreenId::Boot && data_.boot.complete && taskTimeMs() - gpsState().boot_completed_at_ >= data_.boot.holdMs()) {
+            if (!setScreen(ScreenId::LivePlace)) vTaskDelay(pdMS_TO_TICKS(10));
+            return;
+        }
     }
     AppNotification event{};
     TickType_t wait = portMAX_DELAY;
-    if (screen_ == ScreenId::Boot) {
+    if (!transferring && screen_ == ScreenId::Boot) {
         if (data_.boot.complete) {
             const auto elapsed = taskTimeMs() - gpsState().boot_completed_at_;
             const auto hold = data_.boot.holdMs();
@@ -1270,7 +1276,7 @@ void GpsApplication::runOnce() {
             displayedFix(screen_,data_),data_.dataset.unit_inv_x,data_.dataset.unit_inv_y);
         if (remaining != UINT32_MAX) wait = pdMS_TO_TICKS(remaining ? remaining : 50);
     }
-    if(showingMap(screen_,data_) || gpsState().map_request_.token || gpsState().map_session_close_ || (viewingLogPoint(screen_) && data_.browse().playing)) {if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(20))wait=pdMS_TO_TICKS(20);}
+    if(!transferring && (showingMap(screen_,data_) || gpsState().map_request_.token || gpsState().map_session_close_ || (viewingLogPoint(screen_) && data_.browse().playing))) {if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(20))wait=pdMS_TO_TICKS(20);}
     if (data_.recording.state != RecordingState::Stopped || data_.recording.pending || gpsState().recorder_.control().id) {
         const TickType_t log_wait = pdMS_TO_TICKS(100);
         if (wait == portMAX_DELAY || wait > log_wait) wait = log_wait;
@@ -1289,12 +1295,15 @@ void GpsApplication::runOnce() {
         const auto delay_ms = cdc_commands_.txWait(taskTimeMs(),CdcCommandTransport::txReady());
         auto cdc_wait = delay_ms ? std::max<TickType_t>(1,pdMS_TO_TICKS(delay_ms)) : 0;
         // A refill still due after serviceCdc means the Storage mailbox was occupied.
-        if (cdc_commands_.needsFileChunk() && cdc_wait > 1) cdc_wait = 1;
+        if (cdc_wait > 1 && cdc_commands_.canPrepareFileRefill(CdcCommandTransport::system())) cdc_wait = 1;
         if (wait == portMAX_DELAY || wait > cdc_wait) wait = cdc_wait;
     } else if (((cdc_file_borrowed_ && !cdc_commands_.holdingFile()) || CdcCommandTransport::system().inputPending()) &&
                (wait == portMAX_DELAY || wait > pdMS_TO_TICKS(10))) {
         wait = pdMS_TO_TICKS(10);
     }
+    // A disconnected frame loan can become releasable on bus reset without a TX event.
+    if (!cdc_commands_.sending() && ui_.cdcExchange().frame() == UiCdcExchange::Frame::Borrowed &&
+        (wait == portMAX_DELAY || wait > pdMS_TO_TICKS(50))) wait = pdMS_TO_TICKS(50);
     if (notifications_.receive(event, wait)) handleNotification(event);
 }
 

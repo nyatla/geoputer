@@ -157,7 +157,7 @@ void BleUiModel::updateDialogState() {
 }
 
 void BleUiModel::key(UiKey key) {
-    if (pending()) return;
+    if (transferActive() || pending()) return;
     if (!showingPasskey() && dismissResultError()) return;
     if (key == UiKey::Back) key = UiKey::Escape;
     if (data_.clock.phase == StartupPhase::Hardware) return;

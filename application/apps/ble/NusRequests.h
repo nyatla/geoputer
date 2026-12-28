@@ -43,6 +43,7 @@ public:
     bool storageBusy() const { return browse_session_ || transferring() || upload_open_ || upload_.active; }
     uint8_t* transferBytes() { return rect_band_.bytes(); }
     bool transferring() const { return rect_.width != 0 || bulk_kind_ != BulkKind::None; }
+    bool binaryTransferActive() const;
     bool readingFile() const {
         return upload_open_ || upload_.active || bulk_kind_ == BulkKind::File || bulk_kind_ == BulkKind::Records ||
                response_ == Response::FileDone || response_ == Response::RecordsDone;
@@ -64,7 +65,7 @@ private:
     void writeBulkHeader(NusJsonWriter& json) const;
     const char* requestRectBand(const NusState& state);
     void rectReply(CommandTransport& transport,LogReadError error);
-    void sendRect(CommandTransport& transport);
+    void sendRect(CommandTransport& transport,uint32_t now);
     void failRect(CommandTransport& transport,const char* reason);
     bool beginGeo(const NusState& state,BleLogBrowseKind kind,int32_t latitude=0,int32_t longitude=0);
     bool beginGeo(const NusState& state,BleLogBrowseRequest& work);
@@ -130,7 +131,7 @@ private:
     bool rect_started_ = false, rect_rle_ = true, rect_ready_ = false, rect_end_ = false;
     BleBulkTransfer bulk_{};
     BulkKind bulk_kind_ = BulkKind::None;
-    uint32_t bulk_sent_ = 0, file_progress_at_ = 0;
+    uint32_t bulk_sent_ = 0, transfer_progress_at_ = 0;
     uint16_t bulk_pos_ = 0;
     bool bulk_started_ = false;
     NusRequestParser parser_;

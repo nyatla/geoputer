@@ -7,7 +7,8 @@
 inline constexpr uint16_t CFG_TUD_CDC_TX_BUFSIZE = 64;
 
 inline std::string_view TinyUsbRx;
-inline bool tud_mounted() { return HostCdc::connected; }
+namespace HostCdc { inline bool mounted = true; }
+inline bool tud_mounted() { return HostCdc::mounted; }
 inline unsigned tud_cdc_n_available(uint8_t) { return TinyUsbRx.size(); }
 inline unsigned tud_cdc_n_read(uint8_t,void* bytes,unsigned size) {
     const auto n = std::min<size_t>(size,TinyUsbRx.size());

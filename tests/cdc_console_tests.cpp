@@ -1,6 +1,7 @@
 #include "utils/Console.h"
 #include "utils/CdcDiagnostic.h"
 #include "utils/CdcCommandTransport.h"
+#include "task/ui/AppUiCdc.h"
 #include "task/ui/SerialUiTest.h"
 #include <Arduino.h>
 #include <device/usbd_pvt.h>
@@ -102,11 +103,29 @@ int main() {
     assert(cdc.pendingTx(state_session) == 1); // Empty FIFO, one USB transfer in flight.
     HostCdc::tx_in_flight = false;
     assert(cdc.pendingTx(state_session) == 0);
+    uint8_t frame_bytes[1100]{};
+    frame_bytes[0] = 42;
+    assert(cdc.writeBlock(state_session + 2,frame_bytes,sizeof(frame_bytes)) == 0);
+    assert(cdc.writeBlock(state_session,frame_bytes,sizeof(frame_bytes)) == 1024);
+    assert(HostCdc::tx_block_size == 1024 && HostCdc::tx_block == frame_bytes);
+    assert(cdc.txSourcePending());
+    assert(cdc.pendingTx(state_session) == 1);
+    assert(cdc.writeBlock(state_session,frame_bytes,sizeof(frame_bytes)) == 0);
+    assert(HostCdc::tx_block[0] == 42);
+    HostCdc::tx_in_flight = false;
+    assert(cdc.pendingTx(state_session) == 0);
+    assert(!cdc.txSourcePending());
+
     cdc.setTxWake(false);
     Console.emit(ARDUINO_USB_CDC_TX_EVENT);
     assert(wake_count == 1);
     Console.emit(ARDUINO_USB_CDC_RX_EVENT);
     assert(wake_count == 2);
+    assert(cdc.activityLit());
+    HostCdc::time += 199;
+    assert(cdc.activityLit());
+    HostCdc::time += 1;
+    assert(!cdc.activityLit());
     cdc.setActivityHandler(nullptr, nullptr);
     HostCdc::input = "/ss\n";
     cdc.startCommands();
@@ -199,5 +218,32 @@ int main() {
     cdc.close(rawSession);
     assert(TinyUsbRx.empty());
     cdc.setActivityHandler(nullptr,nullptr);
+
+    Console.emit(ARDUINO_USB_CDC_DISCONNECTED_EVENT);
+    Console.emit(ARDUINO_USB_CDC_CONNECTED_EVENT);
+    HostCdc::size = 0;
+    HostCdc::budget = HostCdc::output.size();
+    AppUiCdc screenshot(BootMode::GpsLogger);
+    UiCdcExchange exchange;
+    UiFrameBuffer buffer;
+    TinyUsbRx = "/ss\n";
+    screenshot.poll(cdc,exchange,millis(),true);
+    assert(screenshot.sending());
+    screenshot.finish(cdc,exchange,buffer,millis());
+    assert(exchange.grantFrame(true));
+    screenshot.finish(cdc,exchange,buffer,millis());
+    assert(HostCdc::tx_block == buffer.data && exchange.frame() == UiCdcExchange::Frame::Borrowed);
+
+    Console.emit(ARDUINO_USB_CDC_DISCONNECTED_EVENT);
+    screenshot.finish(cdc,exchange,buffer,millis());
+    assert(!screenshot.sending() && exchange.frame() == UiCdcExchange::Frame::Borrowed);
+    HostCdc::mounted = false;
+    HostCdc::tx_in_flight = false; // TinyUSB clears its software flags on unplug.
+    screenshot.finish(cdc,exchange,buffer,millis());
+    assert(exchange.frame() == UiCdcExchange::Frame::Borrowed);
+    HostCdc::mounted = true; // The bus has been reset and configured again.
+    screenshot.finish(cdc,exchange,buffer,millis());
+    assert(exchange.frame() == UiCdcExchange::Frame::Idle);
+
     std::puts("PASS: streamed console, legacy leases, command transition and notification-only TinyUSB RX");
 }

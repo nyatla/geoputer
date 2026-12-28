@@ -17,7 +17,7 @@ namespace geoputer {
 namespace {
 constexpr unsigned FrameWidth = 240, FrameHeight = 135;
 constexpr unsigned FrameBytes = FrameWidth * FrameHeight * config::UiColorDepth / 8;
-constexpr uint16_t FrameChunkBytes = 256;
+constexpr uint16_t BleFrameChunkBytes = 256;
 constexpr uint8_t CdcLiveTopics = GpsTopic | SystemTopic | LoggerTopic;
 constexpr uint32_t FileTxStallMs = 30000, FileRxStallMs = 15000;
 static_assert(FrameBytes <= UINT16_MAX);
@@ -537,6 +537,13 @@ bool UiCommands::needsFileChunk() const {
     return queued <= CdcFileBufferBytes - CdcFileRange && sent + queued < file_->total;
 }
 
+bool UiCommands::canPrepareFileRefill(CommandTransport& transport) const {
+    if (!needsFileChunk()) return false;
+    // A read appended at file_end_ does not touch the outstanding USB source.
+    if (reply_ != Reply::DetailNext && CdcFileBufferBytes - file_end_ >= CdcFileRange) return true;
+    return !transport.txSourcePending();
+}
+
 CdcFileRefill UiCommands::prepareFileRefill() {
     if (reply_ == Reply::DetailNext) return {session_,0};
     if (CdcFileBufferBytes - file_end_ < CdcFileRange) {
@@ -982,14 +989,18 @@ bool UiCommands::sendChunkHeader(CommandTransport& transport, uint16_t size, uin
 
 bool UiCommands::sendFileData(CommandTransport& transport, uint32_t now) {
     const auto size = std::min<uint32_t>(CdcFileRange,file_->total-file_bytes_);
+    const bool direct = detail_ == CdcDetail::None || detail_ == CdcDetail::LogRecords;
     while (!needsFileChunk() && offset_ < file_end_) {
         if (!sendChunkHeader(transport,size,now)) return false;
         constexpr auto refill_threshold = CdcFileBufferBytes - CdcFileRange;
         const auto queued = file_end_ - offset_;
         const auto available = !file_refill_pending_ && queued > refill_threshold ? queued-refill_threshold : queued;
         const auto count = std::min<unsigned>(available,size+2-chunk_pos_);
-        const auto sent = output_.write(transport,session_,file_->data.bytes+offset_,count,now);
+        const auto* bytes = file_->data.bytes+offset_;
+        const auto sent = direct ? transport.writeBlock(session_,bytes,count)
+                                 : output_.write(transport,session_,bytes,count,now);
         if (!sent) return false;
+        if (direct) output_.recordWrite(now);
         offset_ += sent;
         chunk_pos_ += sent;
         if (chunk_pos_ == size+2) {
@@ -1004,8 +1015,13 @@ bool UiCommands::sendFileData(CommandTransport& transport, uint32_t now) {
 bool UiCommands::sendChunk(CommandTransport& transport, const uint8_t* frame, uint16_t size, uint32_t now) {
     if (!sendChunkHeader(transport,size,now)) return false;
     while (chunk_pos_ < size+2) {
-        const auto sent = output_.write(transport,session_,frame+offset_+chunk_pos_-2,size+2-chunk_pos_,now);
+        const auto* bytes = frame+offset_+chunk_pos_-2;
+        const auto remaining = size+2-chunk_pos_;
+        const bool block = reply_ == Reply::FrameData && mode_ == BootMode::GpsLogger;
+        const auto sent = block ? transport.writeBlock(session_,bytes,remaining)
+                                : output_.write(transport,session_,bytes,remaining,now);
         if (!sent) return false;
+        if (block) output_.recordWrite(now);
         chunk_pos_ += sent;
         if (mode_ == BootMode::BleRemote) break;
     }
@@ -1054,7 +1070,8 @@ void UiCommands::finish(CommandTransport& transport, uint32_t now, const uint8_t
     }
     for (unsigned i = 0; i < 16; ++i) {
         if (reply_ == Reply::FrameData || reply_ == Reply::FrameTerminator) {
-            const auto size = reply_ == Reply::FrameData ? std::min<unsigned>(FrameChunkBytes,FrameBytes-offset_) : 0;
+            const auto chunk_limit = mode_ == BootMode::GpsLogger ? CdcFileRange : BleFrameChunkBytes;
+            const auto size = reply_ == Reply::FrameData ? std::min<unsigned>(chunk_limit,FrameBytes-offset_) : 0;
             if (!sendChunk(transport,frame,size,now)) return waitForTx(transport);
             if (reply_ == Reply::FrameTerminator) reply_ = Reply::FrameDone;
             else if (offset_ == FrameBytes) reply_ = Reply::FrameTerminator;

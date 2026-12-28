@@ -16,6 +16,7 @@ public:
 
     UiFrameBuffer& frameBuffer() { return frame_buffer_; }
     UiCdcExchange& cdcExchange() { return cdc_exchange_; }
+    const UiCdcExchange& cdcExchange() const { return cdc_exchange_; }
     void setPowerMode(BootMode mode){power_manager_.configure(power::Level::None,mode);}
 
 protected:

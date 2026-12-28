@@ -76,6 +76,14 @@ const char* browseError(LogReadError error) {
 
 }
 
+bool NusRequests::binaryTransferActive() const {
+    return transferring() || upload_open_ || (upload_.active && !sending()) ||
+           (browse_session_ == session_ && browse_session_ && browse_kind_ == Browse::Mutation &&
+            mutation_.operation == BleFileMutation::Operation::Write) ||
+           response_ == Response::Upload || response_ == Response::FileDone || response_ == Response::RecordsDone ||
+           response_ == Response::RectDone || response_ == Response::BlockDone;
+}
+
 void NusRequests::poll(CommandTransport& transport, const NusState& state) {
     const auto current = transport.session();
     if (current != session_) {
@@ -103,7 +111,7 @@ void NusRequests::poll(CommandTransport& transport, const NusState& state) {
         if (transport.session() != session_) return;
     }
     if (!session_) return;
-    if (readingFile() && state.now - file_progress_at_ >= 15'000) {
+    if ((binaryTransferActive() || upload_.active) && state.now - transfer_progress_at_ >= 15'000) {
         transport.close(session_);
         return;
     }
@@ -118,7 +126,7 @@ void NusRequests::poll(CommandTransport& transport, const NusState& state) {
         else if (bulk_kind_ != BulkKind::None) {
             if (!browse_session_ && bulk_started_) sendBulk(transport,state);
         } else if (!browse_session_) {
-            if (rect_ready_ || rect_.y == rect_.height || packet_pos_ != packet_size_) sendRect(transport);
+            if (rect_ready_ || rect_.y == rect_.height || packet_pos_ != packet_size_) sendRect(transport,state.now);
             else if (const auto* reason = requestRectBand(state)) failRect(transport,reason);
         }
         return;
@@ -183,7 +191,7 @@ void NusRequests::acceptRequest(CommandTransport& transport, Result result, cons
             format.substr(0,format.find(';')) != "chunk_u16le")
             return transport.close(session_);
         upload_.active = true;
-        file_progress_at_ = state.now;
+        transfer_progress_at_ = state.now;
         if (format != "chunk_u16le;file") return replyError(id,-32010,"unsupported","unsupported");
         if (binary.other || request.method != "fs.write") return replyError(id,-32602,"Invalid params");
     }
@@ -426,7 +434,6 @@ void NusRequests::execute(Result result, std::string_view id, const NusState& st
         if (work.kind == BleLogBrowseKind::FileRead || work.kind == BleLogBrowseKind::LogRecords) {
             if (!requestBulk(state,work)) return error(-32010,"busy","busy");
             bulk_kind_ = work.kind == BleLogBrowseKind::LogRecords ? BulkKind::Records : BulkKind::File;
-            file_progress_at_ = state.now;
             return;
         }
         work.session = session_;
@@ -513,7 +520,7 @@ void NusRequests::receiveUpload(CommandTransport& transport, const NusState& sta
     }
     const auto id = parser_.request().id;
     while (input_offset_ < input_size_) {
-        file_progress_at_ = state.now;
+        transfer_progress_at_ = state.now;
         if (upload_.remaining) {
             const auto count = std::min<size_t>(upload_.remaining,input_size_ - input_offset_);
             // A rejected request still consumes its binary stream without using the shared work area.
@@ -554,7 +561,7 @@ void NusRequests::submitMutation(std::string_view id, const NusState& state) {
     if (!state.browse(state.log_owner,work)) return replyError(id,-32010,"busy","busy");
     browse_session_ = session_;
     browse_kind_ = Browse::Mutation;
-    file_progress_at_ = state.now;
+    transfer_progress_at_ = state.now;
 }
 
 void NusRequests::pollBrowse(CommandTransport& transport,const NusState& state) {
@@ -658,6 +665,7 @@ const char* NusRequests::requestRectBand(const NusState& state) {
     if (!state.browse(state.log_owner,work)) return "busy";
     browse_session_ = session_;
     browse_kind_ = Browse::Rect;
+    transfer_progress_at_ = state.now;
     return nullptr;
 }
 
@@ -685,7 +693,7 @@ void NusRequests::rectReply(CommandTransport& transport,LogReadError error) {
     startResponse(Response::RectHeader,parser_.request().id);
 }
 
-void NusRequests::sendRect(CommandTransport& transport) {
+void NusRequests::sendRect(CommandTransport& transport,uint32_t now) {
     if (packet_pos_ == packet_size_) {
         if (rect_end_) {
             startResponse(Response::RectDone,parser_.request().id,uint32_t(rect_.width)*rect_.height);
@@ -732,7 +740,9 @@ void NusRequests::sendRect(CommandTransport& transport) {
         packet_[1] = static_cast<uint8_t>(payload >> 8);
         rect_end_ = !payload;
     }
-    packet_pos_ += transport.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
+    const auto sent = transport.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
+    packet_pos_ += sent;
+    if (sent) transfer_progress_at_ = now;
 }
 
 bool NusRequests::requestBulk(const NusState& state,BleLogBrowseRequest& work) {
@@ -743,6 +753,7 @@ bool NusRequests::requestBulk(const NusState& state,BleLogBrowseRequest& work) {
     if (!state.browse(state.log_owner,work)) return false;
     browse_session_ = session_;
     browse_kind_ = Browse::Bulk;
+    transfer_progress_at_ = state.now;
     if (work.kind != BleLogBrowseKind::BulkNext) {
         bulk_started_ = false;
         bulk_sent_ = 0;
@@ -815,7 +826,7 @@ void NusRequests::sendBulk(CommandTransport& transport,const NusState& state) {
     }
     const auto sent = transport.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
     packet_pos_ += sent;
-    if (sent && readingFile()) file_progress_at_ = state.now;
+    if (sent) transfer_progress_at_ = state.now;
 }
 
 bool NusRequests::beginGeo(const NusState& state,BleLogBrowseKind kind,int32_t latitude,int32_t longitude) {
@@ -1353,7 +1364,7 @@ void NusRequests::sendResponse(CommandTransport& transport, uint32_t now) {
     }
     const auto sent = transport.write(session_,packet_.data()+packet_pos_,packet_size_-packet_pos_);
     packet_pos_ += sent;
-    if (sent && readingFile()) file_progress_at_ = now;
+    if (sent && binaryTransferActive()) transfer_progress_at_ = now;
     if (json_complete_ && packet_pos_ == packet_size_) response_ = Response::None;
 }
 

@@ -20,6 +20,11 @@ public:
     virtual size_t writeBuffered(Session session, const uint8_t* bytes, size_t size) {
         return write(session, bytes, size);
     }
+    // Accepted source bytes may remain borrowed by the driver after the session closes.
+    virtual size_t writeBlock(Session session, const uint8_t* bytes, size_t size) {
+        return write(session, bytes, size);
+    }
+    virtual bool txSourcePending() { return false; }
     virtual void flush(Session) {}
     virtual bool takeTxReady() { return true; }
     // Includes data in flight. UINT16_MAX means the driver could not be inspected.

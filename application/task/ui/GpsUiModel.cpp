@@ -217,7 +217,7 @@ UiKey GpsUiModel::nextNumericKey(const UiKeyGuide& guide) const {
 
 UiShortcutGuide GpsUiModel::shortcutGuide() const {
     UiShortcutGuide row;
-    if(mode_==DisplayMode::Background || resultNotice() || remoteDatasetActive())return row;
+    if(mode_==DisplayMode::Background || resultNotice() || remoteDatasetActive() || cdcTransferActive())return row;
     const auto guide=keyGuide();
     const auto active=guide.accepting;
     if(dialog_.active())return dialog_.shortcutGuide(active,screenOffAvailable());
@@ -275,7 +275,7 @@ UiShortcutGuide GpsUiModel::shortcutGuide() const {
 }
 
 void GpsUiModel::keyPressed(UiKey key, uint32_t now_ms) {
-    if (remoteDatasetActive()) return;
+    if (remoteDatasetActive() || cdcTransferActive()) return;
     last_input_ms_ = now_ms;
     if (mode_ == DisplayMode::Background) {
         if (action_.kind == ActionKind::None && !data_.restarting) action(ActionKind::Wake);
@@ -441,7 +441,8 @@ void GpsUiModel::setClockUtc(bool known, uint64_t utc_epoch_ms, bool gps_synchro
 }
 
 bool GpsUiModel::screenOffAvailable() const {
-    return generation_ && mode_ == DisplayMode::View && action_.kind == ActionKind::None && !remoteDatasetActive() &&
+    return generation_ && mode_ == DisplayMode::View && action_.kind == ActionKind::None &&
+        !remoteDatasetActive() && !cdcTransferActive() &&
         screen_ != ScreenId::Boot && !data_.restarting &&
         !(screen_ == ScreenId::Settings && screen_resources_.settings.clock_gate);
 }

@@ -431,8 +431,10 @@ int main() {
         pump();
     };
     check("rect_start",R"({"jsonrpc":"2.0","id":46,"method":"geo.rect","params":{"lat":0,"lon":0,"width":512,"height":133}})" "\n");
+    if (!requests.binaryTransferActive()) return 1;
     for (unsigned y=0; y<132; y+=4) band(y,512,4,7);
     band(132,512,1,10);
+    if (requests.binaryTransferActive()) return 1;
     wire("rect_wire");
 
     link = {255,24,0,400,252};
@@ -605,7 +607,7 @@ int main() {
     const auto write = writeHeader(0,8);
     state.file_transfer_busy=true;
     check("manage_busy_partial",write + body.substr(0,1));
-    if (browser.requested || !requests.storageBusy()) return 1;
+    if (browser.requested || !requests.storageBusy() || requests.binaryTransferActive()) return 1;
     check("manage_busy",body.substr(1) + "/sys.info\n");
     if (browser.requested || requests.storageBusy()) return 1;
     state.file_transfer_busy=false;
@@ -619,20 +621,25 @@ int main() {
 
     check("manage_write_partial",write + chunk(std::string_view(pixels).substr(0,1)) +
           chunk(std::string_view(pixels).substr(1)) + end.substr(0,1));
-    if (browser.requested || !requests.storageBusy()) return 1;
+    if (browser.requested || !requests.storageBusy() || !requests.binaryTransferActive()) return 1;
     check("manage_write_wait",end.substr(1));
     if (!browser.requested || !browser.request.mutation || browser.request.mutation->size!=pixels.size() ||
         std::memcmp(browser.request.mutation->bytes,pixels.data(),pixels.size())) return 1;
     *browser.request.upload_open=true;
     browser.finish();
     check("manage_write");
-    if (!requests.storageBusy()) return 1;
+    if (!requests.storageBusy() || !requests.binaryTransferActive()) return 1;
     check("manage_write_final_wait",writeHeader(4,8,R"({"mode":"single","format":"chunk_u16le;file"})") + body);
     if (!browser.requested || browser.request.mutation->offset!=4 ||
         browser.request.mutation->size!=pixels.size()) return 1;
     *browser.request.upload_open=false;
     browser.finish();
+    stall=true;
+    pump();
+    if (!requests.binaryTransferActive()) return 1;
+    stall=false;
     check("manage_write_final");
+    if (requests.binaryTransferActive()) return 1;
     check("manage_empty_wait",writeHeader(0,0) + end);
     if (!browser.requested || browser.request.mutation->size!=0) return 1;
     *browser.request.upload_open=false;
@@ -676,4 +683,14 @@ int main() {
     if (!browser.requested) return 1;
     browser.finish(LogReadError::Active);
     check("manage_protected");
+
+    // A BLE subscriber that stops accepting geometry packets must release the transfer UI.
+    input=R"({"jsonrpc":"2.0","id":65,"method":"geo.rect","params":{"lat":0,"lon":0,"width":64,"height":1}})" "\n";
+    pump();
+    stall=true;
+    band(0,64,1,7);
+    if (!requests.binaryTransferActive() || !connection) return 1;
+    state.now+=15'000;
+    pump();
+    if (connection || requests.binaryTransferActive()) return 1;
 }

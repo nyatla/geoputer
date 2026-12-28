@@ -31,12 +31,20 @@ public:
         output.append(reinterpret_cast<const char*>(bytes),count);
         return count;
     }
+    size_t writeBlock(Session id, const uint8_t* bytes, size_t size) override {
+        const auto count = write(id,bytes,size);
+        if (count && track_source) pending_source = bytes;
+        return count;
+    }
+    bool txSourcePending() override { return pending_source != nullptr; }
     void close(Session id) override {
         if (id == current) current = 0;
     }
     Session current = 1;
     std::string input, output;
     bool stalled = false;
+    bool track_source = false;
+    const uint8_t* pending_source = nullptr;
     bool automatic_wake = true, tx_ready = false;
     uint16_t pending_tx = 0;
     size_t write_budget = SIZE_MAX;
@@ -63,6 +71,25 @@ int main(int argc, char** argv) {
     };
 
     const auto pump = [&] { run(commands); };
+    const auto checkFrame = [&](std::string_view wire, size_t chunk_limit) {
+        const auto header_end = wire.find('\n');
+        assert(header_end != wire.npos);
+        assert(wire.substr(0,header_end).find(R"("format":"chunk_u16le;frame")") != wire.npos);
+        constexpr auto frame_bytes = 240 * 135 * config::UiColorDepth / 8;
+        size_t offset = header_end + 1;
+        for (size_t sent = 0; sent < frame_bytes;) {
+            const auto expected = std::min(chunk_limit,frame_bytes-sent);
+            assert(offset + 2 + expected <= wire.size());
+            const auto size = static_cast<uint8_t>(wire[offset]) |
+                (static_cast<uint8_t>(wire[offset+1]) << 8);
+            assert(static_cast<size_t>(size) == expected);
+            assert(std::memcmp(wire.data()+offset+2,frame.data+sent,expected) == 0);
+            sent += expected;
+            offset += 2 + expected;
+        }
+        assert(wire.substr(offset,2) == std::string_view("\0\0",2));
+        assert(wire.substr(offset+2) == R"({"jsonrpc":"2.0","id":null,"result":{"ok":true}})" "\n");
+    };
 
     transport.input = "/sys.";
     commands.poll(transport,now,true);
@@ -89,11 +116,18 @@ int main(int argc, char** argv) {
 
     transport.input = "/ss\n";
     commands.poll(transport,now,true);
-    assert(commands.holdingFrame());
-    pump();
-    assert(!commands.holdingFrame());
+    assert(commands.holdingFrame() && !commands.startingBinaryTransfer());
+    transport.automatic_wake = false;
+    for (unsigned i = 0; commands.sending() && i < 400; ++i) {
+        transport.write_budget = 63;
+        transport.tx_ready = true;
+        commands.finish(transport,now++,frame.data,true);
+    }
+    transport.automatic_wake = true;
+    transport.write_budget = SIZE_MAX;
+    assert(!commands.sending() && !commands.holdingFrame());
     const auto first = transport.output;
-    assert(first.find(R"("format":"chunk_u16le;frame")") != std::string::npos);
+    checkFrame(first,4096);
     transport.output.clear();
     transport.input = "/ss\n";
     pump();
@@ -103,6 +137,7 @@ int main(int argc, char** argv) {
     transport.output.clear();
     transport.input = "/ss\n";
     commands.poll(transport,now,true);
+    transport.write_budget = 512; // Leave the first frame chunk in progress.
     commands.finish(transport,now,frame.data,true);
     assert(commands.holdingFrame() && !transport.output.empty());
     transport.stalled = true;
@@ -110,6 +145,7 @@ int main(int argc, char** argv) {
     commands.finish(transport,now,frame.data,true);
     assert(!transport.current && !commands.holdingFrame());
     transport.stalled = false;
+    transport.write_budget = SIZE_MAX;
     transport.current = 2;
     transport.output.clear();
     transport.input = "/sys.info\n";
@@ -231,8 +267,14 @@ int main(int argc, char** argv) {
     file.total = CdcFileRange + 3;
     file.eof = true;
     commands.completeFile({&file,CdcFileError::None},now);
+    transport.track_source = true;
     commands.finish(transport,now,frame.data,true);
+    transport.track_source = false;
     assert(commands.needsFileChunk() && commands.holdingFile() && !output.tryAcquire());
+    assert(transport.pending_source >= file.data.bytes && transport.pending_source < file.data.bytes+CdcFileRange);
+    assert(!commands.canPrepareFileRefill(transport)); // Compaction would move the borrowed source.
+    transport.pending_source = nullptr;
+    assert(commands.canPrepareFileRefill(transport));
     position = transport.output.find('\n') + 1;
     assert(transport.output.substr(0,position).find(R"("bytes":4099)") != std::string::npos);
     assert(transport.output.compare(position,2,std::string("\0\x10",2)) == 0);
@@ -722,7 +764,9 @@ int main(int argc, char** argv) {
         assert(ble.holdingFrame() && !output.tryAcquire());
     }
     run(ble);
-    assert(!ble.holdingFrame() && transport.output == first && output.tryAcquire());
+    assert(!ble.holdingFrame() && output.tryAcquire());
+    const auto ble_frame = transport.output;
+    checkFrame(ble_frame,256);
     output.release();
 
     transport.output.clear();
@@ -769,7 +813,7 @@ int main(int argc, char** argv) {
     assert(ui.grantFrame(true,&granted) && granted && ui.frame() == UiCdcExchange::Frame::Borrowed);
     assert(ui.grantFrame(true,&granted) && !granted);
     run(ble);
-    assert(!ble.holdingFrame() && transport.output == first);
+    assert(!ble.holdingFrame() && transport.output == ble_frame);
     ui.returnFrame();
     assert(!ui.grantFrame(true));
 

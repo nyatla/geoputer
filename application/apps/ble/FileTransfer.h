@@ -21,6 +21,11 @@ public:
     bool storageBusy() const { return owns_storage_ || pending_ != Pending::None; }
     bool sending() const { return frame_size_ || read_left_ || pending_ != Pending::None; }
     bool readingFile() const { return owns_storage_ && (pending_ == Pending::Read || after_send_ == AfterSend::Read || uploading_); }
+    bool binaryTransferActive() const {
+        using file_transfer::Op;
+        return readingFile() || (owns_storage_ && (mutation_op_ == Op::WriteData ||
+                                                  (mutation_op_ == Op::Write && upload_total_)));
+    }
 
 private:
     enum class Pending : uint8_t { None, List, Read, Mutation };

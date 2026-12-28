@@ -12,11 +12,12 @@ public:
     explicit AppUiCdc(BootMode mode) : commands_(Console.output(), mode) {}
 
     SerialUiInput poll(CommandTransport& transport, UiCdcExchange& ui, uint32_t now, bool key_enabled) {
+        if (!commands_.holdingFrame() && !returnFrame(transport, ui)) return {};
         const auto input = commands_.poll(transport, now, key_enabled);
         const auto current = commands_.session();
         if (current != session_) {
             session_ = current;
-            ui.returnFrame();
+            returnFrame(transport, ui);
             ui.cancelKey();
         }
         if (input.kind == SerialUiInput::Kind::Key || input.kind == SerialUiInput::Kind::Screenshot)
@@ -32,7 +33,7 @@ public:
         const bool waiting_key = commands_.waitingForKey();
         commands_.finish(transport, now, borrowed ? buffer.data : nullptr,
                          !waiting_key || ui.keyReady(), frame_ready);
-        if (frame != UiCdcExchange::Frame::Idle && !commands_.holdingFrame()) ui.returnFrame();
+        if (!commands_.holdingFrame()) returnFrame(transport, ui);
         if (waiting_key && !commands_.waitingForKey()) ui.cancelKey();
     }
 
@@ -42,9 +43,10 @@ public:
     void completeUploadCancel(CdcFileError error, uint32_t now) { commands_.completeUploadCancel(error,now); }
     void completeMutation(CdcFileError error, uint32_t now) { commands_.completeMutation(error,now); }
     bool receivingFile() const { return commands_.receivingFile(); }
+    bool startingBinaryTransfer() const { return commands_.startingBinaryTransfer(); }
     uint32_t fileRxWait(uint32_t now) const { return commands_.fileRxWait(now); }
     bool sending() const { return commands_.sending(); }
-    bool needsFileChunk() const { return commands_.needsFileChunk(); }
+    bool canPrepareFileRefill(CommandTransport& transport) const { return commands_.canPrepareFileRefill(transport); }
     CdcFileRefill prepareFileRefill() { return commands_.prepareFileRefill(); }
     void fileRefillQueued() { commands_.fileRefillQueued(); }
     void completeFileChunk(CdcFileChunkResult result) { commands_.completeFileChunk(result); }
@@ -56,6 +58,13 @@ public:
     void completeDataset(DatasetError error, uint32_t now) { commands_.completeDataset(error,now); }
 
 private:
+    static bool returnFrame(CommandTransport& transport, UiCdcExchange& ui) {
+        const auto frame = ui.frame();
+        if (frame == UiCdcExchange::Frame::Borrowed && transport.txSourcePending()) return false;
+        if (frame != UiCdcExchange::Frame::Idle) ui.returnFrame();
+        return true;
+    }
+
     UiCommands commands_;
     CommandTransport::Session session_ = 0;
 };

@@ -192,11 +192,21 @@ void PanelRenderer::draw(const UsbUiModel& model, const StartupDisplay& startup)
 
 void PanelRenderer::draw(const BleUiModel& model, const StartupDisplay& startup) {
     const bool dimmed = (model.confirming() && model.dialog().kind() != DialogKind::DisconnectBle) || model.resultError();
-    beginFrame(model.backlight(model.brightness()), dimmed);
-    if (drawStartup(model, "BLE", {BootCheckState::Pending, "AFTER CLOCK"}, startup)) return;
+    const bool transferring = model.transferActive();
+    beginFrame(transferring ? model.brightness() : model.backlight(model.brightness()), dimmed || transferring);
+    if (!transferring && drawStartup(model, "BLE", {BootCheckState::Pending, "AFTER CLOCK"}, startup)) return;
     ScreenPainter painter{frame_, font_};
     BleScreen::draw(painter, model);
-    present(model,sd_icon::unavailable(model.data().storage.card));
+    if (transferring) {
+        frame_.setDimmed(false);
+        dialogFrame(35,106);
+        const bool ja = model.data().settings.language == UiLanguage::Japanese;
+        const auto role = ja ? TextRole::UiLarge : TextRole::Ascii8x16;
+        const char* title = ja ? "転送中" : "Transferring";
+        font_.draw(frame_,(240-PixelFont::width(title,role))/2,61,title,role,TFT_YELLOW);
+        header(model.battery(),true,false);
+        frame_.pushSprite(0,0);
+    } else present(model,sd_icon::unavailable(model.data().storage.card));
 }
 
 } // namespace geoputer

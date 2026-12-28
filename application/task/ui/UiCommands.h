@@ -54,8 +54,10 @@ public:
     void completeUploadCancel(CdcFileError error, uint32_t now);
     void completeMutation(CdcFileError error, uint32_t now);
     bool receivingFile() const { return reply_ == Reply::UploadData; }
+    bool startingBinaryTransfer() const { return reply_ == Reply::FileHeader || reply_ == Reply::UploadReady; }
     uint32_t fileRxWait(uint32_t now) const;
     bool needsFileChunk() const;
+    bool canPrepareFileRefill(CommandTransport& transport) const;
     CdcFileRefill prepareFileRefill();
     void fileRefillQueued() { file_refill_pending_ = true; }
     void completeFileChunk(CdcFileChunkResult result);

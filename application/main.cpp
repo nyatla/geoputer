@@ -67,6 +67,8 @@ void setup() {
         else if (mode == geoputer::BootMode::BleRemote)
             geoputer::Console.setRxBufferSize(geoputer::UiCommands::MaxLineBytes + 2); // Include CRLF.
         geoputer::Console.begin(115200);
+        // GPS reads TinyUSB's FIFO directly. Release the Arduino queue before USB starts.
+        if (mode == geoputer::BootMode::GpsLogger) geoputer::Console.setRxBufferSize(0);
         const bool legacy_ui = geoputer::SerialUiTest::supports(mode);
         if (!usb_mode) geoputer::CdcCommandTransport::system().enableDiagnostics(legacy_ui);
         geoputer::CdcCommandTransport::listen();

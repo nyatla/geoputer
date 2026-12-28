@@ -11,6 +11,9 @@ class ConsoleText;
 class ConsolePort : public USBCDC {
 public:
     using USBCDC::write;
+#ifdef ARDUINO_ARCH_ESP32
+    void begin(unsigned long baud);
+#endif
     size_t write(uint8_t byte) override;
     size_t write(const uint8_t* bytes, size_t size) override;
     bool enterCommandMode();
@@ -21,6 +24,8 @@ public:
     bool writeText(const void* context, Diagnostic emit);
     void closeText(CdcOutput::Session session);
     size_t tryWriteCommand(CdcOutput::Session session, const uint8_t* bytes, size_t size, bool flush = true);
+    size_t tryWriteBlock(CdcOutput::Session session, const uint8_t* bytes, size_t size);
+    bool txSourcePending();
     void flushOutput(CdcOutput::Session session);
     uint16_t pendingCommandOutput(CdcOutput::Session session);
     bool discardCommandOutput();

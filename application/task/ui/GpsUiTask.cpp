@@ -1,4 +1,5 @@
 #include "../../utils/CdcDiagnostic.h"
+#include "../../utils/CdcCommandTransport.h"
 #include "GpsUiTask.h"
 #include "../../utils/HeapDiagnostics.h"
 #include <M5Unified.h>
@@ -136,10 +137,12 @@ void GpsUiTask::run() {
     bool have_frame = false;
     auto& capture = frame_buffer_.screenshot;
     const auto capture_allowed = [&] {
-        return model_.data().boot.complete && !model_.showingStartup() && model_.mode() == DisplayMode::View && !model_.remoteDatasetActive();
+        return model_.data().boot.complete && !model_.showingStartup() && model_.mode() == DisplayMode::View &&
+            !model_.remoteDatasetActive() && !model_.cdcTransferActive();
     };
     uint32_t battery_at = 0;
     bool battery_sampled = false;
+    bool transfer_drawn = false;
     for (;;) {
         sendReturn();
         UiRequest request{};
@@ -182,6 +185,9 @@ void GpsUiTask::run() {
             right |= key == UiKey::Right;
         }
         const uint32_t now = taskTimeMs();
+        const bool transferring = cdc_exchange_.transferActive();
+        model_.setCdcTransferActive(transferring,now);
+        if (!transferring) transfer_drawn = false;
         const auto cdc_input = cdc_exchange_.takeKey();
         if (cdc_input.id) cdc_key = cdc_input.id;
         const bool enter = keys.enter, tab = keys.tab;
@@ -256,7 +262,7 @@ void GpsUiTask::run() {
         was_up = up;
         was_down = down;
         was_left = left; was_right = right; was_enter = enter; was_any = any; was_tab=tab;
-        if (!up && !down) repeat_at = 0;
+        if (transferring || (!up && !down)) repeat_at = 0;
         notifyContentChanged();
         if (announce_screenshot) {
             AppNotification event{};
@@ -270,8 +276,10 @@ void GpsUiTask::run() {
             model_.showScreenshotError(error);
         bool cdc_changed = false;
         const bool frame_held = cdc_exchange_.grantFrame(have_frame && !capture.pending(),&cdc_changed);
-        if (ready && !capture.pending() && !frame_held && model_.takeRedraw()) {
-            renderer.draw(model_, model_.showingStartup() ? readStartupDisplay() : StartupDisplay{});
+        const bool usb_active = CdcCommandTransport::activityLit();
+        if (ready && !capture.pending() && !frame_held && !transfer_drawn && model_.takeRedraw()) {
+            renderer.draw(model_, model_.showingStartup() ? readStartupDisplay() : StartupDisplay{},usb_active);
+            transfer_drawn = transferring;
             capture_rendered = capture_allowed();
             if (!have_frame && capture_rendered) {
                 have_frame = true;
@@ -279,6 +287,8 @@ void GpsUiTask::run() {
                 cdc_changed = true;
             }
         }
+        if (ready && (model_.mode() == DisplayMode::View || transferring))
+            renderer.updateUsbActivity(usb_active,!frame_held && !capture.pending());
         if (cdc_key && !model_.actionPending()) {
             cdc_changed |= cdc_exchange_.completeKey(cdc_key);
             cdc_key = 0;

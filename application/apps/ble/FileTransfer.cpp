@@ -371,6 +371,7 @@ void FileTransfer::release(BleRecorder& storage) {
     if (timing_.active) finishReadTiming(waiting_read_);
 #endif
     owns_storage_ = waiting_read_ = uploading_ = false;
+    mutation_op_ = {};
     frame_pos_ = frame_size_ = read_left_ = 0;
     after_send_ = AfterSend::Done;
 }

@@ -37,6 +37,7 @@ std::string cdc_upload_body;
 bool cdc_upload_committed = false;
 bool cdc_file_pinned=false, cdc_stalled=false;
 ActionResult last_ui_result=ActionResult::None;
+unsigned ui_updates = 0;
 void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 void route(QueueHandle_t queue) {
     ReturnMessage reply{};
@@ -53,6 +54,7 @@ void route(QueueHandle_t queue) {
         prepareSyncReturn(reply,TaskId::UI,command,1);auto& result=reply.payload.result;
         if(command.kind==MessageKind::GetUiContent){result.content=app->ui_.model_.snapshot();result.status=OperationStatus::Ok;}
         else if(command.kind==MessageKind::UpdateUiContent) {
+            ++ui_updates;
             last_ui_result=command.payload.update.action_result;
             result.status=reject_ui_update?OperationStatus::Unavailable:app->ui_.model_.updateContent(command.payload.update);
             reject_ui_update=false;
@@ -728,21 +730,43 @@ int main(){
           "one read, one refill, and one release through the App");
     cdc_input = multi_file_line;
     while (!cdc_input.empty()) app->serviceCdc(host_tick);
-    check(pending_cdc_chunk.request_id && cdc_file_pinned,"CDC has a refill in flight");
+    check(pending_cdc_chunk.request_id && cdc_file_pinned && app->ui_.cdcExchange().transferActive(),
+          "CDC has a refill in flight with the transfer dialog active");
     cdc_session = 0;
     app->serviceCdc(host_tick);
-    check(cdc_file_pinned,"disconnect defers return while Storage owns the append region");
+    check(cdc_file_pinned && app->ui_.cdcExchange().transferActive(),
+          "disconnect keeps the dialog while Storage owns the append region");
     deliverCdcChunk();
     app->serviceCdc(host_tick);
-    check(!cdc_file_pinned,"refill completion returns the loan after disconnect");
+    check(!cdc_file_pinned && !app->ui_.cdcExchange().transferActive(),
+          "refill completion returns the loan and closes the dialog after disconnect");
     cdc_session = 2;
     cdc_input = file_line;
     cdc_stalled = true;
     while (!cdc_input.empty()) app->serviceCdc(host_tick);
     check(cdc_file_pinned && app->cdc_commands_.holdingFile(),"stalled CDC retains the borrowed bytes");
+    auto& transfer_model = app->ui_.model_;
+    transfer_model.setCdcTransferActive(app->ui_.cdcExchange().transferActive(),host_tick);
+    check(transfer_model.cdcTransferActive() && transfer_model.sdAccessLit(),
+          "a stalled transfer keeps the SD lamp lit");
+    transfer_model.keyPressed(UiKey::OpenSettings,host_tick);
+    check(!transfer_model.actionPending(),"the transfer dialog discards a screen-change key");
+    AppNotification sd_update{};
+    sd_update.source = TaskId::Storage;
+    sd_update.kind = MessageKind::SdAccessChanged;
+    sd_update.payload.sd = app->data_.storage.sd;
+    ++sd_update.payload.sd.revision;
+    sd_update.payload.sd.active = false;
+    const auto updates_before = ui_updates;
+    app->handleNotification(sd_update);
+    app->runOnce();
+    check(ui_updates == updates_before && app->ui_data_dirty_,
+          "SD activity is retained without a synchronous UI update during the transfer");
     cdc_session = 0;
     app->serviceCdc(host_tick);
-    check(!cdc_file_pinned && !app->cdc_commands_.holdingFile(),"disconnect returns the borrowed file storage");
+    check(!cdc_file_pinned && !app->cdc_commands_.holdingFile() && !app->ui_.cdcExchange().transferActive(),
+          "disconnect returns the borrowed file storage and closes the modal");
+    transfer_model.setCdcTransferActive(false,host_tick);
     cdc_stalled = false;
     cdc_session = 3;
     app->drainNotifications();
@@ -780,7 +804,7 @@ int main(){
     cdc_output.clear();
     cdc_input = R"({"jsonrpc":"2.0","id":22,"method":"fs.write","params":{"path":"/geoputer/dataset/staging/from-cdc.bin","total":4099,"binary":{"mode":"single"}}})" "\n";
     for (unsigned i=0;i<10 && !app->cdc_commands_.receivingFile();++i) app->serviceCdc(host_tick);
-    check(app->cdc_commands_.receivingFile() && cdc_file_pinned &&
+    check(app->cdc_commands_.receivingFile() && cdc_file_pinned && app->ui_.cdcExchange().transferActive() &&
           cdc_output.find(R"("params":{"ready":true})") != std::string::npos,"only a Storage loan starts CDC binary input");
     const std::string firstUpload(4096,'z');
     cdc_input = std::string("\0\x10",2) + firstUpload;
@@ -788,7 +812,8 @@ int main(){
     check(cdc_upload_body == firstUpload && !cdc_upload_committed,"the first 4 KiB is staged before the terminator");
     cdc_input = std::string("\x03\0" "end\0\0",7);
     runCdc();
-    check(!cdc_file_pinned && cdc_upload_committed && cdc_upload_body == firstUpload+"end" &&
+    check(!cdc_file_pinned && !app->ui_.cdcExchange().transferActive() &&
+          cdc_upload_committed && cdc_upload_body == firstUpload+"end" &&
           cdc_output.find(R"("result":{"offset":4099,"complete":true})") != std::string::npos,
           "one CDC upload streams both parts and releases the loan");
     check(std::vector<MessageKind>(calls.begin()+uploadStart,calls.end()) ==
@@ -806,7 +831,7 @@ int main(){
     const auto cancelStart = calls.size();
     cdc_input = std::string("\xff\xff",2) + R"({"jsonrpc":"2.0","id":30,"method":"fs.cancel"})" "\n";
     runCdc();
-    check(!cdc_file_pinned && !cdc_upload_committed && cdc_upload_body.empty() &&
+    check(!cdc_file_pinned && !app->ui_.cdcExchange().transferActive() && !cdc_upload_committed && cdc_upload_body.empty() &&
           cdc_output.find(R"("id":29,"error":{"code":-32010,"message":"cancelled")") != std::string::npos &&
           cdc_output.find(R"("id":30,"result":{"ok":true})") != std::string::npos,
           "upload cancellation discards staged bytes and returns to JSON");

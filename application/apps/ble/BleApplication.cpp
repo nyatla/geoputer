@@ -304,7 +304,7 @@ void BleApplication::serviceCdc(uint32_t now) {
     if (!ui.ready()) return;
     auto& cdc = CdcCommandTransport::system();
     cdc.startCommands();
-    cdc_commands_.poll(cdc, ui, now, true);
+    cdc_commands_.poll(cdc, ui, now, !ui.transferActive());
     cdc_commands_.finish(cdc, ui, ui_.frameBuffer(), now);
     const auto session = cdc.currentSession();
     if (session && !cdc_commands_.sending() &&
@@ -375,8 +375,14 @@ void BleApplication::runOnce() {
         }});
     stack_.serviceFileInterval(file_transfer_.readingFile() || requests_.readingFile(),taskTimeMs());
     const bool transferring = requests_.transferring() || requests_.readingFile() || file_transfer_.storageBusy() || file_transfer_.sending();
+    auto& ui = ui_.cdcExchange();
+    const bool binary_transfer = requests_.binaryTransferActive() || file_transfer_.binaryTransferActive() ||
+                                 (ui.transferActive() && (requests_.storageBusy() || file_transfer_.storageBusy()));
+    ui.setTransferActive(binary_transfer);
     serviceCdc(taskTimeMs());
-    serviceUi(transferring || cdc_commands_.sending() ? 1 : pdMS_TO_TICKS(25));
+    // Leave dirty_ and queued UI actions for the next regular UI update.
+    if (binary_transfer) vTaskDelay(1);
+    else serviceUi(transferring || cdc_commands_.sending() ? 1 : pdMS_TO_TICKS(25));
     if (restart_) {
         stack_.stop();
         vTaskDelay(pdMS_TO_TICKS(100));

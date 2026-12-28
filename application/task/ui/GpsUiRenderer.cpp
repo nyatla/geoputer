@@ -3,6 +3,7 @@
 #include "GpsUiScreens.h"
 #include "ScreenPainter.h"
 #include "StatusHeader.h"
+#include "UsbActivityIcon.h"
 #include "ShortcutRenderer.h"
 #include "ResultDialog.h"
 #include "ScreenNavigation.h"
@@ -164,14 +165,17 @@ void GpsUiRenderer::drawDialog(const GpsUiModel& model,const UiSnapshot& content
 
 }
 
-void GpsUiRenderer::draw(const GpsUiModel& model, const StartupDisplay& startup) {
+void GpsUiRenderer::draw(const GpsUiModel& model, const StartupDisplay& startup, bool usb_active) {
+    header_visible_ = false;
     const auto content = model.snapshot();
     const auto& data = model.data();
-    if (model.mode() == DisplayMode::Background) { display_.setBrightness(0); return; }
+    if (model.mode() == DisplayMode::Background && !model.cdcTransferActive()) { display_.setBrightness(0); return; }
+    header_visible_ = content.screen != ScreenId::Boot || model.cdcTransferActive();
+    frame_usb_active_ = lcd_usb_active_ = usb_active;
     const Settings fallback = defaultSettings();
     const auto& settings = validSettings(data.settings) ? data.settings : fallback;
     display_.setBrightness(Brightnesses[settings.brightness] * 255 / 100);
-    frame_.setDimmed(model.confirming() || model.resultNotice() || model.remoteDatasetActive());
+    frame_.setDimmed(model.confirming() || model.resultNotice() || model.remoteDatasetActive() || model.cdcTransferActive());
     frame_.fillSprite(TFT_BLACK);
     const bool live = content.screen == ScreenId::LivePlace || showingMap(content.screen,data);
     frame_.drawFastHLine(0, SettingsLayout::HeaderBottom, 240, live ? TFT_WHITE : TFT_DARKGREY);
@@ -205,21 +209,24 @@ void GpsUiRenderer::drawBody(const GpsUiModel& model, const UiSnapshot& content,
 
 // GPS screens share status icons; dialogs retain priority over transient names.
 void GpsUiRenderer::present(const GpsUiModel& model,const UiSnapshot& content,UiLanguage language) {
-    frame_.setDimmed(model.confirming() || model.resultNotice() || model.remoteDatasetActive());
+    frame_.setDimmed(model.confirming() || model.resultNotice() || model.remoteDatasetActive() || model.cdcTransferActive());
     if(hasPlaybackHeader(content.screen,model.data()))drawPlaybackHeader(model);
     else if(hasRuntimeHeader(content.screen))drawRuntimeHeader(model);
     frame_.setDimmed(false);
-    if (model.remoteDatasetActive()) {
+    if (model.remoteDatasetActive() || model.cdcTransferActive()) {
         const bool ja = language == UiLanguage::Japanese;
         const auto role = ja ? TextRole::UiLarge : TextRole::Ascii8x16;
-        const char* title = ja ? "リモート操作中" : "Remote operation";
-        const char* status = ja ? "データセットを適用中" : "Applying dataset";
+        const bool transferring = model.cdcTransferActive();
+        const char* title = transferring ? (ja ? "転送中" : "Transferring") : (ja ? "リモート操作中" : "Remote operation");
         frame_.fillRect(8, 35, 224, 72, TFT_BLACK);
         frame_.drawFastHLine(8, 35, 224, TFT_WHITE);
         frame_.drawFastHLine(8, 106, 224, TFT_WHITE);
-        font_.draw(frame_, (240 - PixelFont::width(title, role)) / 2, 43, title, role, TFT_YELLOW);
-        font_.draw(frame_, (240 - PixelFont::width(status, role)) / 2, 64, status, role, TFT_WHITE);
-        ScreenPainter{frame_,font_}.paintProgress(24, 89, 192, 7, model.remoteDatasetProgress(), 100);
+        font_.draw(frame_, (240 - PixelFont::width(title, role)) / 2, transferring ? 61 : 43, title, role, TFT_YELLOW);
+        if (!transferring) {
+            const char* status = ja ? "データセットを適用中" : "Applying dataset";
+            font_.draw(frame_, (240 - PixelFont::width(status, role)) / 2, 64, status, role, TFT_WHITE);
+            ScreenPainter{frame_,font_}.paintProgress(24, 89, 192, 7, model.remoteDatasetProgress(), 100);
+        }
         frame_.fillRect(0, 121, 240, 14, TFT_BLACK);
     } else {
         if (model.screenNameVisible()) drawScreenName(model);
@@ -228,7 +235,7 @@ void GpsUiRenderer::present(const GpsUiModel& model,const UiSnapshot& content,Ui
         else if (model.confirming()) drawDialog(model,content,language);
     }
     drawShortcutGuide(frame_,font_,model.shortcutGuide());
-    if (content.screen != ScreenId::Boot) drawHeaderStatus(model);
+    if (header_visible_) drawHeaderStatus(model);
     frame_.pushSprite(0,0);
 }
 void GpsUiRenderer::drawRuntimeHeader(const GpsUiModel& model) {
@@ -258,8 +265,24 @@ void GpsUiRenderer::drawHeaderStatus(const GpsUiModel& model) {
     frame_.fillRect(gps_header::IconsLeft,0,240-gps_header::IconsLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
     if(model.alarmSet())for(unsigned y=0;y<alarm_icon::Height;++y)for(unsigned x=0;x<alarm_icon::Width;++x)
         if(alarm_icon::Rows[y]&(1u<<(alarm_icon::Width-1-x)))frame_.drawPixel(gps_header::AlarmX+x,gps_header::AlarmY+y,model.alarmRinging()?TFT_YELLOW:TFT_WHITE);
+    usb_icon::draw(frame_,frame_usb_active_);
     drawSdAndBattery({frame_, font_}, model.battery(), model.sdAccessLit(),
                      sd_icon::unavailable(model.data().storage.card_state));
+}
+
+void GpsUiRenderer::updateUsbActivity(bool active, bool frame_available) {
+    if (!header_visible_) return;
+    if (frame_available && frame_usb_active_ != active) {
+        usb_icon::draw(frame_,active);
+        frame_usb_active_ = active;
+    }
+    if (lcd_usb_active_ != active) {
+        // Patch the LCD without writing into a frame borrowed by CDC or Storage.
+        display_.startWrite();
+        usb_icon::draw(display_,active);
+        display_.endWrite();
+        lcd_usb_active_ = active;
+    }
 }
 
 }  // namespace geoputer

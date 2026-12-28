@@ -69,6 +69,13 @@ public:
     void setAudioActive(bool active) {if(active!=audio_active_){audio_active_=active;redraw_=true;}if(!active)audio_preview_=false;}
     void setAudioPreview(bool preview) {if(preview!=audio_preview_){audio_preview_=preview;redraw_=true;}}
     bool confirming() const { return dialog_.active(); }
+    bool cdcTransferActive() const { return cdc_transfer_active_; }
+    void setCdcTransferActive(bool active, uint32_t now) {
+        if (cdc_transfer_active_ == active) return;
+        cdc_transfer_active_ = active;
+        last_input_ms_ = now;
+        redraw_ = true;
+    }
     const char* resultNotice() const { return result_notice_; }
     ResultTone resultTone() const { return result_tone_; }
     bool confirmChoice() const { return dialog_.selected(); }
@@ -93,7 +100,8 @@ public:
     void setClockUtc(bool known, uint64_t utc_epoch_ms, bool gps_synchronized = true);
     static constexpr uint32_t AccessLampMinMs = 150;
     bool sdAccessLit() const {
-        return sd_seen_ && (data_.storage.sd.active || last_tick_ms_ - access_started_ms_ < AccessLampMinMs);
+        return cdcTransferActive() ||
+            (sd_seen_ && (data_.storage.sd.active || last_tick_ms_ - access_started_ms_ < AccessLampMinMs));
     }
     const BatteryStatus& battery() const { return battery_; }
     void setBattery(int percent, bool charging, bool known) {
@@ -190,6 +198,7 @@ private:
     UiData data_{};
     BatteryStatus battery_{};
     bool sd_seen_ = false;
+    bool cdc_transfer_active_ = false;
     DisplayClock clock_;
     UiAction action_{};
     bool redraw_ = false;
