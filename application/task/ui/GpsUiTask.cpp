@@ -11,14 +11,14 @@
 
 namespace geoputer {
 
-void GpsUiTask::handle(const UiRequest& request, bool ready) {
+void GpsUiTask::handle(const UiRequest& request, bool ready, ReturnMessage& pending) {
     if (request.source != TaskId::Application || request.request_id == 0) {
         writeCdcDiagnostic([&](ConsoleText& text) { text.append("[UI] invalid request envelope"); });
         return;
     }
-    prepareSyncReturn(pending_return_, TaskId::UI, request, ++sequence_,
+    prepareSyncReturn(pending, TaskId::UI, request, ++sequence_,
                       ready ? OperationStatus::InvalidRequest : OperationStatus::Unavailable);
-    auto& result = pending_return_.payload.result;
+    auto& result = pending.payload.result;
     if (ready) {
         switch (request.kind) {
             case MessageKind::SetUiScreen: {
@@ -71,12 +71,11 @@ void GpsUiTask::handle(const UiRequest& request, bool ready) {
                 break;
         }
     }
-    has_return_ = true;
 }
 
-void GpsUiTask::sendReturn() {
-    if (has_return_ && sendSpeculative(results_, pending_return_) == SpeculativeResult::Queued) {
-        has_return_ = false;
+void GpsUiTask::sendReturn(ReturnMessage& pending) {
+    if (pending.request_id && sendSpeculative(results_, pending) == SpeculativeResult::Queued) {
+        pending.request_id = 0;
     }
     // On a full queue keep this same result; never repeat the request's operation.
 }
@@ -143,12 +142,13 @@ void GpsUiTask::run() {
     uint32_t battery_at = 0;
     bool battery_sampled = false;
     bool transfer_drawn = false;
+    ReturnMessage pending{};
     for (;;) {
-        sendReturn();
+        sendReturn(pending);
         UiRequest request{};
-        if (!has_return_ && inbox().receive(request)) {
-            handle(request, ready);
-            sendReturn();  // Return after copying/accepting, before rendering.
+        if (!pending.request_id && inbox().receive(request)) {
+            handle(request, ready, pending);
+            sendReturn(pending);  // Return after copying/accepting, before rendering.
         }
         update_board();
         power_manager_.configure(model_.data().settings.power_level,power_manager_.mode());

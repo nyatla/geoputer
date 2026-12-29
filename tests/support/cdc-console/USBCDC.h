@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <string_view>
 
@@ -8,8 +9,15 @@ using esp_event_handler_t = void (*)(void*, esp_event_base_t, int32_t, void*);
 enum { ARDUINO_USB_CDC_CONNECTED_EVENT, ARDUINO_USB_CDC_DISCONNECTED_EVENT,
        ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, ARDUINO_USB_CDC_RX_EVENT, ARDUINO_USB_CDC_TX_EVENT };
 constexpr int pdTRUE = 1;
-inline int xSemaphoreTake(int*, int) { return pdTRUE; }
-inline void xSemaphoreGive(int*) {}
+inline int xSemaphoreTake(int* lock, int) {
+    if (*lock) return 0;
+    *lock = 1;
+    return pdTRUE;
+}
+inline void xSemaphoreGive(int* lock) {
+    assert(*lock == 1);
+    *lock = 0;
+}
 
 namespace HostCdc {
 inline bool connected = false;

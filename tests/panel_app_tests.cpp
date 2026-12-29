@@ -1,4 +1,5 @@
-#include "task/ui/SerialUiTest.h"
+#include "support/ConsoleStub.h"
+#include "support/CdcTransportStub.h"
 #include <HardwareSerial.h>
 #include "apps/usb/UsbApplication.h"
 #include "apps/wifi/WifiApplication.h"
@@ -6,6 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <cstdio>
+#include <string>
 using namespace geoputer;
 namespace {
 UiFrameBuffer frame;
@@ -15,6 +17,10 @@ Settings wifi_startup_settings{};
 bool fail_next_ui_update=false,fail_next_ui_get=false;
 unsigned usb_storage_commands=0,wifi_storage_commands=0,clock_set_calls=0;
 unsigned startup_phases=0;
+CommandTransport::Session cdc_session = 0;
+std::string cdc_input, cdc_output;
+void (*cdc_wake)(void*) = nullptr;
+void* cdc_wake_context = nullptr;
 void check(bool value,const char* why){if(!value)throw std::runtime_error(why);}
 template<class App,class Channels>void uiPeer(App& app,QueueHandle_t queue){
  if(queue!=app.ui_.inbox().handle_)return;
@@ -57,6 +63,41 @@ void route(QueueHandle_t queue){
  }
 }
 template<class App>void initialize(App& app){check(app.events_.initialize()&&app.results_.initialize()&&app.ui_.initialize()&&app.storage_.initialize(),"mode-local queues");}
+template<class App>void checkPanelCdc(App& app, const char* mode, const char* name, UiKey expected) {
+  cdc_session = 1;
+  cdc_input = "/sys.info\n";
+  app.runOnce();
+  check(cdc_output.empty() && !cdc_input.empty(),"App waits for the UI to render before reading CDC commands");
+  auto& exchange = app.ui_.cdcExchange();
+  exchange.markReady();
+  check(cdc_wake != nullptr && cdc_wake_context == &app.cdc_,"App registers the shared transport wake handler");
+  cdc_wake(cdc_wake_context);
+  app.runOnce();
+  check(cdc_output.find(mode) != std::string::npos && !app.cdc_.wake_pending_,
+        "App serves shared sys.info through its normal App loop");
+  cdc_output.clear();
+  cdc_input = std::string("/key ") + name + "\n";
+  app.runOnce();
+  const auto key = exchange.takeKey();
+  check(key.id && key.key == expected && cdc_output.empty(),"App routes CDC keys to UI and waits for its acknowledgement");
+  app.ui_.model_.key(key.key);
+  check(exchange.completeKey(key.id),"UI acknowledges the shared CDC request");
+  app.runOnce();
+  check(cdc_output == R"({"jsonrpc":"2.0","id":null,"result":{"ok":true}})" "\n",
+        "App returns the shared JSON key response");
+  cdc_output.clear();
+  cdc_input = "/ss\n";
+  app.runOnce();
+  check(exchange.frame() == UiCdcExchange::Frame::Requested && cdc_output.empty(),"App requests its existing UI frame");
+  check(exchange.grantFrame(true),"UI gives the current frame to the App");
+  app.runOnce();
+  check(exchange.frame() == UiCdcExchange::Frame::Idle && cdc_output.find("chunk_u16le;frame") != std::string::npos,
+        "App sends its binary frame and returns the loan");
+  cdc_output.clear();
+  cdc_session = 0;
+  cdc_wake = nullptr;
+  cdc_wake_context = nullptr;
+}
 template<class App>void checkGpsClockActions(App& app){
  initialize(app);
  app.clock_.view_.required=true;
@@ -80,6 +121,33 @@ template<class App>void checkGpsClockActions(App& app){
 }
 }
 namespace geoputer {
+void CdcCommandTransport::setActivityHandler(void (*handler)(void*), void* context) {
+ cdc_wake = handler;
+ cdc_wake_context = context;
+}
+void CdcCommandTransport::startCommands() {}
+bool CdcCommandTransport::inputPending() const { return !cdc_input.empty(); }
+CommandTransport::Session CdcCommandTransport::session() { return cdc_session; }
+CommandTransport::Session CdcCommandTransport::currentSession() const { return cdc_session; }
+size_t CdcCommandTransport::read(Session id, uint8_t* bytes, size_t capacity) {
+ if (!id || id != cdc_session) return 0;
+ const auto count = std::min(capacity,cdc_input.size());
+ std::memcpy(bytes,cdc_input.data(),count);
+ cdc_input.erase(0,count);
+ return count;
+}
+uint16_t CdcCommandTransport::maxWriteSize(Session id) { return id && id == cdc_session ? 64 : 0; }
+size_t CdcCommandTransport::write(Session id, const uint8_t* bytes, size_t size) {
+ if (!id || id != cdc_session) return 0;
+ cdc_output.append(reinterpret_cast<const char*>(bytes),size);
+ return size;
+}
+size_t CdcCommandTransport::writeBuffered(Session id, const uint8_t* bytes, size_t size) {
+ return write(id,bytes,size);
+}
+void CdcCommandTransport::flush(Session) {}
+void CdcCommandTransport::close(Session id) { if (id == cdc_session) cdc_session = 0; }
+
 // This suite exercises App routing with already initialized peers. Clock/GPS
 // acquisition is tested separately from these queue contracts.
 void GpsTask::run(){}
@@ -99,11 +167,6 @@ bool ModeClockGate::poll(){return false;}
 void UsbUiTask::run(){}void UsbStorageTask::run(){}void UsbStorageTask::sdBegin(){}void UsbStorageTask::sdEnd(){}
 void WifiUiTask::run(){}void WifiStorageTask::run(){}void WifiStorageTask::sdBegin(){}void WifiStorageTask::sdEnd(){}
 }
-static_assert(!geoputer::SerialUiTest::supports(geoputer::BootMode::GpsLogger));
-static_assert(geoputer::SerialUiTest::supports(geoputer::BootMode::WifiManagement));
-static_assert(!geoputer::SerialUiTest::supports(geoputer::BootMode::BleRemote));
-static_assert(!geoputer::SerialUiTest::supports(geoputer::BootMode::UsbStorage));
-
 int main(){hostQueueHook=route;
  {
   UsbApplication app(frame,Serial1);usb=&app;checkGpsClockActions(app);usb=nullptr;
@@ -140,6 +203,7 @@ int main(){hostQueueHook=route;
         "hardware and clock startup, checks, completion, and normal UI are published in sequence");
   check(app.ui_.model_.data().settings.language==UiLanguage::English &&
         app.ui_.model_.data().settings.brightness==80,"USB retains UI settings across Storage initialization");
+  checkPanelCdc(app,R"("mode":"usb_storage")","down",UiKey::Down);
   usb=nullptr;
  }
  {
@@ -156,6 +220,7 @@ int main(){hostQueueHook=route;
         app.ui_.model_.data().settings.brightness==80 &&
         wifi_startup_settings.language==UiLanguage::English && wifi_startup_settings.utc_offset_hours==-5,
         "Wi-Fi UI and Web startup use the settings loaded for clock preparation");
+  checkPanelCdc(app,R"("mode":"wifi_management")","right",UiKey::Right);
   wifi_app=nullptr;
  }
  {

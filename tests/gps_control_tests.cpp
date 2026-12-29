@@ -13,8 +13,9 @@ int main(){
     uart.incoming="bytes buffered before the GPS task started";
     GpsTask gps(uart,notifications,results);
     check(uart.rx_flushes==0 && !uart.incoming.empty(),"constructing the GPS task leaves the UART alone");
+    ReturnMessage pending{};
     GpsRequest request{};request.source=TaskId::Application;request.request_id=1;
-    request.kind=MessageKind::StartGpsReception;gps.handle(request);gps.sendReturn();
+    request.kind=MessageKind::StartGpsReception;gps.handle(request,pending);gps.sendReturn(pending);
     ReturnMessage reply{};check(results.receive(reply) && reply.payload.result.status==OperationStatus::Ok,"start reply");
     check(uart.begin_calls==1 && uart.rx_flushes==1 && uart.incoming.empty() && !Serial1.opened,
           "first Start discards stale RX on the injected UART without reopening it");
@@ -26,20 +27,20 @@ int main(){
     const auto received=gps.receiver_.snapshot();
     check(received.received && received.fix.valid && received.sample_seq>initial.sample_seq,"valid receiving fixture");
     uart.incoming="fresh bytes already waiting on the active receiver";
-    ++request.request_id;gps.handle(request);gps.sendReturn();
+    ++request.request_id;gps.handle(request,pending);gps.sendReturn(pending);
     check(results.receive(reply) && reply.payload.result.gps.revision==received.revision && reply.payload.result.gps.fix.valid,"repeated start preserves current fix");
     check(uart.begin_calls==1 && uart.rx_flushes==1 && !uart.incoming.empty() && uart.sent.empty(),
           "repeat Start preserves fresh RX and does not reopen UART or send GNSS commands");
     // A full return queue retains the completed query while reception can continue.
-    results.send(reply);request.kind=MessageKind::GetGpsStatus;++request.request_id;gps.handle(request);
-    gps.sendReturn();check(gps.has_return_,"full return queue retains result");
+    results.send(reply);request.kind=MessageKind::GetGpsStatus;++request.request_id;gps.handle(request,pending);
+    gps.sendReturn(pending);check(pending.request_id,"full return queue retains result");
     gps.receiver_.poll(5000);check(!gps.receiver_.snapshot().fix.valid,"receiver remains serviced while result waits");
-    results.receive(reply);gps.sendReturn();check(!gps.has_return_ && results.receive(reply) && reply.payload.result.gps.fix.valid,"late return is an immutable snapshot consumed once");
+    results.receive(reply);gps.sendReturn(pending);check(!pending.request_id && results.receive(reply) && reply.payload.result.gps.fix.valid,"late return is an immutable snapshot consumed once");
     check(uart.sent.empty(),"queries do not transmit GNSS commands");
     HardwareSerial unavailable_uart{1};
     GpsTask unavailable_gps(unavailable_uart,notifications,results);
     request.kind=MessageKind::StartGpsReception;++request.request_id;
-    unavailable_gps.handle(request);unavailable_gps.sendReturn();
+    unavailable_gps.handle(request,pending);unavailable_gps.sendReturn(pending);
     check(results.receive(reply) && reply.payload.result.status==OperationStatus::Unavailable &&
           unavailable_uart.begin_calls==0,"an unavailable system UART is not reopened by the GPS task");
     std::puts("PASS: GPS UART handoff, stale RX discard, idempotent start, zero standby TX and late returns");

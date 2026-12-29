@@ -68,8 +68,7 @@ CdcFileResult GpsStorageTask::readCdcDetail(const CdcDetailRequest& request) {
     const auto error = log ? readCdcLog(request,*reply,*slot) : beginCdcMap(request,*reply,*slot);
     if (error == Error::None) return {reply,error};
 
-    cdc_reader_.reset();
-    screens.endFile(memory);
+    endCdcFile();
     return {nullptr,error};
 }
 

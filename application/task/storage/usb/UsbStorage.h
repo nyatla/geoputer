@@ -11,7 +11,7 @@ namespace geoputer {
 class UsbStorage {
 public:
     // Register the mode-specific descriptor before starting USB or app tasks.
-    static USBMSC& registerInterface();
+    static USBMSC* registerInterface();
     bool begin(SPIClass& spi);
     UsbStorageView snapshot() const;
     struct Activity { uint32_t accesses; bool active; };
@@ -40,7 +40,6 @@ private:
     SemaphoreHandle_t mutex_ = nullptr;
     uint8_t drive_ = 0xff;
     uint32_t sectors_ = 0;
-    uint8_t scratch_[512]{};
     bool stopping_ = false;
     bool mounted_ = false;
     std::atomic<bool> ready_{false}, ejected_{false}, error_{false}, local_{false};

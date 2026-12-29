@@ -264,15 +264,14 @@ SerialUiInput UiCommands::readJson(std::string_view line) {
             reply_ = Reply::ParseError; return {};
     }
     id_ = request.id;
+    if (request.method == "sys.info") {
+        reply_ = request.parameters.empty() ? Reply::InfoJson : Reply::InvalidParams;
+        return {};
+    }
     if (mode_ == BootMode::GpsLogger) {
-        if (request.method == "sys.info" || request.method == "cfg.get" ||
-            request.method == "log.get" || request.method == "geo.dataset") {
+        if (request.method == "cfg.get" || request.method == "log.get" || request.method == "geo.dataset") {
             if (!request.parameters.empty()) {
                 reply_ = Reply::InvalidParams;
-                return {};
-            }
-            if (request.method == "sys.info") {
-                reply_ = Reply::InfoJson;
                 return {};
             }
             if (request.method == "cfg.get") return beginReference(CdcReference::Config);
@@ -499,7 +498,7 @@ SerialUiInput UiCommands::receiveUpload(CommandTransport& transport, uint32_t no
             offset_ += n;
             if (offset_ < CdcFileRange) continue;
             SerialUiInput input{SerialUiInput::Kind::UploadWrite};
-            new (&input.upload_piece) CdcUploadPiece{session_,offset_,false};
+            new (&input.upload_piece) CdcUploadPiece{session_,offset_,false,0};
             return input;
         }
         uint8_t length;
@@ -520,7 +519,7 @@ SerialUiInput UiCommands::receiveUpload(CommandTransport& transport, uint32_t no
                 return {};
             }
             SerialUiInput input{SerialUiInput::Kind::UploadWrite};
-            new (&input.upload_piece) CdcUploadPiece{session_,offset_,true};
+            new (&input.upload_piece) CdcUploadPiece{session_,offset_,true,0};
             return input;
         }
         if (upload_remaining_ > upload_total_ - file_bytes_) file_error_ = CdcFileError::Range;
@@ -538,13 +537,14 @@ bool UiCommands::needsFileChunk() const {
 }
 
 bool UiCommands::canPrepareFileRefill(CommandTransport& transport) const {
-    if (!needsFileChunk()) return false;
+    if (!needsFileChunk() || !transport.isSessionCurrent(session_)) return false;
     // A read appended at file_end_ does not touch the outstanding USB source.
     if (reply_ != Reply::DetailNext && CdcFileBufferBytes - file_end_ >= CdcFileRange) return true;
     return !transport.txSourcePending();
 }
 
-CdcFileRefill UiCommands::prepareFileRefill() {
+CdcFileRefill UiCommands::prepareFileRefill(CommandTransport& transport) {
+    if (!canPrepareFileRefill(transport)) return {};
     if (reply_ == Reply::DetailNext) return {session_,0};
     if (CdcFileBufferBytes - file_end_ < CdcFileRange) {
         const auto queued = file_end_ - offset_;
@@ -591,7 +591,7 @@ uint32_t UiCommands::txWait(uint32_t now, bool tx_ready) const {
 }
 
 void UiCommands::waitForTx(CommandTransport& transport) {
-    if (mode_ != BootMode::GpsLogger) return;
+    if (!eventDrivenTx()) return;
     const auto pending = transport.pendingTx(session_);
     // A busy driver lock or an empty endpoint can leave us with no future TX event.
     tx_wait_ = pending && pending != UINT16_MAX ? TxWait::Fifo : TxWait::Retry;
@@ -599,7 +599,7 @@ void UiCommands::waitForTx(CommandTransport& transport) {
 
 SerialUiInput UiCommands::poll(CommandTransport& transport, uint32_t now, bool key_enabled) {
     if (receivingFile()) return receiveUpload(transport,now);
-    if (mode_ == BootMode::GpsLogger && sending()) return {}; // finish() owns the response.
+    if (eventDrivenTx() && sending()) return {}; // finish() owns the response.
     const bool acquiring = !owns_output_;
     if (acquiring) {
         if (!output_.tryAcquire()) return {};
@@ -647,8 +647,10 @@ SerialUiInput UiCommands::poll(CommandTransport& transport, uint32_t now, bool k
             }
             else if (!too_long_ && line.substr(0,5) == "/key ") {
                 input = decodeUiCommandKey(line.substr(5));
+                const bool supported = input.kind != SerialUiInput::Kind::Screenshot || mode_ != BootMode::UsbStorage;
                 reply_ = input.kind == SerialUiInput::Kind::None ? Reply::InvalidKey :
-                         key_enabled ? Reply::KeyOk : Reply::NotReady;
+                         key_enabled && supported ? Reply::KeyOk : Reply::NotReady;
+                if (!supported) input = {};
             } else if (line.front() == '{') {
                 if (too_long_) reply_ = Reply::InvalidRequest;
                 else input = readJson(line);
@@ -681,7 +683,12 @@ void UiCommands::writeJson(CommandJsonWriter& json) const {
         case Reply::InfoJson:
             json.key("result");
             json.object();
-            writeCommandInfo(json,mode_ == BootMode::BleRemote ? "ble_remote" : "gps_logger");
+            switch (mode_) {
+                case BootMode::GpsLogger: writeCommandInfo(json,"gps_logger"); break;
+                case BootMode::UsbStorage: writeCommandInfo(json,"usb_storage"); break;
+                case BootMode::WifiManagement: writeCommandInfo(json,"wifi_management"); break;
+                case BootMode::BleRemote: writeCommandInfo(json,"ble_remote"); break;
+            }
             json.key("capabilities");
             json.array();
             json.value("ui_key");
@@ -710,12 +717,16 @@ void UiCommands::writeJson(CommandJsonWriter& json) const {
                 json.key("limits");
                 json.object();
                 json.field("request",MaxLineBytes);
-                json.field("entries",CdcFilePageSize);
-                json.field("range",UINT32_MAX);
-                json.field("segment",CdcFileRange);
-                json.field("upload",config::WifiUploadMaxBytes);
-                json.field("lookups",CdcLookupLimit);
+                if (mode_ == BootMode::GpsLogger) {
+                    json.field("entries",CdcFilePageSize);
+                    json.field("range",UINT32_MAX);
+                    json.field("segment",CdcFileRange);
+                    json.field("upload",config::WifiUploadMaxBytes);
+                    json.field("lookups",CdcLookupLimit);
+                }
                 json.end();
+            }
+            if (reply_ == Reply::InfoJson && mode_ == BootMode::GpsLogger) {
                 json.key("topics");
                 json.array();
                 json.value("gps");
@@ -982,9 +993,17 @@ bool UiCommands::sendChunkHeader(CommandTransport& transport, uint16_t size, uin
         const auto sent = output_.write(transport,session_,header+chunk_pos_,2-chunk_pos_,now);
         if (!sent) return false;
         chunk_pos_ += sent;
-        if (mode_ == BootMode::BleRemote) break;
+        if (!eventDrivenTx()) break;
     }
     return chunk_pos_ >= sizeof(header);
+}
+
+size_t UiCommands::sendChunkBody(CommandTransport& transport, const uint8_t* bytes, size_t size, uint32_t now, bool direct) {
+    const auto sent = direct ? transport.writeBlock(session_,bytes,size)
+                             : transport.write(session_,bytes,size);
+    if (sent) output_.recordWrite(now);
+    chunk_pos_ += sent;
+    return sent;
 }
 
 bool UiCommands::sendFileData(CommandTransport& transport, uint32_t now) {
@@ -996,13 +1015,9 @@ bool UiCommands::sendFileData(CommandTransport& transport, uint32_t now) {
         const auto queued = file_end_ - offset_;
         const auto available = !file_refill_pending_ && queued > refill_threshold ? queued-refill_threshold : queued;
         const auto count = std::min<unsigned>(available,size+2-chunk_pos_);
-        const auto* bytes = file_->data.bytes+offset_;
-        const auto sent = direct ? transport.writeBlock(session_,bytes,count)
-                                 : output_.write(transport,session_,bytes,count,now);
+        const auto sent = sendChunkBody(transport,file_->data.bytes+offset_,count,now,direct);
         if (!sent) return false;
-        if (direct) output_.recordWrite(now);
         offset_ += sent;
-        chunk_pos_ += sent;
         if (chunk_pos_ == size+2) {
             file_bytes_ += size;
             chunk_pos_ = 0;
@@ -1014,16 +1029,13 @@ bool UiCommands::sendFileData(CommandTransport& transport, uint32_t now) {
 
 bool UiCommands::sendChunk(CommandTransport& transport, const uint8_t* frame, uint16_t size, uint32_t now) {
     if (!sendChunkHeader(transport,size,now)) return false;
+    // MSC unpublishes the entire USB device while the local export UI stays active.
+    const bool direct = reply_ == Reply::FrameData && eventDrivenTx() && mode_ != BootMode::UsbStorage;
     while (chunk_pos_ < size+2) {
         const auto* bytes = frame+offset_+chunk_pos_-2;
         const auto remaining = size+2-chunk_pos_;
-        const bool block = reply_ == Reply::FrameData && mode_ == BootMode::GpsLogger;
-        const auto sent = block ? transport.writeBlock(session_,bytes,remaining)
-                                : output_.write(transport,session_,bytes,remaining,now);
-        if (!sent) return false;
-        if (block) output_.recordWrite(now);
-        chunk_pos_ += sent;
-        if (mode_ == BootMode::BleRemote) break;
+        if (!sendChunkBody(transport,bytes,remaining,now,direct)) return false;
+        if (!eventDrivenTx()) break;
     }
     if (chunk_pos_ != size+2) return false;
     chunk_pos_ = 0;
@@ -1042,7 +1054,7 @@ void UiCommands::finish(CommandTransport& transport, uint32_t now, const uint8_t
         return;
     }
     // Consume the old wake before writing. A TX completion during the write stays pending.
-    if (mode_ == BootMode::GpsLogger) {
+    if (eventDrivenTx()) {
         const bool ready = transport.takeTxReady();
         if (tx_wait_ == TxWait::Fifo && !ready) return;
     }
@@ -1070,7 +1082,7 @@ void UiCommands::finish(CommandTransport& transport, uint32_t now, const uint8_t
     }
     for (unsigned i = 0; i < 16; ++i) {
         if (reply_ == Reply::FrameData || reply_ == Reply::FrameTerminator) {
-            const auto chunk_limit = mode_ == BootMode::GpsLogger ? CdcFileRange : BleFrameChunkBytes;
+            const auto chunk_limit = eventDrivenTx() ? CdcFileRange : BleFrameChunkBytes;
             const auto size = reply_ == Reply::FrameData ? std::min<unsigned>(chunk_limit,FrameBytes-offset_) : 0;
             if (!sendChunk(transport,frame,size,now)) return waitForTx(transport);
             if (reply_ == Reply::FrameTerminator) reply_ = Reply::FrameDone;
@@ -1117,11 +1129,11 @@ void UiCommands::finish(CommandTransport& transport, uint32_t now, const uint8_t
                                    [this](CommandJsonWriter& json) { writeJson(json); })) {
                 const bool progressed = position.token != json_cursor_.token || position.byte != json_cursor_.byte ||
                     position.escape != json_cursor_.escape;
-                if (mode_ == BootMode::GpsLogger && progressed) continue;
+                if (eventDrivenTx() && progressed) continue;
                 return waitForTx(transport);
             }
             // The final flush can contend with the USB driver, even when all tokens fit.
-            if (mode_ == BootMode::GpsLogger && transport.pendingTx(session_) == UINT16_MAX) {
+            if (eventDrivenTx() && transport.pendingTx(session_) == UINT16_MAX) {
                 tx_wait_ = TxWait::Retry;
                 return;
             }

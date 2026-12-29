@@ -50,9 +50,11 @@ union StorageRequestPayload {
     CdcFileRequest cdc_file;
     CdcDetailRequest cdc_detail;
     uint32_t cdc_session;
+    uint32_t cdc_loan;
     CdcFileRefill cdc_refill;
     CdcUploadRequest cdc_upload;
     CdcUploadPiece cdc_upload_piece;
+    CdcUploadCancel cdc_upload_cancel;
     CdcFileMutation cdc_mutation;
     StartupFile* startup_file;
     StorageCommand storage_command;

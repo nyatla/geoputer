@@ -11,15 +11,15 @@ public:
         :memory_(memory),screens_(screens) {
         if(!memory.available() || screens.work.mapBusy() || screens.work.files().inUse())return;
         if(auto* logs=screens.work.activeLogs();logs && !logs->done())return;
-        assert(screens.live_map.pixels==memory.image().data() && screens.log_map.pixels==memory.image().data());
-        screens.live_map.unbind();screens.log_map.unbind();
+        assert(screens.map_session.pixels==memory.image().data());
+        screens.map_session.unbind();
         auto* scratch=memory.beginIndex();assert(scratch);
         work_.emplace(*scratch);
     }
     ~StorageIndexLease() {
         if(!work_)return;
         assert(!work_->inUse());work_.reset();memory_.endIndex();
-        screens_.live_map.bind(memory_.image());screens_.log_map.bind(memory_.image());
+        screens_.map_session.bind(memory_.image());
     }
     StorageIndexLease(const StorageIndexLease&)=delete;
     StorageIndexLease& operator=(const StorageIndexLease&)=delete;

@@ -57,6 +57,11 @@ struct CdcUploadPiece {
     uint32_t session;
     uint16_t size;
     bool final;
+    uint32_t loan;
+};
+
+struct CdcUploadCancel {
+    uint32_t session, loan;
 };
 
 struct CdcFileRefill {

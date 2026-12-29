@@ -22,10 +22,10 @@ void GpsTask::startReceiver() {
     });
 }
 
-void GpsTask::handle(const GpsRequest& request) {
+void GpsTask::handle(const GpsRequest& request, ReturnMessage& pending) {
     if (request.source != TaskId::Application || request.request_id == 0) return;
-    prepareSyncReturn(pending_return_, TaskId::GPS, request, ++sequence_);
-    auto& result = pending_return_.payload.result;
+    prepareSyncReturn(pending, TaskId::GPS, request, ++sequence_);
+    auto& result = pending.payload.result;
     if (request.kind == MessageKind::StartGpsReception) {
         startReceiver();
         result.status = ready_ ? OperationStatus::Ok : OperationStatus::Unavailable;
@@ -34,11 +34,11 @@ void GpsTask::handle(const GpsRequest& request) {
     }
     result.gps = receiver_.snapshot();
     if (!ready_) result.gps.reception = GpsReception::Unavailable;
-    has_return_ = true;
 }
 
-void GpsTask::sendReturn() {
-    if (has_return_ && results_ && sendSpeculative(*results_, pending_return_) == SpeculativeResult::Queued) has_return_ = false;
+void GpsTask::sendReturn(ReturnMessage& pending) {
+    if (pending.request_id && results_ && sendSpeculative(*results_, pending) == SpeculativeResult::Queued)
+        pending.request_id = 0;
     // Retain the completed value on queue-full; reception continues without repeating the operation.
 }
 
@@ -73,12 +73,13 @@ void GpsTask::run() {
     uint32_t snapshot_revision = 0;
     uint32_t received_bytes = 0;
     uint32_t diagnostic_at = taskTimeMs();
+    ReturnMessage pending{};
     for (;;) {
-        if (!clock_slot_) sendReturn();
+        if (!clock_slot_) sendReturn(pending);
         GpsRequest request{};
-        if (!clock_slot_ && !has_return_ && inbox().receive(request)) {
-            handle(request);
-            sendReturn();
+        if (!clock_slot_ && !pending.request_id && inbox().receive(request)) {
+            handle(request, pending);
+            sendReturn(pending);
         }
         if (ready_) {
             // Never wait for a fix. Bound UART work to revisit commands and return retries regularly.

@@ -40,6 +40,8 @@ private:
     enum class JobKind : uint8_t { None, LoadSettings, SearchPlace, ReadPlaceName, CheckDataset, BrowseDatasets, Operation, Export };
     bool hasJob() const { return job_kind_ != JobKind::None; }
     void handle(const StorageRequest& request);
+    bool handleCdcFile(const StorageRequest& request, SyncReturn& result);
+    bool endCdcFile();
     CdcFileResult beginCdcUpload(const CdcUploadRequest& request);
     CdcFileError writeCdcUpload(const CdcUploadPiece& piece);
     bool closeCdcUpload();
@@ -113,6 +115,7 @@ private:
     std::optional<ReadFile> cdc_reader_;
     wifi::Files* cdc_writer_ = nullptr; // Lives in the unused tail of the CDC upload loan.
     uint32_t cdc_remaining_ = 0;
+    uint32_t cdc_file_loan_ = 0;
 
 };
 

@@ -148,7 +148,7 @@ def apply_dataset(port, dataset, wordbook, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", help="USB serial port, e.g. COM3 or /dev/ttyACM0")
-    parser.add_argument("--info", action="store_true", help="Read GPS logger command capabilities.")
+    parser.add_argument("--info", action="store_true", help="Read CDC command capabilities and the active mode.")
     parser.add_argument("--key", action="append", default=[], help="Send one key. Repeat for a sequence.")
     parser.add_argument("--frame", type=Path, metavar="OUT.bmp", help="Save the frame after sending keys.")
     parser.add_argument("--apply", nargs=2, metavar=("DATASET", "WORDBOOK"), help="Apply a dataset already on SD.")

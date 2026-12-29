@@ -23,8 +23,8 @@ protected:
     void run() override;
 
 private:
-    void handle(const UiRequest& request, bool ready);
-    void sendReturn();
+    void handle(const UiRequest& request, bool ready, ReturnMessage& pending);
+    void sendReturn(ReturnMessage& pending);
     void notifyContentChanged();
 
     Queue<AppNotification, 8>& notifications_;
@@ -34,8 +34,6 @@ private:
     UiCdcExchange cdc_exchange_;
     power::PowerManager power_manager_;
     AudioOutput audio_;
-    ReturnMessage pending_return_{};
-    bool has_return_ = false;
     uint32_t sequence_ = 0;
 };
 

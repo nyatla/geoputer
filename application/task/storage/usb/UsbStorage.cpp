@@ -7,20 +7,36 @@
 #include <USB.h>
 #include <tusb.h>
 #include "../../../Config.h"
+#if defined(ARDUINO_ARCH_ESP32)
+#include <esp_heap_caps.h>
+#include "tinyusb/MscBuffer.h"
+#endif
 
 namespace geoputer {
-USBMSC& UsbStorage::registerInterface() {
-    static USBMSC interface;
+USBMSC* UsbStorage::registerInterface() {
+    static USBMSC* const interface = []() -> USBMSC* {
+#if defined(ARDUINO_ARCH_ESP32)
+        // The controller can reference this buffer through disconnect/reset.
+        // Allocate once for USB storage and keep it alive until device reboot.
+        auto* buffer = static_cast<uint8_t*>(heap_caps_calloc(
+            1, GEOPUTER_MSC_BUFFER_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (!buffer) return nullptr;
+        geoputer_msc_bind_buffer(buffer);
+#endif
+        static USBMSC msc;
+        return &msc;
+    }();
     return interface;
 }
 bool UsbStorage::begin(SPIClass& spi) {
     spi_=&spi;
     mutex_ = xSemaphoreCreateMutexStatic(&mutex_control_);
     if (!mutex_) { error_ = true; return false; }
-    active_ = this;
     // The interface is already registered by setup; keep the medium absent
     // until the raw driver and callbacks are fully initialized.
-    msc_ = &registerInterface();
+    msc_ = registerInterface();
+    if (!msc_) { error_ = true; return false; }
+    active_ = this;
     msc_->vendorID("Geoputer"); msc_->productID("SD Card"); msc_->productRevision("1.0");
     msc_->onRead(read); msc_->onWrite(write); msc_->onStartStop(startStop);
     drive_ = initStorageCard(12, &spi, config::SdSpiHz);
@@ -101,7 +117,7 @@ int32_t UsbStorage::transfer(uint32_t lba, uint32_t offset, void* data, uint32_t
             },
             [&](const uint8_t* p, uint32_t sector, uint32_t count) {
                 return sectorIo([&] {return disk_write(drive_, p, sector, count) == RES_OK;});
-            }, scratch_);
+            });
     if (result < 0 && !local_ && !ejected_ && !stopping_) error_ = true;
     xSemaphoreGive(mutex_);
     return result;

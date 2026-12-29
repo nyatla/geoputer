@@ -2,7 +2,6 @@
 #include "utils/CdcDiagnostic.h"
 #include "utils/CdcCommandTransport.h"
 #include "task/ui/AppUiCdc.h"
-#include "task/ui/SerialUiTest.h"
 #include <Arduino.h>
 #include <device/usbd_pvt.h>
 #include <tusb.h>
@@ -23,9 +22,8 @@ int main() {
             text.append(*static_cast<const std::string_view*>(context));
         });
     };
-    CdcCommandTransport cdc;
+    auto& cdc = CdcCommandTransport::system();
     CdcCommandTransport::listen();
-    SerialUiTest::listen();
     assert(!writePlain("no USB") && wire().empty());
 
     Console.emit(ARDUINO_USB_CDC_CONNECTED_EVENT);
@@ -48,27 +46,10 @@ int main() {
     assert(wire().substr(label.size()) ==
            " free=18446744073709551615 code=-12 hex=01 lat=-0.001000 lon=140.000000\n");
 
-    HostCdc::size = 0;
-    SerialUiTest serial;
-    HostCdc::input = "/ss\n";
-    Console.emit(ARDUINO_USB_CDC_RX_EVENT);
-    serial.poll(true);
-    static uint8_t frame[240 * 135 / 2]{};
-    serial.finish(millis(), frame);
-    assert(serial.holdingFrame() && wire().find("@SS BEGIN") != wire().npos);
-    assert(!writePlain("would interrupt frame"));
-    for (unsigned i = 0; serial.holdingFrame() && i < 64; ++i)
-        serial.finish(millis(), frame);
-    assert(!serial.holdingFrame());
-    assert(writePlain("after frame"));
-    assert(wire().find("@SS END\nafter frame\n") != wire().npos);
-    assert(wire().find("would interrupt frame") == wire().npos);
-
     const auto previous = Console.legacySession();
     Console.emit(ARDUINO_USB_CDC_RX_OVERFLOW_EVENT);
-    serial.poll(true);
     assert(Console.legacySession() && previous != Console.legacySession());
-    assert(writePlain("Wi-Fi remains open after receive overflow"));
+    assert(writePlain("raw console remains open after receive overflow"));
 
     HostCdc::budget = 0;
     const auto first_stall = millis();
@@ -172,21 +153,7 @@ int main() {
     HostCdc::size = 0;
     assert(cdc.sendJson(emit));
     assert(wire() == "\n" + std::string(notification));
-    // Wi-Fi diagnostics share the legacy reply's lease after structured startup.
-    auto& system_cdc = CdcCommandTransport::system();
-    system_cdc.enableDiagnostics(true);
-    const auto previous_wifi = Console.legacySession();
-    Console.emit(ARDUINO_USB_CDC_RX_OVERFLOW_EVENT);
-    serial.poll(true);
-    assert(Console.legacySession() && Console.legacySession() != previous_wifi);
-    assert(!writePlain("raw Wi-Fi log"));
-    HostCdc::size = 0;
-    HostCdc::budget = HostCdc::output.size();
-    HostCdc::input = "/ss\n";
-    Console.emit(ARDUINO_USB_CDC_RX_EVENT);
-    serial.poll(true);
-    serial.finish(millis(), frame);
-    assert(serial.holdingFrame());
+    cdc.enableDiagnostics();
     unsigned emitted = 0;
     const auto diagnostic = [&](ConsoleText& text) {
         ++emitted;
@@ -194,15 +161,8 @@ int main() {
         text.append(" \"ready\" ");
         text.append(-42);
     };
-    assert(!writeCdcDiagnostic(diagnostic) && emitted == 0);
-    for (unsigned i = 0; serial.holdingFrame() && i < 64; ++i)
-        serial.finish(millis(), frame);
-    assert(!serial.holdingFrame());
-    assert(writeCdcDiagnostic(diagnostic) && emitted == 1);
-    assert(wire().find("@SS END\n\n{\"event\":\"debug\"") != wire().npos);
-    assert(wire().find(R"( \"ready\" -42"}})" "\n") != wire().npos);
     __wrap_tud_cdc_rx_cb(0);
-    assert(arduinoRxCalls == 1); // Legacy and BLE still use the Arduino RX path.
+    assert(arduinoRxCalls == 1); // Raw USB diagnostics still use the Arduino callback.
     cdc.useDirectRx();
     unsigned rawWakes = 0;
     cdc.setActivityHandler([](void* context) { ++*static_cast<unsigned*>(context); },&rawWakes);
@@ -223,27 +183,69 @@ int main() {
     Console.emit(ARDUINO_USB_CDC_CONNECTED_EVENT);
     HostCdc::size = 0;
     HostCdc::budget = HostCdc::output.size();
-    AppUiCdc screenshot(BootMode::GpsLogger);
     UiCdcExchange exchange;
     UiFrameBuffer buffer;
+    {
+        AppUiCdc ble(BootMode::BleRemote);
+        constexpr std::string_view info = "/sys.info";
+        std::string line(UiCommands::MaxLineBytes-info.size(), ' ');
+        line += info;
+        TinyUsbRx = line;
+        for (unsigned i = 0; i < 8; ++i) ble.poll(cdc,exchange,millis(),true);
+        assert(TinyUsbRx.empty() && !ble.sending());
+        TinyUsbRx = "\r\n";
+        ble.poll(cdc,exchange,millis(),true);
+        for (unsigned i = 0; i < 16 && ble.sending(); ++i)
+            ble.finish(cdc,exchange,buffer,millis());
+        assert(!ble.sending() && wire().find("\"mode\":\"ble_remote\"") != wire().npos);
+        assert(HostCdc::input == "old Arduino queue");
+    }
+
+    for (const auto mode : {BootMode::WifiManagement,BootMode::GpsLogger}) {
+        AppUiCdc screenshot(mode);
+        TinyUsbRx = "/ss\n";
+        // A new CDC connection may consume FIFO space for the initial newline.
+        screenshot.poll(cdc,exchange,millis(),true);
+        assert(screenshot.sending());
+        screenshot.finish(cdc,exchange,buffer,millis());
+        assert(exchange.grantFrame(true));
+        screenshot.finish(cdc,exchange,buffer,millis());
+        assert(HostCdc::tx_block == buffer.data && exchange.frame() == UiCdcExchange::Frame::Borrowed);
+        assert(!writeCdcDiagnostic(diagnostic) && emitted == 0);
+
+        Console.emit(ARDUINO_USB_CDC_DISCONNECTED_EVENT);
+        screenshot.finish(cdc,exchange,buffer,millis());
+        assert(!screenshot.sending() && exchange.frame() == UiCdcExchange::Frame::Borrowed);
+        HostCdc::mounted = false;
+        HostCdc::tx_in_flight = false; // TinyUSB clears its software flags on unplug.
+        screenshot.finish(cdc,exchange,buffer,millis());
+        assert(exchange.frame() == UiCdcExchange::Frame::Borrowed);
+        HostCdc::mounted = true; // The bus has been reset and configured again.
+        screenshot.finish(cdc,exchange,buffer,millis());
+        assert(exchange.frame() == UiCdcExchange::Frame::Idle);
+        Console.emit(ARDUINO_USB_CDC_CONNECTED_EVENT);
+    }
+    // Unpublishing MSC disconnects CDC too. The panel must be able to draw
+    // locally as soon as the copied screenshot reply is aborted.
+    AppUiCdc msc(BootMode::UsbStorage);
     TinyUsbRx = "/ss\n";
-    screenshot.poll(cdc,exchange,millis(),true);
-    assert(screenshot.sending());
-    screenshot.finish(cdc,exchange,buffer,millis());
+    msc.poll(cdc,exchange,millis(),true);
+    msc.finish(cdc,exchange,buffer,millis());
     assert(exchange.grantFrame(true));
-    screenshot.finish(cdc,exchange,buffer,millis());
-    assert(HostCdc::tx_block == buffer.data && exchange.frame() == UiCdcExchange::Frame::Borrowed);
-
-    Console.emit(ARDUINO_USB_CDC_DISCONNECTED_EVENT);
-    screenshot.finish(cdc,exchange,buffer,millis());
-    assert(!screenshot.sending() && exchange.frame() == UiCdcExchange::Frame::Borrowed);
+    HostCdc::tx_block = nullptr;
+    HostCdc::budget = 512;
+    msc.finish(cdc,exchange,buffer,millis());
+    assert(msc.sending() && exchange.frame() == UiCdcExchange::Frame::Borrowed);
+    assert(!HostCdc::tx_block && !cdc.txSourcePending());
     HostCdc::mounted = false;
-    HostCdc::tx_in_flight = false; // TinyUSB clears its software flags on unplug.
-    screenshot.finish(cdc,exchange,buffer,millis());
-    assert(exchange.frame() == UiCdcExchange::Frame::Borrowed);
-    HostCdc::mounted = true; // The bus has been reset and configured again.
-    screenshot.finish(cdc,exchange,buffer,millis());
-    assert(exchange.frame() == UiCdcExchange::Frame::Idle);
+    Console.emit(ARDUINO_USB_CDC_DISCONNECTED_EVENT);
+    msc.finish(cdc,exchange,buffer,millis());
+    assert(!msc.sending() && exchange.frame() == UiCdcExchange::Frame::Idle);
+    HostCdc::mounted = true;
+    HostCdc::budget = HostCdc::output.size() - HostCdc::size;
+    Console.emit(ARDUINO_USB_CDC_CONNECTED_EVENT);
+    assert(writeCdcDiagnostic(diagnostic) && emitted == 1);
+    assert(wire().find(R"( \"ready\" -42"}})" "\n") != wire().npos);
 
-    std::puts("PASS: streamed console, legacy leases, command transition and notification-only TinyUSB RX");
+    std::puts("PASS: streamed console, legacy leases, direct TinyUSB RX and Wi-Fi/GPS frame loans");
 }

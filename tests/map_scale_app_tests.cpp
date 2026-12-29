@@ -2,6 +2,7 @@
 #include <HardwareSerial.h>
 #include "GpsApplication.h"
 #include "support/ConsoleStub.h"
+#include "support/CdcTransportStub.h"
 #include <vector>
 #include <stdexcept>
 #include <cstring>

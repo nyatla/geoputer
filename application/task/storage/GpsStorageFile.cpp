@@ -6,6 +6,50 @@
 
 namespace geoputer {
 
+bool GpsStorageTask::handleCdcFile(const StorageRequest& request, SyncReturn& result) {
+    CdcFileResult response{nullptr,CdcFileError::None};
+    switch (request.kind) {
+        case MessageKind::ReadCdcDataset: response = readCdcDataset(request.payload.cdc_session); break;
+        case MessageKind::ReadCdcDetail: response = readCdcDetail(request.payload.cdc_detail); break;
+        case MessageKind::ReadCdcFile: response = readCdcFile(request.payload.cdc_file); break;
+        case MessageKind::BeginCdcUpload: response = beginCdcUpload(request.payload.cdc_upload); break;
+        case MessageKind::WriteCdcUpload: response.error = writeCdcUpload(request.payload.cdc_upload_piece); break;
+        case MessageKind::AbortCdcUpload: {
+            const auto cancel = request.payload.cdc_upload_cancel;
+            if (!cancel.loan || cancel.loan != cdc_file_loan_ || CdcCommandTransport::connection() != cancel.session)
+                response.error = CdcFileError::Cancelled;
+            else if (!closeCdcUpload()) response.error = CdcFileError::Io;
+            break;
+        }
+        case MessageKind::MutateCdcFile: response.error = mutateCdcFile(request.payload.cdc_mutation); break;
+        case MessageKind::ReleaseCdcFile:
+            if (cdc_file_loan_ && request.payload.cdc_loan != cdc_file_loan_) {
+                result.status = OperationStatus::StaleContent;
+                return true;
+            }
+            if (cdc_file_loan_ && !endCdcFile()) response.error = CdcFileError::Io;
+            break;
+        default: return false;
+    }
+    if (response.data) cdc_file_loan_ = request.request_id;
+    result.cdc_file = response;
+    result.status = OperationStatus::Ok;
+    return true;
+}
+
+bool GpsStorageTask::endCdcFile() {
+    bool closed = closeCdcUpload();
+    if (cdc_reader_) {
+        SdAccessScope access(this);
+        closed = cdc_reader_->close() && closed;
+        cdc_reader_.reset();
+    }
+    gpsState().screen_resources_.endFile(gpsState().code_images_.map);
+    cdc_remaining_ = 0;
+    cdc_file_loan_ = 0;
+    return closed;
+}
+
 CdcFileError GpsStorageTask::nativeCdcError(int error) {
     if (error == FR_NO_FILE || error == FR_NO_PATH) return CdcFileError::NotFound;
     if (error == FR_NOT_READY || error == FR_INVALID_DRIVE || error == FR_NOT_ENABLED ||
@@ -55,13 +99,13 @@ CdcFileResult GpsStorageTask::beginCdcUpload(const CdcUploadRequest& request) {
     else if (!writer.beginWrite(target.c_str(),request.total,true)) error = CdcFileError::Io;
     if (error == CdcFileError::None) return {loan,error};
 
-    closeCdcUpload();
-    screens.endFile(memory);
+    endCdcFile();
     return {nullptr,error};
 }
 
 CdcFileError GpsStorageTask::writeCdcUpload(const CdcUploadPiece& piece) {
-    if (CdcCommandTransport::connection() != piece.session) return CdcFileError::Cancelled;
+    if (!piece.loan || piece.loan != cdc_file_loan_ || CdcCommandTransport::connection() != piece.session)
+        return CdcFileError::Cancelled;
     if (!cdc_writer_ || piece.size > CdcFileRange) return CdcFileError::Invalid;
     const auto& reply = gpsState().code_images_.map.file();
     SdAccessScope access(this);
@@ -133,7 +177,7 @@ CdcFileResult GpsStorageTask::readCdcDataset(uint32_t session) {
         metadata,this,{data.title,sizeof(data.title)},data.available,{drive_,slot});
     if (metadata.error != DatasetError::None || std::string_view(metadata.language) != selected.language ||
         std::string_view(metadata.map) != selected.map_name || std::string_view(metadata.wordbook) != selected.wordbook_name) {
-        screens.endFile(memory);
+        endCdcFile();
         return {nullptr,CdcFileError::DatasetUnavailable};
     }
     data.id = selected.id;
@@ -158,8 +202,7 @@ CdcFileResult GpsStorageTask::readCdcFile(const CdcFileRequest& request) {
     SdAccessScope access(this);
     const auto error = request.list ? listCdcFiles(request,path,*loan) : readCdcRange(request,path,*loan);
     if (error == CdcFileError::None) return {loan,error};
-    cdc_reader_.reset();
-    screens.endFile(memory);
+    endCdcFile();
     return {nullptr,error};
 }
 

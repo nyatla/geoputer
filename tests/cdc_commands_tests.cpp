@@ -272,7 +272,8 @@ int main(int argc, char** argv) {
     transport.track_source = false;
     assert(commands.needsFileChunk() && commands.holdingFile() && !output.tryAcquire());
     assert(transport.pending_source >= file.data.bytes && transport.pending_source < file.data.bytes+CdcFileRange);
-    assert(!commands.canPrepareFileRefill(transport)); // Compaction would move the borrowed source.
+    assert(!commands.canPrepareFileRefill(transport));
+    assert(!commands.prepareFileRefill(transport).session); // The mutating API must also reject compaction.
     transport.pending_source = nullptr;
     assert(commands.canPrepareFileRefill(transport));
     position = transport.output.find('\n') + 1;
@@ -280,7 +281,8 @@ int main(int argc, char** argv) {
     assert(transport.output.compare(position,2,std::string("\0\x10",2)) == 0);
     position += 2;
     const std::string first_chunk(reinterpret_cast<char*>(file.data.bytes),CdcFileRange);
-    const auto refill = commands.prepareFileRefill();
+    const auto refill = commands.prepareFileRefill(transport);
+    assert(refill.session == transport.current);
     assert(refill.offset <= CdcFileBufferBytes - CdcFileRange);
     assert(refill.offset > 0 && transport.output.size() + refill.offset == position+CdcFileRange);
     commands.fileRefillQueued();
@@ -302,7 +304,7 @@ int main(int argc, char** argv) {
     commands.finish(transport,now,frame.data,true);
     assert(commands.needsFileChunk());
     const auto partial_size = transport.output.size();
-    commands.prepareFileRefill();
+    assert(commands.prepareFileRefill(transport).session == transport.current);
     commands.fileRefillQueued();
     commands.completeFileChunk({0,CdcFileError::Io});
     commands.finish(transport,now,frame.data,true);
@@ -696,7 +698,8 @@ int main(int argc, char** argv) {
     std::memcpy(file.grid.bytes,firstBand+2,file.size);
     commands.completeFile({&file,CdcFileError::None},now);
     pump();
-    assert(commands.needsFileChunk() && commands.prepareFileRefill().offset == 0 && !output.tryAcquire());
+    const auto grid_refill = commands.prepareFileRefill(transport);
+    assert(grid_refill.session == transport.current && grid_refill.offset == 0 && !output.tryAcquire());
     assert(transport.output.find(R"("format":"chunk_u16le;rle;grid")") != std::string::npos);
     position = transport.output.find('\n')+1;
     assert(transport.output.substr(position) == std::string(firstBand,sizeof(firstBand)-1));
@@ -835,5 +838,38 @@ int main(int argc, char** argv) {
     assert(next.id != abandoned.id && next.key == UiKey::Down && !ui.keyReady());
     assert(ui.completeKey(next.id));
     assert(ui.keyReady());
-    std::puts("PASS: GPS/BLE CDC profiles, debug notifications, frame isolation, disconnect and timeouts");
+    UiCommands wifi(output, BootMode::WifiManagement);
+    transport.output.clear();
+    transport.input = R"({"jsonrpc":"2.0","id":9,"method":"sys.info"})" "\n";
+    run(wifi);
+    assert(transport.output.find(R"("id":9)") != std::string::npos);
+    assert(transport.output.find(R"("mode":"wifi_management")") != std::string::npos);
+    assert(transport.output.find(R"("limits":{"request":512})") != std::string::npos);
+    assert(transport.output.find(R"("files_read")") == std::string::npos);
+    transport.output.clear();
+    transport.input = list;
+    run(wifi);
+    assert(transport.output.find(R"("code":-32601)") != std::string::npos);
+    transport.output.clear();
+    transport.input = "/ss\n";
+    run(wifi);
+    checkFrame(transport.output,CdcFileRange);
+    UiCommands usb(output, BootMode::UsbStorage);
+    transport.output.clear();
+    transport.input = "/sys.info\n";
+    run(usb);
+    assert(transport.output.find(R"("mode":"usb_storage")") != std::string::npos);
+    assert(transport.output.find(R"("files_read")") == std::string::npos);
+    transport.output.clear();
+    transport.input = "/key ctrl-c\n";
+    assert(usb.poll(transport,now,true).kind == SerialUiInput::Kind::None);
+    run(usb);
+    assert(transport.output.find(R"("error")") != std::string::npos);
+    transport.output.clear();
+    transport.input = "/ss\n";
+    transport.track_source = true;
+    run(usb);
+    checkFrame(transport.output,CdcFileRange);
+    assert(!transport.txSourcePending());
+    std::puts("PASS: GPS/BLE/Wi-Fi/USB CDC profiles, debug notifications, frame isolation, disconnect and timeouts");
 }

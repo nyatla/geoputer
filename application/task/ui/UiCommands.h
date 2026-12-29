@@ -58,7 +58,7 @@ public:
     uint32_t fileRxWait(uint32_t now) const;
     bool needsFileChunk() const;
     bool canPrepareFileRefill(CommandTransport& transport) const;
-    CdcFileRefill prepareFileRefill();
+    CdcFileRefill prepareFileRefill(CommandTransport& transport);
     void fileRefillQueued() { file_refill_pending_ = true; }
     void completeFileChunk(CdcFileChunkResult result);
     bool holdingFile() const { return file_ || file_refill_pending_; }
@@ -86,6 +86,7 @@ private:
             reply_ == Reply::ReferencePending || reply_ == Reply::MutationPending;
     }
     uint32_t txTimeRemaining(uint32_t now) const;
+    bool eventDrivenTx() const { return mode_ != BootMode::BleRemote; }
     void waitForTx(CommandTransport& transport);
     void reset();
     void releaseOutput();
@@ -94,6 +95,7 @@ private:
     SerialUiInput receiveUpload(CommandTransport& transport, uint32_t now);
     void writeJson(CommandJsonWriter& json) const;
     bool sendChunkHeader(CommandTransport& transport, uint16_t size, uint32_t now);
+    size_t sendChunkBody(CommandTransport& transport, const uint8_t* bytes, size_t size, uint32_t now, bool direct);
     bool sendFileData(CommandTransport& transport, uint32_t now);
     bool sendChunk(CommandTransport& transport, const uint8_t* frame, uint16_t size, uint32_t now);
 

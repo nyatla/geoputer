@@ -51,7 +51,7 @@ void onCdcEvent(void*, esp_event_base_t, int32_t event, void*) {
         case ARDUINO_USB_CDC_RX_OVERFLOW_EVENT: {
             const auto next = line.load() + 2;
             const bool close = event == ARDUINO_USB_CDC_DISCONNECTED_EVENT ||
-                               (Console.commandModeReady() && !CdcCommandTransport::system().legacyUi());
+                               Console.commandModeReady();
             line.store(close ? next & ~CommandTransport::Session(1) : next);
             discardInput();
             Console.discardCommandOutput();
@@ -142,21 +142,20 @@ void CdcCommandTransport::startCommands() {
 
 CommandTransport::Session CdcCommandTransport::currentSession() const {
     const auto current = line.load();
-    return enabled_ && (current & 1) && closed_ != current && Console.commandModeReady() &&
-           (!legacy_ui_ || Console.legacySession() == current) ? current : 0;
+    return enabled_ && (current & 1) && closed_ != current && Console.commandModeReady() ? current : 0;
 }
 
 CommandTransport::Session CdcCommandTransport::session() {
     const auto current = line.load();
     if (!enabled_ || !(current & 1) || closed_ == current || !Console) {
-        if (!legacy_ui_) discardInput();
+        discardInput();
         return 0;
     }
     if (currentSession() != current) return 0;
     if (opened_ != current) {
         // Start the new connection on an LF boundary.
         constexpr uint8_t newline = '\n';
-        if (opened_ && !legacy_ui_ && !Console.discardCommandOutput()) return 0;
+        if (opened_ && !Console.discardCommandOutput()) return 0;
         if (!Console.tryWriteCommand(current,&newline,1)) return 0;
         opened_ = current;
     }
@@ -260,11 +259,8 @@ bool CdcCommandTransport::sendJson(const void* context,
 void CdcCommandTransport::close(Session session) {
     if (!session || line.load() != session) return;
     closed_ = session;
-    if (legacy_ui_) Console.closeText(session);
-    else {
-        discardInput();
-        Console.discardCommandOutput();
-    }
+    discardInput();
+    Console.discardCommandOutput();
 }
 
 } // namespace geoputer

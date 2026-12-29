@@ -36,17 +36,19 @@ bool WifiApplication::beginMode(){
  // The result includes the service error screen if Wi-Fi could not start.
  apply(result.storage);
  data_.clock.phase=StartupPhase::Running;
+ cdc_.listen();
  dirty_=true;
  return true;
 }
 bool WifiApplication::publish(uint32_t processed,ActionResult status){Channels::UiRequest request{};request.kind=MessageKind::UpdateUiContent;request.data=data_;const auto sent_revision=data_.storage.revision;const auto sent_sd=data_.storage.sd.revision;request.processed=processed;request.result=status;Channels::Result result{};const bool ok=call(TaskId::UI,ui_.inbox(),request,result)&&result.status==OperationStatus::Ok;if(ok)dirty_=data_.storage.revision!=sent_revision||data_.storage.sd.revision!=sent_sd;return ok;}
 void WifiApplication::drain(){Channels::Event event{};while(events_.receive(event))handleEvent(event);}
 void WifiApplication::handleEvent(const Channels::Event& event){
+ if(cdc_.handleEvent(event))return;
  if(event.source==TaskId::UI)ui_changed_=true;
  else if(event.source==TaskId::Storage)apply(event.storage);
 }
 void WifiApplication::apply(const WifiState& state){if(!data_.storage.revision||newerRevision(state.revision,data_.storage.revision)){data_.storage=state;dirty_=true;}else if(newerRevision(state.sd.revision,data_.storage.sd.revision)){data_.storage.sd=state.sd;dirty_=true;}}
-void WifiApplication::serviceUi(bool clock_only){
+void WifiApplication::serviceUi(bool clock_only, TickType_t idle_wait){
  const bool handled=action_receipt_.process<Channels::Result>(ui_changed_,
   [this](Channels::Result& reply) {
    Channels::UiRequest get{};
@@ -60,7 +62,7 @@ void WifiApplication::serviceUi(bool clock_only){
   publish();
  }else{
   Channels::Event event{};
-  if(events_.receive(event,pdMS_TO_TICKS(50)))handleEvent(event);
+  if(events_.receive(event,idle_wait))handleEvent(event);
  }
 }
 ActionResult WifiApplication::executeAction(const WifiAction& action,bool clock_only){
@@ -108,6 +110,6 @@ void WifiApplication::saveScreenshot(){
 }
 void WifiApplication::runOnce(){drain();if(data_.storage.wifi.restart_ready){publish();tud_disconnect();vTaskDelay(pdMS_TO_TICKS(150));ESP.restart();return;}
  saveScreenshot();
- serviceUi(false);
+ serviceUi(false,cdc_.service(ui_.cdcExchange(),ui_.frameBuffer(),data_.storage.wifi.phase != WifiPhase::Stopping));
 }
 }

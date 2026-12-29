@@ -7,6 +7,7 @@
 #include "apps/usb/UsbUiModel.h"
 #include "task/ui/GpsUiModel.h"
 #include "task/storage/usb/UsbBlockIo.h"
+#include "task/storage/usb/tinyusb/MscBuffer.h"
 using namespace geoputer;
 namespace {
 void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
@@ -187,27 +188,27 @@ void exportUi() {
           "disconnected export starts without the disconnection confirmation");
 }
 void blocks() {
-    std::array<uint8_t,1536> disk{}, expected{}; uint8_t scratch[512]; unsigned reads=0,writes=0;
+    std::array<uint8_t,1536> disk{}, expected{}; unsigned reads=0,writes=0;
     for (unsigned n=0;n<disk.size();++n) disk[n]=static_cast<uint8_t>(n*31u);
     auto read=[&](uint8_t* p,uint32_t sector,uint32_t count){++reads;if(!count || sector>=3 || count>3-sector)return false;std::memcpy(p,disk.data()+sector*512,count*512);return true;};
     auto write=[&](const uint8_t* p,uint32_t sector,uint32_t count){++writes;if(!count || sector>=3 || count>3-sector)return false;std::memcpy(disk.data()+sector*512,p,count*512);return true;};
     std::array<uint8_t,1200> data{};
-    check(transferUsbBlocks(3,0,500,data.data(),800,false,read,write,scratch)==800 &&
+    check(transferUsbBlocks(3,0,500,data.data(),800,false,read,write)==800 &&
           !std::memcmp(data.data(),disk.data()+500,800), "cross-sector unaligned reads preserve byte order");
     expected=disk; std::fill(data.begin(),data.end(),0x5a);std::fill(expected.begin()+500,expected.begin()+1300,0x5a);
-    check(transferUsbBlocks(3,0,500,data.data(),800,true,read,write,scratch)==800 && disk==expected,
+    check(transferUsbBlocks(3,0,500,data.data(),800,true,read,write)==800 && disk==expected,
           "partial writes preserve neighboring sector bytes");
     reads=writes=0;
-    check(transferUsbBlocks(3,2,500,data.data(),20,true,read,write,scratch)==-1 && !reads && !writes,
+    check(transferUsbBlocks(3,2,500,data.data(),20,true,read,write)==-1 && !reads && !writes,
           "entire invalid write range is rejected before touching SD");
-    check(transferUsbBlocks(3,UINT32_MAX,UINT32_MAX,data.data(),512,false,read,write,scratch)==-1 && !reads,
+    check(transferUsbBlocks(3,UINT32_MAX,UINT32_MAX,data.data(),512,false,read,write)==-1 && !reads,
           "address arithmetic cannot wrap into the start of the card");
-    check(transferUsbBlocks(3,3,0,nullptr,0,false,read,write,scratch)==0, "empty I/O at the end is bounded");
-    check(transferUsbBlocks(3,0,0,data.data(),512,true,read,write,scratch)==512 && !reads && writes==1,
+    check(transferUsbBlocks(3,3,0,nullptr,0,false,read,write)==0, "empty I/O at the end is bounded");
+    check(transferUsbBlocks(3,0,0,data.data(),512,true,read,write)==512 && !reads && writes==1,
           "full-sector writes require no read-modify-write");
     auto failRead=[](uint8_t*,uint32_t,uint32_t){return false;}; auto failWrite=[](const uint8_t*,uint32_t,uint32_t){return false;};
-    check(transferUsbBlocks(3,0,0,data.data(),512,false,failRead,write,scratch)==-1, "read failures propagate");
-    check(transferUsbBlocks(3,0,0,data.data(),512,true,read,failWrite,scratch)==-1, "write failures propagate");
+    check(transferUsbBlocks(3,0,0,data.data(),512,false,failRead,write)==-1, "read failures propagate");
+    check(transferUsbBlocks(3,0,0,data.data(),512,true,read,failWrite)==-1, "write failures propagate");
     uint32_t random=91;
     for (unsigned n=0;n<1000;++n) {
         random=random*1664525u+1013904223u; const unsigned start=random%1536;
@@ -215,25 +216,27 @@ void blocks() {
         const bool writing=n%2;
         expected=disk;
         if (writing) { for(unsigned i=0;i<count;++i)data[i]=static_cast<uint8_t>(n+i);std::copy_n(data.begin(),count,expected.begin()+start); }
-        check(transferUsbBlocks(3,start/512,start%512,data.data(),count,writing,read,write,scratch)==static_cast<int32_t>(count), "random block transfer completes");
+        check(transferUsbBlocks(3,start/512,start%512,data.data(),count,writing,read,write)==static_cast<int32_t>(count), "random block transfer completes");
         check(writing?disk==expected:!std::memcmp(data.data(),expected.data()+start,count), "block transfers match the reference byte array");
     }
-    std::array<uint8_t,4096> bulkDisk{},bulkData{};
+    constexpr unsigned bulkSectors=GEOPUTER_MSC_BUFFER_BYTES/512;
+    static_assert(bulkSectors==24);
+    std::array<uint8_t,GEOPUTER_MSC_BUFFER_BYTES> bulkDisk{},bulkData{};
     unsigned bulkReads=0,bulkWrites=0;
     auto bulkRead=[&](uint8_t* p,uint32_t sector,uint32_t count){
-        ++bulkReads;check(sector==0 && count==8,"aligned read uses one eight-sector operation");
+        ++bulkReads;check(sector==0 && count==bulkSectors,"aligned read uses one 24-sector operation");
         std::memcpy(p,bulkDisk.data(),bulkDisk.size());return true;
     };
     auto bulkWrite=[&](const uint8_t* p,uint32_t sector,uint32_t count){
-        ++bulkWrites;check(sector==0 && count==8,"aligned write uses one eight-sector operation");
+        ++bulkWrites;check(sector==0 && count==bulkSectors,"aligned write uses one 24-sector operation");
         std::memcpy(bulkDisk.data(),p,bulkDisk.size());return true;
     };
     for(unsigned n=0;n<bulkData.size();++n)bulkData[n]=static_cast<uint8_t>(n*17u);
-    check(transferUsbBlocks(8,0,0,bulkData.data(),bulkData.size(),true,bulkRead,bulkWrite,scratch)==4096 &&
-          bulkDisk==bulkData && bulkReads==0 && bulkWrites==1,"4 KiB write uses the MSC buffer directly");
+    check(transferUsbBlocks(bulkSectors,0,0,bulkData.data(),bulkData.size(),true,bulkRead,bulkWrite)==GEOPUTER_MSC_BUFFER_BYTES &&
+          bulkDisk==bulkData && bulkReads==0 && bulkWrites==1,"12 KiB write uses the MSC buffer directly");
     bulkData.fill(0);
-    check(transferUsbBlocks(8,0,0,bulkData.data(),bulkData.size(),false,bulkRead,bulkWrite,scratch)==4096 &&
-          bulkDisk==bulkData && bulkReads==1 && bulkWrites==1,"4 KiB read uses the MSC buffer directly");
+    check(transferUsbBlocks(bulkSectors,0,0,bulkData.data(),bulkData.size(),false,bulkRead,bulkWrite)==GEOPUTER_MSC_BUFFER_BYTES &&
+          bulkDisk==bulkData && bulkReads==1 && bulkWrites==1,"12 KiB read uses the MSC buffer directly");
 }
 }
 void testUsbMode() { persistence(); ui(); exportUi(); blocks(); }

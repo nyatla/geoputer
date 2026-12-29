@@ -5,11 +5,25 @@
 #include <algorithm>
 
 namespace geoputer {
+// The sector buffer lives only on the partial I/O path. SD I/O is synchronous.
+template <typename Read, typename Write>
+[[gnu::noinline]] bool transferPartialUsbBlock(uint32_t sector, uint32_t offset, uint8_t* data,
+                                              uint32_t size, bool writing, Read& read, Write& write) {
+    alignas(4) uint8_t scratch[512];
+    if (!read(scratch, sector, 1)) return false;
+    if (!writing) {
+        std::memcpy(data, scratch + offset, size);
+        return true;
+    }
+    std::memcpy(scratch + offset, data, size);
+    return write(scratch, sector, 1);
+}
+
 // Caller owns the medium exclusively and serializes callbacks. Validate the
 // complete range before any writes; preserve neighboring bytes on partial I/O.
 template <typename Read, typename Write>
 int32_t transferUsbBlocks(uint32_t sectors, uint32_t lba, uint32_t offset, void* buffer, uint32_t size,
-                         bool writing, Read read, Write write, uint8_t (&scratch)[512]) {
+                         bool writing, Read read, Write write) {
     const uint64_t start = static_cast<uint64_t>(lba) * 512 + offset;
     const uint64_t capacity = static_cast<uint64_t>(sectors) * 512;
     if (size > INT32_MAX || start > capacity || size > capacity - start || (!buffer && size)) return -1;
@@ -29,13 +43,7 @@ int32_t transferUsbBlocks(uint32_t sectors, uint32_t lba, uint32_t offset, void*
             continue;
         }
         const auto count = std::min<uint32_t>(512 - within, size - done);
-        if (!read(scratch, sector, 1)) return -1;
-        if (writing) {
-            std::memcpy(scratch + within, data + done, count);
-            if (!write(scratch, sector, 1)) return -1;
-        } else {
-            std::memcpy(data + done, scratch + within, count);
-        }
+        if (!transferPartialUsbBlock(sector, within, data + done, count, writing, read, write)) return -1;
         done += count; position += count;
     }
     return static_cast<int32_t>(done);

@@ -63,7 +63,7 @@ void testDatasetFiles(const std::string& temporary,const std::string& map,const 
     {
         static StorageCodeImages images;StorageScreenResources screens(images.map.image());
         auto* address=images.map.image().data();images.point[0]=0x1234abcd;
-        screens.live_map.valid=screens.log_map.valid=true;
+        screens.map_session.valid=true;
         ReadFileSlots files;
         {
             StorageIndexLease lease(images.map,screens);check(bool(lease),"candidate can borrow the existing 96KiB");
@@ -85,8 +85,7 @@ void testDatasetFiles(const std::string& temporary,const std::string& map,const 
             borrowed.readInto(query,UiLanguage::Japanese,received);
             check(received.error==DatasetError::Missing && !lease.work()->inUse() && !files.inUse(),"missing candidate returns all borrowed resources");
         }
-        check(!images.map.indexing() && !screens.live_map.valid && !screens.log_map.valid && screens.live_map.pixels==address &&
-              screens.log_map.pixels==address && images.point[0]==0x1234abcd,
+        check(!images.map.indexing() && !screens.map_session.valid && screens.map_session.pixels==address && images.point[0]==0x1234abcd,
               "candidate borrowing invalidates retained maps, rebinds the raster and preserves the point cache");
     }
     fs::remove(dir/"en.giswordbook");request.action=DatasetAction::Detail;std::strcpy(request.language,"en");

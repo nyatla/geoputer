@@ -42,8 +42,8 @@ protected:
     void run() override;
 
 private:
-    void handle(const GpsRequest& request);
-    void sendReturn();
+    void handle(const GpsRequest& request, ReturnMessage& pending);
+    void sendReturn(ReturnMessage& pending);
     void notify();
     void startReceiver();
 
@@ -53,8 +53,6 @@ private:
     GpsClockSlot* clock_slot_ = nullptr;
     GpsSnapshotSlot* snapshot_slot_ = nullptr;
     GpsReceiver receiver_;
-    ReturnMessage pending_return_{};
-    bool has_return_ = false;
     bool ready_ = false;
     std::atomic<StartupGps> startup_rx_{StartupGps::Starting};
     uint32_t sequence_ = 0;

@@ -3,7 +3,7 @@
 #include "../../power/AudioPower.h"
 #include "../../hardware/SystemResources.h"
 #include "../../task/ui/KeyBindings.h"
-#include "../../task/ui/SerialUiTest.h"
+#include "../../task/ui/UiCdcExchange.h"
 
 #include <M5Unified.h>
 namespace geoputer {
@@ -16,10 +16,9 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
  PanelRenderer renderer(M5.Display);const bool ready=renderer.begin(task.frame_buffer_.data,sizeof(task.frame_buffer_.data));
  uint32_t held=0,repeat=0,battery_at=0;bool sampled=false,was_any=false,received_view=false;
  constexpr bool ble_ui=mode==BootMode::BleRemote;
- const bool capture_enabled=mode==BootMode::WifiManagement || mode==BootMode::BleRemote;
+ constexpr bool sd_capture=mode!=BootMode::UsbStorage;
  bool was_screenshot=false,capture_rendered=false,was_screen_off=false;
- SerialUiTest serial;
- [[maybe_unused]] uint32_t cdc_key=0;
+ uint32_t cdc_key=0;
  bool transfer_drawn=false, ignore_press=false;
  bool have_frame=false;
  auto& capture=task.frame_buffer_.screenshot;
@@ -38,7 +37,7 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
   bool screenshot=false,screen_off=false;
   for(const auto& pos:keyboard.keyList()){
    const auto value=keyboard.getKeyValue(pos).value_first;
-   if(capture_enabled && state.ctrl && value=='c'){screenshot=true;continue;}
+   if(sd_capture && state.ctrl && value=='c'){screenshot=true;continue;}
    switch(mapPhysicalKey(value,state.fn)){
     case UiKey::Escape: pressed|=1u<<0;break;
     case UiKey::Left: pressed|=1u<<1;break;
@@ -63,13 +62,11 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
   if constexpr(ble_ui) {
    transferring=task.cdc_exchange_.transferActive();
    task.model_.setTransferActive(transferring);
-   const auto key=task.cdc_exchange_.takeKey();
-   if(key.id) {
-    cdc_key=key.id;
-    serial_input={key.kind,key.key};
-   }
-  } else if constexpr(SerialUiTest::supports(mode)) {
-   serial_input=serial.poll(have_frame && capture_allowed());
+  }
+  const auto key=task.cdc_exchange_.takeKey();
+  if(key.id) {
+   cdc_key=key.id;
+   serial_input={key.kind,key.key};
   }
   const bool serial_key=serial_input.kind==SerialUiInput::Kind::Key;
   const bool serial_capture=serial_input.kind==SerialUiInput::Kind::Screenshot;
@@ -89,11 +86,11 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
    capture_rendered=false;
   }
   was_screen_off=screen_off;
-  if(!power_key && ((!ignore_press && screenshot && !was_screenshot) || serial_capture) && capture_rendered && capture_allowed())capture.request();
+  if(!power_key && sd_capture && ((!ignore_press && screenshot && !was_screenshot) || serial_capture) && capture_rendered && capture_allowed())capture.request();
   was_screenshot=screenshot;
   if(power_key || ignore_press)repeat=0;
   else if(task.model_.resultError()) {
-   if(any && !was_any && !(capture_enabled && state.ctrl))task.model_.key(UiKey::Other);
+   if(any && !was_any && !(sd_capture && state.ctrl))task.model_.key(UiKey::Other);
    repeat=0;
   } else {
    for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]) && !task.model_.resultError();++i)
@@ -120,26 +117,18 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
   task.notify();
   if(const auto* error=screenshotError(capture.takeResult(),task.model_.data().settings.language==UiLanguage::Japanese))
    task.model_.showScreenshotError(error);
-  bool frame_held=serial.holdingFrame();
-  if constexpr(ble_ui) frame_held=task.cdc_exchange_.grantFrame(have_frame && !transferring && !transfer_drawn);
+  const bool frame_held=task.cdc_exchange_.grantFrame(have_frame && !transferring && !transfer_drawn);
   const bool draw_allowed=transferring ? !transfer_drawn : (!task.model_.screenOff() || transfer_drawn);
   if(ready&&received_view&&draw_allowed&&!capture.pending()&&!frame_held&&task.model_.takeRedraw()){
    task.render(renderer,task.model_.data().clock.phase!=StartupPhase::Running?readStartupDisplay():StartupDisplay{});
    transfer_drawn=transferring;
    capture_rendered=!transferring && !task.model_.screenOff() && capture_allowed();
-   if constexpr(ble_ui) {
-    if(!have_frame && capture_rendered) task.cdc_exchange_.markReady();
-   }
+   if(!have_frame && capture_rendered) task.cdc_exchange_.markReady();
    have_frame |= capture_rendered;
   }
-  if constexpr(ble_ui) {
-   if(cdc_key && !task.model_.pending()) {
-    task.cdc_exchange_.completeKey(cdc_key);
-    cdc_key=0;
-   }
-  } else if constexpr(SerialUiTest::supports(mode)) {
-   serial.finish(now,have_frame ? task.frame_buffer_.data : nullptr,
-                 !serial.waitingForKey() || !task.model_.pending());
+  if(cdc_key && !task.model_.pending()) {
+   task.cdc_exchange_.completeKey(cdc_key);
+   cdc_key=0;
   }
   vTaskDelay(pdMS_TO_TICKS(10));
  }

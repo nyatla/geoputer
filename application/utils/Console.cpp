@@ -19,6 +19,19 @@ bool tx_source_pending = false; // Protected by Console's TX lock.
 constexpr uint16_t CdcTxFifoSize = CFG_TUD_CDC_TX_BUFSIZE;
 }
 
+class ConsolePort::TxGuard {
+public:
+    explicit TxGuard(decltype(ConsolePort::tx_lock) lock)
+        : lock_(lock && xSemaphoreTake(lock, 0) == pdTRUE ? lock : nullptr) {}
+    ~TxGuard() { if (lock_) xSemaphoreGive(lock_); }
+    explicit operator bool() const { return lock_ != nullptr; }
+    TxGuard(const TxGuard&) = delete;
+    TxGuard& operator=(const TxGuard&) = delete;
+
+private:
+    decltype(ConsolePort::tx_lock) lock_;
+};
+
 #ifdef ARDUINO_ARCH_ESP32
 void ConsolePort::begin(unsigned long baud) {
     static StaticSemaphore_t mutex_storage;
@@ -107,56 +120,53 @@ bool ConsolePort::TextWrite::finish() {
 }
 
 void ConsolePort::flushOutput(CdcOutput::Session session) {
-    if (!tx_lock || !tud_cdc_n_connected(itf) || xSemaphoreTake(tx_lock, 0) != pdTRUE) return;
-    if (CdcCommandTransport::connection() == session) tud_cdc_n_write_flush(itf);
-    xSemaphoreGive(tx_lock);
+    if (!tx_lock || !tud_cdc_n_connected(itf)) return;
+    const TxGuard guard(tx_lock);
+    if (guard && CdcCommandTransport::connection() == session) tud_cdc_n_write_flush(itf);
 }
 
 size_t ConsolePort::tryWriteCommand(CdcOutput::Session session, const uint8_t* bytes, size_t size, bool flush) {
-    if (!tx_lock || !tud_cdc_n_connected(itf) || xSemaphoreTake(tx_lock, 0) != pdTRUE) return 0;
-    const auto count = CdcCommandTransport::connection() == session
-        ? std::min<size_t>(size, tud_cdc_n_write_available(itf)) : 0;
+    if (!tx_lock || !tud_cdc_n_connected(itf)) return 0;
+    const TxGuard guard(tx_lock);
+    if (!guard || CdcCommandTransport::connection() != session) return 0;
+    const auto count = std::min<size_t>(size, tud_cdc_n_write_available(itf));
     const auto sent = count ? tud_cdc_n_write(itf,bytes,count) : 0;
     if (sent && flush) tud_cdc_n_write_flush(itf);
-    xSemaphoreGive(tx_lock);
     return sent;
 }
 
 size_t ConsolePort::tryWriteBlock(CdcOutput::Session session, const uint8_t* bytes, size_t size) {
-    if (!size || !tx_lock || !tud_cdc_n_connected(itf) || xSemaphoreTake(tx_lock, 0) != pdTRUE) return 0;
-    size_t sent = 0;
-    if (CdcCommandTransport::connection() == session) {
-        if (tud_cdc_n_write_available(itf) < CdcTxFifoSize) {
-            tud_cdc_n_write_flush(itf); // Earlier stream bytes must go first.
-        } else if (usbd_edpt_claim(0, CdcInEndpoint)) {
-            const auto count = std::min(size,CdcBlockBytes);
-            // The IN controller reads from this source buffer until the request completes.
-            if (usbd_edpt_xfer(0,CdcInEndpoint,const_cast<uint8_t*>(bytes),count)) {
-                tx_source_pending = true;
-                sent = count;
-            }
-        }
+    if (!size || !tx_lock || !tud_cdc_n_connected(itf)) return 0;
+    const TxGuard guard(tx_lock);
+    if (!guard || CdcCommandTransport::connection() != session) return 0;
+    if (tud_cdc_n_write_available(itf) < CdcTxFifoSize) {
+        tud_cdc_n_write_flush(itf); // Earlier stream bytes must go first.
+        return 0;
     }
-    xSemaphoreGive(tx_lock);
-    return sent;
+    if (!usbd_edpt_claim(0, CdcInEndpoint)) return 0;
+    const auto count = std::min(size,CdcBlockBytes);
+    // The IN controller reads from this source buffer until the request completes.
+    if (!usbd_edpt_xfer(0,CdcInEndpoint,const_cast<uint8_t*>(bytes),count)) return 0;
+    tx_source_pending = true;
+    return count;
 }
 
 bool ConsolePort::txSourcePending() {
     if (!tx_lock) return false;
-    if (xSemaphoreTake(tx_lock, 0) != pdTRUE) return true;
+    const TxGuard guard(tx_lock);
+    if (!guard) return true;
     // TinyUSB can clear its endpoint flags on unmount before the hardware is reset.
     // Wait for a configured bus and an idle endpoint, even if DTR has gone low.
     if (tx_source_pending && tud_mounted() && usbd_edpt_claim(0,CdcInEndpoint)) {
         if (tud_mounted()) tx_source_pending = false;
         usbd_edpt_release(0,CdcInEndpoint);
     }
-    const bool pending = tx_source_pending;
-    xSemaphoreGive(tx_lock);
-    return pending;
+    return tx_source_pending;
 }
 
 uint16_t ConsolePort::pendingCommandOutput(CdcOutput::Session session) {
-    if (!tx_lock || xSemaphoreTake(tx_lock, 0) != pdTRUE) return UINT16_MAX;
+    const TxGuard guard(tx_lock);
+    if (!guard) return UINT16_MAX;
     uint16_t pending = CdcTxFifoSize + 1;
     if (CdcCommandTransport::connection() == session && tud_cdc_n_connected(itf)) {
         const auto queued = CdcTxFifoSize - tud_cdc_n_write_available(itf);
@@ -168,25 +178,14 @@ uint16_t ConsolePort::pendingCommandOutput(CdcOutput::Session session) {
         }
         if (queued) tud_cdc_n_write_flush(itf);
     }
-    xSemaphoreGive(tx_lock);
     return pending;
 }
 
 bool ConsolePort::discardCommandOutput() {
-    if (!tx_lock || xSemaphoreTake(tx_lock, 0) != pdTRUE) return false;
+    const TxGuard guard(tx_lock);
+    if (!guard) return false;
     tud_cdc_n_write_clear(itf);
-    xSemaphoreGive(tx_lock);
     return true;
 }
 
-size_t ConsolePort::tryWriteLine(CdcOutput::Session session, const char* line, size_t size) {
-    if (!tx_lock || !tud_cdc_n_connected(itf) || xSemaphoreTake(tx_lock, 0) != pdTRUE) return 0;
-    size_t written = 0;
-    if (legacySession() == session && tud_cdc_n_write_available(itf) >= size) {
-        written = tud_cdc_n_write(itf, line, size);
-        if (written) tud_cdc_n_write_flush(itf);
-    }
-    xSemaphoreGive(tx_lock);
-    return written;
-}
 }

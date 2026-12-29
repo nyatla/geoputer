@@ -64,11 +64,10 @@ LogError GpsStorageTask::tryAppendLog(const LogCommand& command, LogSnapshot& sn
 
 void GpsStorageTask::closeCard() {
     SdAccessScope access(this);
-    cdc_reader_.reset();
-    closeCdcUpload();
+    assert(!cdc_file_loan_);
     if(auto* map=work().activeMap())map->release(map->info().request);
     {
-        gpsState().screen_resources_.clearMaps();gpsState().place_lookup_.close();
+        gpsState().screen_resources_.map_session.clear();gpsState().place_lookup_.close();
     }
     if (drive_ == 0xFF) return;
     unmountStorageCard(drive_);
@@ -161,7 +160,7 @@ bool GpsStorageTask::formatCard() {
 void GpsStorageTask::configureDataset() {
 
     state_.selected_dataset = gpsState().selected_dataset_.id;
-    gpsState().screen_resources_.clearMaps();
+    gpsState().screen_resources_.map_session.clear();
     gpsState().place_lookup_.configure(gpsState().selected_dataset_.id.view(),
                             state_.settings.wordbook_language);
 }
@@ -208,7 +207,7 @@ bool GpsStorageTask::saveSettings(const Settings& value,const DatasetId* id) {
     state_.dataset_failure.save_failed = false;
     if (selection_changed) {
         gpsState().place_lookup_.configure(selected.view(),value.wordbook_language);
-        gpsState().screen_resources_.clearMaps();
+        gpsState().screen_resources_.map_session.clear();
     }
     state_.settings_state = SettingsState::Saved;
     state_.nvs_error = 0;
@@ -244,7 +243,8 @@ void GpsStorageTask::handle(const StorageRequest& request) {
         completion.kind = MessageKind::CdcFileChunkReady;
         completion.source = TaskId::Storage;
         completion.request_id = request.request_id;
-        completion.payload.cdc_chunk = continueCdcFile(request.payload.cdc_refill);
+        completion.payload.cdc_chunk = request.request_id == cdc_file_loan_
+            ? continueCdcFile(request.payload.cdc_refill) : CdcFileChunkResult{0,CdcFileError::Cancelled};
         return;
     }
     if (!card_activated_.load(std::memory_order_acquire) && !allowedBeforeCardActivation(request.kind)) {
@@ -260,61 +260,14 @@ void GpsStorageTask::handle(const StorageRequest& request) {
     auto& pending_return = replies_.beginReturn();
     prepareSyncReturn(pending_return, TaskId::Storage, request, ++sequence_);
     auto& result = pending_return.payload.result;
-    if (request.kind == MessageKind::ReadCdcDataset) {
-        result.cdc_file = readCdcDataset(request.payload.cdc_session);
-        result.status = OperationStatus::Ok;
-        return;
-    }
-    if (request.kind == MessageKind::ReadCdcDetail) {
-        result.cdc_file = readCdcDetail(request.payload.cdc_detail);
-        result.status = OperationStatus::Ok;
-        return;
-    }
-    if (request.kind == MessageKind::ReadCdcFile) {
-        result.cdc_file = readCdcFile(request.payload.cdc_file);
-        result.status = OperationStatus::Ok;
-        return;
-    }
-    if (request.kind == MessageKind::BeginCdcUpload) {
-        result.cdc_file = beginCdcUpload(request.payload.cdc_upload);
-        result.status = OperationStatus::Ok;
-        return;
-    }
-    if (request.kind == MessageKind::WriteCdcUpload) {
-        result.cdc_file = {nullptr,writeCdcUpload(request.payload.cdc_upload_piece)};
-        result.status = OperationStatus::Ok;
-        return;
-    }
-    if (request.kind == MessageKind::AbortCdcUpload) {
-        auto error = CdcFileError::Cancelled;
-        if (CdcCommandTransport::connection() == request.payload.cdc_session)
-            error = closeCdcUpload() ? CdcFileError::None : CdcFileError::Io;
-        result.cdc_file = {nullptr,error};
-        result.status = OperationStatus::Ok;
-        return;
-    }
-    if (request.kind == MessageKind::MutateCdcFile) {
-        result.cdc_file = {nullptr,mutateCdcFile(request.payload.cdc_mutation)};
-        result.status = OperationStatus::Ok;
-        return;
-    }
-    if (request.kind == MessageKind::ReleaseCdcFile) {
-        closeCdcUpload();
-        if (cdc_reader_) {
-            SdAccessScope access(this);
-            cdc_reader_.reset();
-        }
-        gpsState().screen_resources_.endFile(gpsState().code_images_.map);
-        result.status = OperationStatus::Ok;
-        return;
-    }
+    if (handleCdcFile(request,result)) return;
     if(request.kind==MessageKind::RequestMap) {
         if(initialized_ && gpsState().code_images_.map.available() && !hasJob() &&
            !replies_.completionPending() && !has_read_ && !work().mapBusy()) {
             const auto& command=request.payload.map;
             gpsState().screen_resources_.selectMap(command.session);
             auto* map=work().forMap();
-            if(map && map->start(command,gpsState().screen_resources_.session(command.session))) {
+            if(map && map->start(command,gpsState().screen_resources_.map_session)) {
                 if(state_.card_state!=CardState::Mounted)map->fail(map::Error::NoCard);
                 else if(!state_.settings.dataset)map->fail(map::Error::NoDataset);
                 else if(command.dataset_generation!=gpsState().place_lookup_.datasetInfo().generation)map->fail(map::Error::Stale);
@@ -457,7 +410,7 @@ void GpsStorageTask::handle(const StorageRequest& request) {
                                   (command.operation == StorageOperation::Remount || command.operation == StorageOperation::Unmount ||
                                    ((command.operation == StorageOperation::Format || command.operation == StorageOperation::PrepareDirectories ||
                                      command.operation == StorageOperation::PrepareRestart) && command.confirmed));
-        if ((saving && nvs_ready_) || (sd_operation && !has_read_ && !cdc_writer_ && !gpsState().log_.writer().hasRetainedSession())) {
+        if ((saving && nvs_ready_) || (sd_operation && !has_read_ && !cdc_file_loan_ && !gpsState().log_.writer().hasRetainedSession())) {
             job_ = command; job_request_id_ = request.request_id;
             job_kind_ = JobKind::Operation;
             state_.busy = true; state_.operation = command.operation;
@@ -771,7 +724,12 @@ void GpsStorageTask::publishJobCompletion(StorageReadKind kind,bool ok,const Pla
     result.read_kind = kind;
     // Readers/bindings have ended. Completion publishes ownership and metadata;
     // the text remains exclusively in the UI loan until App commits or discards.
-    if (place) result.place = *place;
+    if (kind == StorageReadKind::Place)
+        result.place_loan = place->request.buffer.id;
+    else if (kind == StorageReadKind::Dataset)
+        new (&result.dataset_check) DatasetCheckResult{place->state,place->dataset};
+    else if (kind == StorageReadKind::Settings)
+        result.settings_read = place->state;
 
     job_kind_ = JobKind::None;
     if (kind == StorageReadKind::None || kind == StorageReadKind::Settings) {
@@ -1135,7 +1093,7 @@ void GpsStorageTask::stepMap() {
         const auto started=config::DetailedDiagnostics ? taskTimeMs() : 0;
         reportMapHeap("read-begin",request.token);
         map->loaded(readBoundaryMap(gpsState().selected_dataset_,request,drive_,this,
-            std::move(gpsState().screen_resources_.session(request.session)),map->readBuffer(),map->readFile()));
+            std::move(gpsState().screen_resources_.map_session),map->readBuffer(),map->readFile()));
         if constexpr (config::DetailedDiagnostics) writeCdcDiagnostic([&](ConsoleText& text) {
             text.append("[MAP] read token=");
             text.append(static_cast<unsigned long>(request.token));
@@ -1151,7 +1109,7 @@ void GpsStorageTask::stepMap() {
         const bool was_complete=map->complete();
         map->step();
         if(!was_complete && map->complete())reportMapHeap("render-done-retained",map->info().request.token,
-            gpsState().screen_resources_.session(map->info().request.session).bytes());
+            gpsState().screen_resources_.map_session.bytes());
     }
     if(map->notificationPending()) {
         AppNotification event{};event.kind=MessageKind::MapCompleted;event.source=TaskId::Storage;

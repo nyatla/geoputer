@@ -1,6 +1,7 @@
 #pragma once
 #include "WifiUiTask.h"
 #include "WifiStorageTask.h"
+#include "../common/PanelCdc.h"
 #include "../common/ModeClockGate.h"
 #include "../common/PanelActionReceipt.h"
 namespace geoputer {
@@ -20,10 +21,11 @@ private:
  void handleEvent(const Channels::Event& event);
  void apply(const WifiState& state);
  bool publish(uint32_t processed=0,ActionResult result=ActionResult::None);
- void serviceUi(bool clock_only);
+ void serviceUi(bool clock_only, TickType_t idle_wait=pdMS_TO_TICKS(50));
  ActionResult executeAction(const WifiAction& action, bool clock_only);
  Channels::Events events_;Channels::Results results_;Channels::Sync sync_;
  WifiUiTask ui_;WifiStorageTask storage_;WifiUiData data_{};
+ PanelCdc<Channels::Event> cdc_{BootMode::WifiManagement,events_};
  ModeClockGate clock_;
  bool storage_started_=false;
  bool ui_changed_=false,dirty_=false;

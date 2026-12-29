@@ -14,13 +14,11 @@ public:
         static CdcCommandTransport transport;
         return transport;
     }
-    void enableDiagnostics(bool legacy_ui) {
+    void enableDiagnostics() {
         diagnostics_ = true;
-        legacy_ui_ = legacy_ui;
         enable();
     }
     bool diagnosticsEnabled() const { return diagnostics_; }
-    bool legacyUi() const { return legacy_ui_; }
     static Session connection();
     static void setActivityHandler(void (*handler)(void*), void* context);
     static void setTxWake(bool enabled);
@@ -64,7 +62,6 @@ private:
     bool sendDebug(const void* context, void (*emit)(const void*, CommandJsonWriter&));
     bool sendJson(const void* context, void (*emit)(const void*, CommandJsonWriter&), bool wait);
     bool diagnostics_ = false;
-    bool legacy_ui_ = false;
     bool commands_started_ = false;
     std::atomic<Session> closed_{0};
     std::atomic<bool> enabled_{false};

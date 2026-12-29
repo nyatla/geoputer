@@ -27,7 +27,7 @@ with TemporaryDirectory(prefix="geoputer-cdc-") as directory:
 
     console_test = Path(directory) / "console"
     sources = ["tests/cdc_console_tests.cpp", "application/utils/Console.cpp",
-               "application/utils/CdcCommandTransport.cpp", "application/task/ui/SerialUiTest.cpp",
+               "application/utils/CdcCommandTransport.cpp",
                "application/utils/ConsoleText.cpp", "application/utils/CdcDiagnostic.cpp",
                "application/task/ui/UiCommands.cpp", "application/apps/ble/NusRequestParser.cpp",
                "application/Settings.cpp"]
@@ -72,4 +72,4 @@ with TemporaryDirectory(prefix="geoputer-cdc-") as directory:
     legacy.seek(0)
     assert ui_serial.read_frame(legacy)[-1] == pixels
 
-print("PASS: Python decodes CDC binary and Wi-Fi text frames, skipping debug Notify")
+print("PASS: Python decodes CDC binary and legacy text frames, skipping debug Notify")

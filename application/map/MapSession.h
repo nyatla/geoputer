@@ -7,8 +7,7 @@
 namespace geoputer::map {
 using CodeImageBuffer=std::array<RegionCode,config::MapViewCodeMaxBytes/sizeof(RegionCode)>;
 static_assert(config::MapViewCodeMaxBytes%sizeof(RegionCode)==0,"Whole region codes");
-// Metadata borrows Storage's one fixed map array. Live and Log keep independent
-// identities, but selectMap invalidates the other before either writes pixels.
+// Metadata borrows Storage's one fixed map array. The request identifies its current owner.
 struct MapSession {
     FrameInfo info{};
     ViewportPlan plan{};

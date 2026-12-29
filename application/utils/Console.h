@@ -29,9 +29,9 @@ public:
     void flushOutput(CdcOutput::Session session);
     uint16_t pendingCommandOutput(CdcOutput::Session session);
     bool discardCommandOutput();
-    size_t tryWriteLine(CdcOutput::Session session, const char* line, size_t size);
 
 private:
+    class TxGuard;
     CdcOutput::Session textSession() const;
 
     class TextWrite {

@@ -46,7 +46,7 @@ struct StorageCommand {
     bool confirmed;
 };
 
-// Text and diagnostic strings stay in the borrowed UI result, never the queue.
+// Local values copied before the borrowed UI result is returned.
 struct PlaceCompletion {
     PlaceRequest request;
     PlaceState state;
@@ -57,12 +57,24 @@ inline PlaceCompletion placeCompletion(const PlaceResult& result) {
     return {result.request,result.state,result.region_code,result.dataset};
 }
 
+struct DatasetCheckResult {
+    PlaceState state;
+    DatasetInfo info;
+};
+
 struct StorageCompletion {
     uint32_t request_id;
     uint32_t operation_id;
     StorageSnapshot snapshot;
     StorageReadKind read_kind;
-    union { PlaceCompletion place; const LogReadReply* logs; DatasetCompletion dataset; ExportSnapshot export_job; };
+    union {
+        uint32_t place_loan;
+        DatasetCheckResult dataset_check;
+        PlaceState settings_read;
+        const LogReadReply* logs;
+        DatasetCompletion dataset;
+        ExportSnapshot export_job;
+    };
 };
 
 

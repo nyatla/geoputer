@@ -256,7 +256,8 @@ bool GpsApplication::setScreen(ScreenId target, uint32_t action_id, ActionResult
 
 void GpsApplication::handleNotification(const AppNotification& event) {
     if (event.source == TaskId::Storage && event.kind == MessageKind::CdcFileChunkReady) {
-        cdc_commands_.completeFileChunk(event.payload.cdc_chunk);
+        if (event.request_id == cdc_file_loan_ && cdc_file_loan_)
+            cdc_commands_.completeFileChunk(event.payload.cdc_chunk);
         return;
     }
     if (event.kind == MessageKind::CdcActivity) {
@@ -336,19 +337,19 @@ void GpsApplication::handleNotification(const AppNotification& event) {
         if (completed.read_kind == StorageReadKind::Dataset) {
             if (completed.request_id != gpsState().dataset_check_waiting_) return;
             gpsState().dataset_check_waiting_ = 0;
-            if(completed.place.state==PlaceState::Waiting) {
+            if(completed.dataset_check.state==PlaceState::Waiting) {
                 if(screen_==ScreenId::Boot && gpsState().boot_stage_==BootStage::WaitDataset)gpsState().boot_stage_=BootStage::NeedDataset;
                 else gpsState().dataset_check_needed_=true;
                 return;
             }
-            if (applyDatasetInfo(data_.dataset, completed.place.dataset)) refreshPlace();
+            if (applyDatasetInfo(data_.dataset, completed.dataset_check.info)) refreshPlace();
             if (screen_ == ScreenId::Boot && gpsState().boot_stage_ == BootStage::WaitDataset && completed.request_id == BootDatasetRequest) {
-                data_.boot.dataset(completed.place.state); gpsState().boot_stage_ = BootStage::Complete; bootChanged();
+                data_.boot.dataset(completed.dataset_check.state); gpsState().boot_stage_ = BootStage::Complete; bootChanged();
             }
             return;
         }
         if (completed.read_kind == StorageReadKind::Settings && gpsState().boot_stage_ == BootStage::WaitSettings && completed.request_id == BootSettingsRequest) {
-            if(event.kind==MessageKind::ReadFailed && completed.place.state==PlaceState::Waiting) {
+            if(event.kind==MessageKind::ReadFailed && completed.settings_read==PlaceState::Waiting) {
                 gpsState().boot_stage_=BootStage::NeedSettings;
             } else {
                 data_.boot.settings(completed.snapshot.settings_state);
@@ -362,7 +363,7 @@ void GpsApplication::handleNotification(const AppNotification& event) {
             // synchronous call is waiting. UI commands run later in processPlace.
             auto& state=gpsState();
             if(state.place_queued_ && completed.request_id==state.place_request_.token &&
-               samePlaceRequest(state.place_request_,completed.place.request)) {
+               completed.place_loan==state.place_request_.buffer.id) {
                 state.place_completion_ready_=true;
             }
             return;
@@ -1297,7 +1298,7 @@ void GpsApplication::runOnce() {
         // A refill still due after serviceCdc means the Storage mailbox was occupied.
         if (cdc_wait > 1 && cdc_commands_.canPrepareFileRefill(CdcCommandTransport::system())) cdc_wait = 1;
         if (wait == portMAX_DELAY || wait > cdc_wait) wait = cdc_wait;
-    } else if (((cdc_file_borrowed_ && !cdc_commands_.holdingFile()) || CdcCommandTransport::system().inputPending()) &&
+    } else if ((cdcFileReleasePending() || CdcCommandTransport::system().inputPending()) &&
                (wait == portMAX_DELAY || wait > pdMS_TO_TICKS(10))) {
         wait = pdMS_TO_TICKS(10);
     }

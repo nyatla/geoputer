@@ -47,7 +47,7 @@ public:
     uint32_t fileRxWait(uint32_t now) const { return commands_.fileRxWait(now); }
     bool sending() const { return commands_.sending(); }
     bool canPrepareFileRefill(CommandTransport& transport) const { return commands_.canPrepareFileRefill(transport); }
-    CdcFileRefill prepareFileRefill() { return commands_.prepareFileRefill(); }
+    CdcFileRefill prepareFileRefill(CommandTransport& transport) { return commands_.prepareFileRefill(transport); }
     void fileRefillQueued() { commands_.fileRefillQueued(); }
     void completeFileChunk(CdcFileChunkResult result) { commands_.completeFileChunk(result); }
     bool holdingFile() const { return commands_.holdingFile(); }

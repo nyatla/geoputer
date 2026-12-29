@@ -31,6 +31,7 @@ private:
     [[gnu::noinline]] void saveScreenshot();
     static void wakeForCdc(void* context);
     void serviceCdc(uint32_t now);
+    bool cdcFileReleasePending() const { return cdc_file_loan_ && !cdc_commands_.holdingFile(); }
     void processAlarm();
     void completeAlarmSample(const PlaceRequest&,PlaceState,const alarm::Observation&);
     bool alarmAvailable()const;
@@ -114,7 +115,7 @@ private:
     uint64_t log_reference_started_ = UINT64_MAX;
     uint32_t log_reference_session_ = 0;
     std::atomic<bool> cdc_wake_pending_{false};
-    bool cdc_file_borrowed_ = false;
+    uint32_t cdc_file_loan_ = 0; // Initial Storage request ID, retained until Storage accepts the return.
     GpsStorageTask storage_;
     ScreenId screen_ = ScreenId::LivePlace;
     uint32_t generation_ = 0;

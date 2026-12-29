@@ -1,6 +1,7 @@
 #include <HardwareSerial.h>
 #include "ApplicationRuntime.h"
 #include "support/ConsoleStub.h"
+#include "support/CdcTransportStub.h"
 #include <cstdio>
 #include <stdexcept>
 using namespace geoputer;
@@ -104,8 +105,7 @@ int main() {
         check(reinterpret_cast<uintptr_t>(&gps) > reinterpret_cast<uintptr_t>(&app.storage_.state_),
               "Storage observer state outlives reader/writer resources during destruction");
         check(&gps.selected_dataset_ == &gps.place_lookup_.selected_, "lookup borrows Storage's selected dataset");
-        check(gps.screen_resources_.live_map.pixels == gps.code_images_.map.image().data() &&
-              gps.screen_resources_.log_map.pixels == gps.code_images_.map.image().data(),
+        check(gps.screen_resources_.map_session.pixels == gps.code_images_.map.image().data(),
               "map sessions use a stable GPS raster");
         check(&app.storage_.work() == &gps.screen_resources_.work, "Reader workspace remains Storage-owned");
         check(&app.ui_.notifications_ == &app.notifications_ && app.gps_.notifications_ == &app.notifications_,

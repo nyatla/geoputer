@@ -3,6 +3,7 @@
 #include "LogReplay.h"
 #include "task/storage/dataset/DatasetReadMemory.h"
 #include "support/ConsoleStub.h"
+#include "support/CdcTransportStub.h"
 #include "task/storage/log/LogFormat.h"
 #include "task/storage/ScreenshotFile.h"
 #include "task/ui/KeyBindings.h"
@@ -35,7 +36,8 @@ CdcFileReply cdc_file_reply{};
 AppNotification pending_cdc_chunk{};
 std::string cdc_upload_body;
 bool cdc_upload_committed = false;
-bool cdc_file_pinned=false, cdc_stalled=false;
+uint32_t cdc_file_loan = 0;
+bool cdc_stalled=false;
 ActionResult last_ui_result=ActionResult::None;
 unsigned ui_updates = 0;
 void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
@@ -43,7 +45,7 @@ void route(QueueHandle_t queue) {
     ReturnMessage reply{};
     if(queue==app->gps_.inbox().handle_) {
         GpsRequest command{};app->gps_.inbox().receive(command);calls.push_back(command.kind);
-        app->gps_.handle(command);app->gps_.sendReturn();return;
+        app->gps_.handle(command,reply);app->gps_.sendReturn(reply);return;
     }
     if(queue==app->ui_.inbox().handle_) {
         UiRequest command{};app->ui_.inbox().receive(command);
@@ -113,10 +115,10 @@ void route(QueueHandle_t queue) {
         prepareSyncReturn(reply,TaskId::Storage,command,1);auto& result=reply.payload.result;
         if (command.kind == MessageKind::ReadCdcDetail) {
             const auto& detail = command.payload.cdc_detail;
-            check(!cdc_file_pinned && detail.session == cdc_session && detail.kind == CdcDetail::LogInfo &&
+            check(!cdc_file_loan && detail.session == cdc_session && detail.kind == CdcDetail::LogInfo &&
                   detail.input == "/geoputer/logs/record.gps.dat" && detail.version == 0x123abcd,
                   "App sends the CDC log path and file version to Storage");
-            cdc_file_pinned = true;
+            cdc_file_loan = command.request_id;
             cdc_file_reply = CdcFileReply{};
             cdc_file_reply.log_info = {1760000000000ULL,150,1};
             result.cdc_file = {&cdc_file_reply,CdcFileError::None};
@@ -125,8 +127,8 @@ void route(QueueHandle_t queue) {
             return;
         }
         if (command.kind == MessageKind::ReadCdcDataset) {
-            check(!cdc_file_pinned && command.payload.cdc_session == cdc_session,"geo.dataset borrows one Storage result");
-            cdc_file_pinned = true;
+            check(!cdc_file_loan && command.payload.cdc_session == cdc_session,"geo.dataset borrows one Storage result");
+            cdc_file_loan = command.request_id;
             new (&cdc_file_reply.dataset) CdcDatasetReply{};
             auto& dataset = cdc_file_reply.dataset;
             dataset.id.assign("test-map");
@@ -143,12 +145,12 @@ void route(QueueHandle_t queue) {
         if (command.kind == MessageKind::MutateCdcFile || command.kind == MessageKind::AbortCdcUpload) {
             if (command.kind == MessageKind::MutateCdcFile) {
                 const auto& mutation = command.payload.cdc_mutation;
-                check(!cdc_file_pinned && mutation.session == cdc_session && mutation.change == DatasetFileChange::Move &&
+                check(!cdc_file_loan && mutation.session == cdc_session && mutation.change == DatasetFileChange::Move &&
                       mutation.path == "/geoputer/dataset/staging/source.bin" &&
                       mutation.target == "/geoputer/dataset/staging/dest.bin","App sends move paths to Storage");
             } else {
-                check(cdc_file_pinned && command.payload.cdc_session == cdc_session &&
-                      !cdc_upload_committed && cdc_upload_body.size() == CdcFileRange,
+                check(cdc_file_loan && command.payload.cdc_upload_cancel.loan == cdc_file_loan &&
+                      command.payload.cdc_upload_cancel.session == cdc_session && !cdc_upload_committed && cdc_upload_body.size() == CdcFileRange,
                       "App aborts the staged upload before returning its Storage loan");
                 cdc_upload_body.clear();
             }
@@ -160,16 +162,16 @@ void route(QueueHandle_t queue) {
         if (command.kind == MessageKind::BeginCdcUpload || command.kind == MessageKind::WriteCdcUpload) {
             if (command.kind == MessageKind::BeginCdcUpload) {
                 const auto upload = command.payload.cdc_upload;
-                check(!cdc_file_pinned && upload.session == cdc_session && upload.total == 4099 &&
+                check(!cdc_file_loan && upload.session == cdc_session && upload.total == 4099 &&
                       upload.path == "/geoputer/dataset/staging/from-cdc.bin","App passes the upload destination and size");
-                cdc_file_pinned = true;
+                cdc_file_loan = command.request_id;
                 cdc_upload_body.clear();
                 cdc_upload_committed = false;
                 cdc_file_reply = CdcFileReply{};
                 result.cdc_file = {&cdc_file_reply,CdcFileError::None};
             } else {
                 const auto piece = command.payload.cdc_upload_piece;
-                check(cdc_file_pinned && piece.session == cdc_session && piece.size <= CdcFileRange,
+                check(cdc_file_loan && piece.loan == cdc_file_loan && piece.session == cdc_session && piece.size <= CdcFileRange,
                       "one SD write uses the borrowed upload buffer");
                 cdc_upload_body.append(reinterpret_cast<const char*>(cdc_file_reply.data.bytes),piece.size);
                 if (piece.final) {
@@ -185,11 +187,11 @@ void route(QueueHandle_t queue) {
         if (command.kind == MessageKind::ReadCdcFile || command.kind == MessageKind::ContinueCdcFile ||
             command.kind == MessageKind::ReleaseCdcFile) {
             if (command.kind == MessageKind::ReadCdcFile) {
-                check(!cdc_file_pinned && !command.payload.cdc_file.list &&
+                check(!cdc_file_loan && !command.payload.cdc_file.list &&
                       command.payload.cdc_file.path == "/geoputer/logs/sample.gps.dat" &&
                       command.payload.cdc_file.offset == 0,
                       "App submits the CDC read to Storage");
-                cdc_file_pinned = true;
+                cdc_file_loan = command.request_id;
                 cdc_file_reply = CdcFileReply{};
                 const auto length = command.payload.cdc_file.length;
                 check(length == 64 || length == CdcFileRange + 5,"CDC sends the requested range to Storage");
@@ -201,7 +203,7 @@ void route(QueueHandle_t queue) {
                 result.cdc_file = {&cdc_file_reply,CdcFileError::None};
             } else if (command.kind == MessageKind::ContinueCdcFile) {
                 const auto refill = command.payload.cdc_refill;
-                check(cdc_file_pinned && refill.session == cdc_session &&
+                check(cdc_file_loan && command.request_id == cdc_file_loan && refill.session == cdc_session &&
                       refill.offset > 0 && refill.offset <= CdcFileBufferBytes - CdcFileRange,
                       "refill appends to untransmitted data in the same CDC loan");
                 check(!pending_cdc_chunk.request_id,"only one CDC refill can be pending");
@@ -212,8 +214,10 @@ void route(QueueHandle_t queue) {
                 pending_cdc_chunk.payload.cdc_chunk = {5,CdcFileError::None};
                 return;
             } else {
-                check(cdc_file_pinned,"App returns exactly one Storage loan");
-                cdc_file_pinned = false;
+                check(cdc_file_loan && cdc_file_loan == command.payload.cdc_loan,
+                      "App returns exactly the loan it received");
+                cdc_file_loan = 0;
+                result.cdc_file = {nullptr,CdcFileError::None};
             }
             result.status = OperationStatus::Ok;
             check(app->results_.send(reply),"CDC file Storage return");
@@ -468,7 +472,7 @@ int main(){
         auto& output=*placeResultMemory(query.payload.place_request);
         output={};output.request=query.payload.place_request;output.state=result;
         output.dataset=app->data_.dataset;output.region_code=42;std::strcpy(output.lines[0],name);
-        reply.place=placeCompletion(output);
+        reply.place_loan=output.request.buffer.id;
         if(hidden)app->mode_=DisplayMode::Background;
         app->handleNotification(event);
         check(app->gpsState().place_flow_.pending(),"notification handler must defer UI sync until the main loop");
@@ -538,7 +542,12 @@ int main(){
     AppNotification finished{};finished.source=TaskId::Storage;finished.kind=MessageKind::ReadCompleted;
     auto& completion=finished.payload.storage_completion;completion.request_id=departing.request_id;
     completion.read_kind=StorageReadKind::Place;completion.snapshot=app->data_.storage;completion.snapshot.settings=app->data_.settings;
-    completion.place.request=departing.payload.place_request;
+    completion.place_loan=departing.payload.place_request.buffer.id;
+    auto other_loan = finished;
+    ++other_loan.payload.storage_completion.place_loan;
+    app->handleNotification(other_loan);
+    check(!app->gpsState().place_completion_ready_ && app->ui_.model_.mapFrame().leased(),
+          "a place completion for the same request with a different loan ID cannot release the back image");
     app->handleNotification(finished);check(app->gpsState().place_flow_.pending(),"late notification only stages completion");
     reject_place_return=true;app->processPlace();check(app->gpsState().place_request_.token,"stale result return can be retried");
     app->processPlace();check(!app->gpsState().place_request_.token && !app->gpsState().place_flow_.pending() &&
@@ -622,7 +631,7 @@ int main(){
     const auto selected=app->data_.settings.dataset;app->gpsState().dataset_check_waiting_=123;
     AppNotification busy{};busy.source=TaskId::Storage;busy.kind=MessageKind::ReadCompleted;
     auto& blocked=busy.payload.storage_completion;blocked.read_kind=StorageReadKind::Dataset;blocked.request_id=123;
-    blocked.snapshot=app->data_.storage;++blocked.snapshot.revision;blocked.place.state=PlaceState::Waiting;
+    blocked.snapshot=app->data_.storage;++blocked.snapshot.revision;new (&blocked.dataset_check) DatasetCheckResult{PlaceState::Waiting,{}};
     app->handleNotification(busy);
     check(!app->gpsState().dataset_check_waiting_ && app->gpsState().dataset_check_needed_ && app->data_.settings.dataset==selected,"initialization scratch contention retries without unselecting dataset");
     app->gpsState().dataset_check_needed_=false;
@@ -714,14 +723,14 @@ int main(){
           "old Apply completes with no response leaking to the new CDC session");
     const auto file_line = R"({"jsonrpc":"2.0","id":8,"method":"fs.read","params":{"file":"/geoputer/logs/sample.gps.dat","offset":0,"length":64}})" "\n";
     sendCdc(file_line);
-    check(!cdc_file_pinned && cdc_output.find("track") != std::string::npos &&
+    check(!cdc_file_loan && cdc_output.find("track") != std::string::npos &&
           cdc_output.find(R"("bytes":5,"eof":true)") != std::string::npos,
           "CDC read during normal recording returns the loan after the entire response");
     const auto call_start = calls.size();
     const auto multi_file_line = R"({"jsonrpc":"2.0","id":8,"method":"fs.read","params":{"file":"/geoputer/logs/sample.gps.dat","offset":0,"length":4101}})" "\n";
     sendCdc(multi_file_line);
     const auto body = cdc_output.find('\n') + 1;
-    check(!cdc_file_pinned && cdc_output.compare(body,7,std::string("\0\x10" "track",7)) == 0 &&
+    check(!cdc_file_loan && cdc_output.compare(body,7,std::string("\0\x10" "track",7)) == 0 &&
           cdc_output.compare(body+CdcFileRange+2,9,std::string("\x05\0" "tail!\0\0",9)) == 0 &&
           cdc_output.find(R"("result":{"bytes":4101,"eof":true})") != std::string::npos,
           "one CDC request sends both Storage chunks before the final response");
@@ -730,21 +739,27 @@ int main(){
           "one read, one refill, and one release through the App");
     cdc_input = multi_file_line;
     while (!cdc_input.empty()) app->serviceCdc(host_tick);
-    check(pending_cdc_chunk.request_id && cdc_file_pinned && app->ui_.cdcExchange().transferActive(),
+    check(pending_cdc_chunk.request_id && cdc_file_loan && app->ui_.cdcExchange().transferActive(),
           "CDC has a refill in flight with the transfer dialog active");
     cdc_session = 0;
     app->serviceCdc(host_tick);
-    check(cdc_file_pinned && app->ui_.cdcExchange().transferActive(),
+    check(cdc_file_loan && app->ui_.cdcExchange().transferActive(),
           "disconnect keeps the dialog while Storage owns the append region");
+    auto stale_chunk = pending_cdc_chunk;
+    --stale_chunk.request_id;
+    app->handleNotification(stale_chunk);
+    app->serviceCdc(host_tick);
+    check(cdc_file_loan && app->ui_.cdcExchange().transferActive(),
+          "a late refill for an earlier loan cannot release the current buffer");
     deliverCdcChunk();
     app->serviceCdc(host_tick);
-    check(!cdc_file_pinned && !app->ui_.cdcExchange().transferActive(),
+    check(!cdc_file_loan && !app->ui_.cdcExchange().transferActive(),
           "refill completion returns the loan and closes the dialog after disconnect");
     cdc_session = 2;
     cdc_input = file_line;
     cdc_stalled = true;
     while (!cdc_input.empty()) app->serviceCdc(host_tick);
-    check(cdc_file_pinned && app->cdc_commands_.holdingFile(),"stalled CDC retains the borrowed bytes");
+    check(cdc_file_loan && app->cdc_commands_.holdingFile(),"stalled CDC retains the borrowed bytes");
     auto& transfer_model = app->ui_.model_;
     transfer_model.setCdcTransferActive(app->ui_.cdcExchange().transferActive(),host_tick);
     check(transfer_model.cdcTransferActive() && transfer_model.sdAccessLit(),
@@ -762,10 +777,15 @@ int main(){
     app->runOnce();
     check(ui_updates == updates_before && app->ui_data_dirty_,
           "SD activity is retained without a synchronous UI update during the transfer");
+    testCdcSourcePending = true;
     cdc_session = 0;
     app->serviceCdc(host_tick);
-    check(!cdc_file_pinned && !app->cdc_commands_.holdingFile() && !app->ui_.cdcExchange().transferActive(),
-          "disconnect returns the borrowed file storage and closes the modal");
+    check(cdc_file_loan && app->ui_.cdcExchange().transferActive(),
+          "a disconnected USB session can still borrow the Storage buffer");
+    testCdcSourcePending = false;
+    app->serviceCdc(host_tick);
+    check(!cdc_file_loan && !app->cdc_commands_.holdingFile() && !app->ui_.cdcExchange().transferActive(),
+          "the buffer returns and the modal closes when USB has stopped using the source");
     transfer_model.setCdcTransferActive(false,host_tick);
     cdc_stalled = false;
     cdc_session = 3;
@@ -786,7 +806,7 @@ int main(){
     const auto referenceStart = calls.size();
     sendCdc(R"({"jsonrpc":"2.0","id":26,"method":"geo.dataset"})" "\n");
     check(cdc_output.find(R"("id":"test-map","rev":19,"wordbook":"ja","title":"Map","wordbooks":["ja"])") != std::string::npos &&
-          !cdc_file_pinned,
+          !cdc_file_loan,
           "geo.dataset returns Metadata and releases the Storage loan");
     check(std::vector<MessageKind>(calls.begin()+referenceStart,calls.end()) ==
           std::vector<MessageKind>{MessageKind::ReadCdcDataset,MessageKind::ReleaseCdcFile},
@@ -795,7 +815,7 @@ int main(){
     const auto detailStart = calls.size();
     sendCdc(R"({"jsonrpc":"2.0","id":27,"method":"log.info","params":{"file":"/geoputer/logs/record.gps.dat","version":"000000000123abcd"}})" "\n");
     check(cdc_output.find(R"("format":1,"records":150,"started":1760000000000)") != std::string::npos &&
-          !cdc_file_pinned,"log.info returns the borrowed result");
+          !cdc_file_loan,"log.info returns the borrowed result");
     check(std::vector<MessageKind>(calls.begin()+detailStart,calls.end()) ==
           std::vector<MessageKind>{MessageKind::ReadCdcDetail,MessageKind::ReleaseCdcFile},
           "log.info performs exactly one request and one release");
@@ -804,7 +824,7 @@ int main(){
     cdc_output.clear();
     cdc_input = R"({"jsonrpc":"2.0","id":22,"method":"fs.write","params":{"path":"/geoputer/dataset/staging/from-cdc.bin","total":4099,"binary":{"mode":"single"}}})" "\n";
     for (unsigned i=0;i<10 && !app->cdc_commands_.receivingFile();++i) app->serviceCdc(host_tick);
-    check(app->cdc_commands_.receivingFile() && cdc_file_pinned && app->ui_.cdcExchange().transferActive() &&
+    check(app->cdc_commands_.receivingFile() && cdc_file_loan && app->ui_.cdcExchange().transferActive() &&
           cdc_output.find(R"("params":{"ready":true})") != std::string::npos,"only a Storage loan starts CDC binary input");
     const std::string firstUpload(4096,'z');
     cdc_input = std::string("\0\x10",2) + firstUpload;
@@ -812,7 +832,7 @@ int main(){
     check(cdc_upload_body == firstUpload && !cdc_upload_committed,"the first 4 KiB is staged before the terminator");
     cdc_input = std::string("\x03\0" "end\0\0",7);
     runCdc();
-    check(!cdc_file_pinned && !app->ui_.cdcExchange().transferActive() &&
+    check(!cdc_file_loan && !app->ui_.cdcExchange().transferActive() &&
           cdc_upload_committed && cdc_upload_body == firstUpload+"end" &&
           cdc_output.find(R"("result":{"offset":4099,"complete":true})") != std::string::npos,
           "one CDC upload streams both parts and releases the loan");
@@ -825,13 +845,13 @@ int main(){
     cdc_output.clear();
     cdc_input = R"({"jsonrpc":"2.0","id":29,"method":"fs.write","params":{"path":"/geoputer/dataset/staging/from-cdc.bin","total":4099,"binary":{"mode":"single","format":"chunk_u16le;file;cancel"}}})" "\n";
     for (unsigned i=0;i<10 && !app->cdc_commands_.receivingFile();++i) app->serviceCdc(host_tick);
-    check(app->cdc_commands_.receivingFile() && cdc_file_pinned,"cancellable upload starts");
+    check(app->cdc_commands_.receivingFile() && cdc_file_loan,"cancellable upload starts");
     cdc_input = std::string("\0\x10",2) + firstUpload;
     while (!cdc_input.empty()) app->serviceCdc(host_tick);
     const auto cancelStart = calls.size();
     cdc_input = std::string("\xff\xff",2) + R"({"jsonrpc":"2.0","id":30,"method":"fs.cancel"})" "\n";
     runCdc();
-    check(!cdc_file_pinned && !app->ui_.cdcExchange().transferActive() && !cdc_upload_committed && cdc_upload_body.empty() &&
+    check(!cdc_file_loan && !app->ui_.cdcExchange().transferActive() && !cdc_upload_committed && cdc_upload_body.empty() &&
           cdc_output.find(R"("id":29,"error":{"code":-32010,"message":"cancelled")") != std::string::npos &&
           cdc_output.find(R"("id":30,"result":{"ok":true})") != std::string::npos,
           "upload cancellation discards staged bytes and returns to JSON");
@@ -950,7 +970,7 @@ int main(){
     auto& historical_result=*placeResultMemory(historical_place.payload.place_request);
     historical_result={};historical_result.request=historical_place.payload.place_request;
     historical_result.state=PlaceState::Ready;historical_result.dataset=app->data_.dataset;
-    std::strcpy(historical_result.lines[0],"HISTORICAL REGION");c.place=placeCompletion(historical_result);
+    std::strcpy(historical_result.lines[0],"HISTORICAL REGION");c.place_loan=historical_result.request.buffer.id;
     app->handleNotification(name);app->processPlace();
     check(app->data_.place_has_text && app->data_.gps.fix.latitude==40.,"historical lookup leaves live GPS intact");
     app->data_.gps.fix.valid=false;app->data_.gps.reception=GpsReception::NoFix;
@@ -1023,11 +1043,11 @@ int main(){
     hold_place_queries=true;app->requestPlace();StorageRequest stale_name{};
     check(app->storage_.inbox().receive(stale_name),"historical name pending");hold_place_queries=false;
     UiAction move{};move.browse_action=BrowseAction::Point;move.browse_index=12;check(app->operateBrowser(move),"move during lookup");
-    c.request_id=stale_name.request_id;c.place.request=stale_name.payload.place_request;
+    c.request_id=stale_name.request_id;
     auto& stale_result=*placeResultMemory(stale_name.payload.place_request);
     stale_result={};stale_result.request=stale_name.payload.place_request;
     stale_result.state=PlaceState::Ready;stale_result.dataset=app->data_.dataset;
-    std::strcpy(stale_result.lines[0],"STALE POINT NAME");c.place=placeCompletion(stale_result);
+    std::strcpy(stale_result.lines[0],"STALE POINT NAME");c.place_loan=stale_result.request.buffer.id;
     app->handleNotification(name);app->processPlace();
     check(!app->gpsState().place_flow_.pending() && app->data_.place_has_text,
           "late point result is rejected while the last completed label remains visible");
@@ -1042,7 +1062,7 @@ int main(){
     current_result={};current_result.request=current_name.payload.place_request;
     current_result.state=PlaceState::Ready;current_result.dataset=app->data_.dataset;current_result.region_code=22;
     std::strcpy(current_result.lines[0],"CURRENT REGION");std::strcpy(current_result.lines[1],"CURRENT DISTRICT");
-    c.request_id=current_name.request_id;c.snapshot=app->data_.storage;c.place=placeCompletion(current_result);
+    c.request_id=current_name.request_id;c.snapshot=app->data_.storage;c.place_loan=current_result.request.buffer.id;
     app->handleNotification(name);app->processPlace();
     check(app->data_.place_has_text &&
           app->data_.place_fix.latitude==v.point.latitude && app->data_.place_region==22,"accepted completion replaces both label rows and their coordinate/region together");
@@ -1181,7 +1201,7 @@ int main(){
         AppNotification completed{};completed.source=TaskId::Storage;
         completed.kind=result_state==PlaceState::Waiting?MessageKind::ReadFailed:MessageKind::ReadCompleted;
         auto& body=completed.payload.storage_completion;body.request_id=query.request_id;body.snapshot=app->data_.storage;
-        body.snapshot.revision=app->data_.storage.revision+1;body.read_kind=StorageReadKind::Place;body.place=placeCompletion(result);
+        body.snapshot.revision=app->data_.storage.revision+1;body.read_kind=StorageReadKind::Place;body.place_loan=result.request.buffer.id;
         app->handleNotification(completed);check(app->gpsState().place_completion_ready_,"alarm async result is staged without a display search token");
         if(lose_fix)app->data_.gps.fix.valid=false;
         app->processPlace();app->processAlarm();
@@ -1238,7 +1258,7 @@ int main(){
         AppNotification done{};done.source=TaskId::Storage;done.kind=MessageKind::ReadCompleted;
         auto& reply=done.payload.storage_completion;
         reply.request_id=query.request_id;reply.read_kind=StorageReadKind::Place;
-        reply.snapshot=app->data_.storage;++reply.snapshot.revision;reply.place=placeCompletion(output);
+        reply.snapshot=app->data_.storage;++reply.snapshot.revision;reply.place_loan=output.request.buffer.id;
         app->handleNotification(done);app->processPlace();app->processAlarm();app->requestPlace();
         check(!app->storage_.inbox().receive(query) && !alarm_ui.mapFrame().leased() &&
               app->data_.place_has_text && !std::strcmp(app->ui_.model_.data().place[0],"LIVE DISTRICT"),"live completion updates the label and sends no second Storage request");
@@ -1361,8 +1381,8 @@ int main(){
     auto& verified_reply=verified.payload.storage_completion;
     verified_reply.request_id=901;verified_reply.read_kind=StorageReadKind::Dataset;
     verified_reply.snapshot=media;++verified_reply.snapshot.revision;
-    verified_reply.place.state=PlaceState::Ready;verified_reply.place.dataset=app->data_.dataset;
-    ++verified_reply.place.dataset.generation;verified_reply.place.dataset.state=PlaceState::Ready;
+    new (&verified_reply.dataset_check) DatasetCheckResult{PlaceState::Ready,app->data_.dataset};
+    ++verified_reply.dataset_check.info.generation;verified_reply.dataset_check.info.state=PlaceState::Ready;
     app->handleNotification(verified);
     check(app->data_.settings.dataset && app->mapAvailability()==map::Error::None,
           "the saved selection resumes after verification on the new mount");

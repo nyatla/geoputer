@@ -38,13 +38,13 @@ int main() {
     {
         static StorageCodeImages images;StorageScreenResources screens(images.map.image());
         auto* address=images.map.image().data();images.point[0]=0x11223344;
-        screens.live_map.valid=screens.log_map.valid=true;
+        screens.map_session.valid=true;
         allocations=0;track=true;
         {
             StorageIndexLease lease(images.map,screens);
-            check(bool(lease) && images.map.indexing() && !screens.live_map.pixels && !screens.log_map.pixels,
-                  "index lifetime detaches all map pointers");
-            check(!screens.live_map.valid && !screens.log_map.valid,"index work invalidates both retained map sessions");
+            check(bool(lease) && images.map.indexing() && !screens.map_session.pixels,
+                  "index lifetime detaches the retained raster");
+            check(!screens.map_session.valid,"index work invalidates the retained map");
             auto& work=*lease.work();
             {FileReadBuffer a,b;a.resize(4096,work.available());b.resize(4096,work.available());
              a[0]=0x12;b[0]=0x34;check(a.data()!=b.data() && a[0]==0x12 && b[0]==0x34,"simultaneous index buffers are separate");}
@@ -53,28 +53,28 @@ int main() {
             StorageIndexLease nested(images.map,screens);check(!nested,"nested maintenance is refused");
         }
         track=false;
-        check(!allocations && !images.map.indexing() && screens.live_map.pixels==address && screens.log_map.pixels==address,
+        check(!allocations && !images.map.indexing() && screens.map_session.pixels==address,
               "normal lease restores fresh map bindings without C++ allocation");
-        check(!screens.live_map.valid && !screens.log_map.valid && images.point[0]==0x11223344,
+        check(!screens.map_session.valid && images.point[0]==0x11223344,
               "old map pixels are never reused and point cache stays intact");
         bool failed=false;
         try {StorageIndexLease lease(images.map,screens);throw std::runtime_error("injected index failure");}
         catch(const std::runtime_error&){failed=true;}
-        check(failed && !images.map.indexing() && screens.live_map.pixels==address,"exception restores the map lifetime");
+        check(failed && !images.map.indexing() && screens.map_session.pixels==address,"exception restores the map lifetime");
         // A pending read prevents maintenance without disturbing retained maps.
         auto* logs=screens.work.forLogs();LogReadRequest read{};read.kind=LogReadKind::List;
-        check(logs->begin(read),"pending log read");screens.live_map.valid=true;
-        {StorageIndexLease lease(images.map,screens);check(!lease && screens.live_map.valid,"pending read rejects maintenance before invalidation");}
+        check(logs->begin(read),"pending log read");screens.map_session.valid=true;
+        {StorageIndexLease lease(images.map,screens);check(!lease && screens.map_session.valid,"pending read rejects maintenance before invalidation");}
         logs->cancel();
         // A returned read may still own a close-retry FIL; keep its protection.
         const auto file_path=std::filesystem::temp_directory_path()/"rgp-index-lease-file.dat";
         {auto* f=std::fopen(file_path.c_str(),"wb");check(f,"index lease fixture");std::fclose(f);}
         ReadFile retained(0,&screens.work.files().primary());check(retained.openRead(file_path.string()),"retained FIL");
-        {StorageIndexLease lease(images.map,screens);check(!lease && screens.live_map.valid,"live FIL rejects maintenance");}
+        {StorageIndexLease lease(images.map,screens);check(!lease && screens.map_session.valid,"live FIL rejects maintenance");}
         check(retained.close(),"release retained FIL");std::filesystem::remove(file_path);
         auto* map_job=screens.work.forMap();map::FixedBoundaryImage back;
         map::Request map_request{};map_request.token=77;map_request.buffer={back.storageData(),back.Capacity,77};
-        check(map_job && map_job->start(map_request,screens.live_map),"pending map borrow");
+        check(map_job && map_job->start(map_request,screens.map_session),"pending map borrow");
         {StorageIndexLease lease(images.map,screens);check(!lease && !images.map.indexing(),"pending map read rejects maintenance");}
         map_job->fail(map::Error::ReadError);
         {StorageIndexLease lease(images.map,screens);check(!lease,"unreturned map completion also rejects maintenance");}
@@ -82,8 +82,8 @@ int main() {
         check(map_job->release(map_request),"return map write ownership");
         allocations=0;track=true;
         auto* file = screens.beginFile(images.map,false);
-        check(file && images.map.sendingFile() && !screens.live_map.pixels && !screens.log_map.pixels,
-              "CDC borrows the existing map reservation and detaches both map sessions");
+        check(file && images.map.sendingFile() && !screens.map_session.pixels,
+              "CDC borrows the existing map reservation and detaches the raster");
         check(!screens.beginFile(images.map,false),"nested file transfer is rejected");
         { StorageIndexLease duringFile(images.map,screens);check(!duringFile,"index cannot reuse a CDC loan"); }
         file->data.bytes[CdcFileRange-1]=0x8a;
@@ -91,14 +91,14 @@ int main() {
               "CDC loan uses the map reservation and leaves the current-position cache alone");
         screens.endFile(images.map);
         track=false;
-        check(!allocations && screens.live_map.pixels==address && screens.log_map.pixels==address,
+        check(!allocations && screens.map_session.pixels==address,
               "CDC returns the map reservation without allocating");
         {StorageIndexLease lease(images.map,screens);check(bool(lease),"maintenance resumes after map acknowledgement");}
     }
     {
         map::CodeImageBuffer fixed{};StorageScreenResources resources(fixed);
-        auto& live=resources.live_map;auto& history=resources.log_map;
-        check(live.pixels==fixed.data() && history.pixels==fixed.data(),"one fixed map array with two logical session identities");
+        auto& live=resources.map_session;
+        check(live.pixels==fixed.data(),"one map session owns the retained raster metadata");
         live.plan.source={0,0,1,1};live.plan.width=live.plan.height=1;
         live.info.width=live.info.height=1;live.valid=true;fixed[0]=0x12345678;
         map::Request r{};r.token=21;r.screen_generation=1;r.dataset_generation=9;r.latitude=35;r.longitude=140;
@@ -109,9 +109,16 @@ int main() {
         while(!job->complete())job->step();
         check(job->info().request.screen_generation==2 && job->info().region==fixed[0] && job->release(next),"cached frame transfers under the new screen identity");
         allocations=0;track=true;
-        for(unsigned i=0;i<100;++i) {resources.selectMap(map::SessionId::Log);history.valid=true;resources.selectMap(map::SessionId::Live);live.reserve(fixed.size());}
+        resources.selectMap(map::SessionId::Live);
+        const bool kept_live = live.valid;
+        resources.selectMap(map::SessionId::Log);
+        const bool dropped_live = !live.valid;
+        live.info.request.session = map::SessionId::Log;
+        live.valid = true;
+        resources.selectMap(map::SessionId::Live);
+        live.reserve(fixed.size());
         track=false;
-        check(!allocations && !history.valid && live.pixels==fixed.data() && fixed[0]==0x12345678,"switching owners invalidates metadata, not storage, with zero allocations");
+        check(!allocations && kept_live && dropped_live && !live.valid && live.pixels==fixed.data() && fixed[0]==0x12345678,"switching owners invalidates metadata, not storage, with zero allocations");
         bool rejected=false;try {live.reserve(fixed.size()+1);}catch(const std::bad_alloc&){rejected=true;}
         check(rejected && live.pixels==fixed.data(),"oversized raster cannot allocate a fallback");
     }

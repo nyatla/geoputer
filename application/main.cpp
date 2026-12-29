@@ -6,7 +6,6 @@
 #include "utils/Console.h"
 #include "utils/CdcDiagnostic.h"
 #include "task/storage/usb/UsbStorage.h"
-#include "task/ui/SerialUiTest.h"
 #include "utils/CdcCommandTransport.h"
 #include "task/storage/SettingsStore.h"
 #include "utils/SystemClock.h"
@@ -62,17 +61,11 @@ void setup() {
             start_usb=geoputer::power::policy(boot_settings.power_level,mode).usb_enabled;
     }
     if (start_usb) {
-        if (mode == geoputer::BootMode::GpsLogger)
-            geoputer::CdcCommandTransport::useDirectRx();
-        else if (mode == geoputer::BootMode::BleRemote)
-            geoputer::Console.setRxBufferSize(geoputer::UiCommands::MaxLineBytes + 2); // Include CRLF.
+        geoputer::CdcCommandTransport::useDirectRx();
         geoputer::Console.begin(115200);
-        // GPS reads TinyUSB's FIFO directly. Release the Arduino queue before USB starts.
-        if (mode == geoputer::BootMode::GpsLogger) geoputer::Console.setRxBufferSize(0);
-        const bool legacy_ui = geoputer::SerialUiTest::supports(mode);
-        if (!usb_mode) geoputer::CdcCommandTransport::system().enableDiagnostics(legacy_ui);
+        geoputer::Console.setRxBufferSize(0);
+        geoputer::CdcCommandTransport::system().enableDiagnostics();
         geoputer::CdcCommandTransport::listen();
-        if (legacy_ui) geoputer::SerialUiTest::listen();
         console_started=true;
         USB.productName(usb_mode ? "Geoputer SD" : "Geoputer (USB)");
         // MSC initially reports no medium; Storage publishes it once SD is ready.
