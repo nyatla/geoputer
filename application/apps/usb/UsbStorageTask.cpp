@@ -56,5 +56,15 @@ void UsbStorageTask::step(){
  }
  notify();
 }
-void UsbStorageTask::run(){for(;;){step();vTaskDelay(pdMS_TO_TICKS(5));}}
+void UsbStorageTask::run() {
+ for (;;) {
+  usb_.serviceTransfer();
+  step();
+#if defined(ARDUINO_ARCH_ESP32)
+  ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+#else
+  vTaskDelay(pdMS_TO_TICKS(5));
+#endif
+ }
+}
 }

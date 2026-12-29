@@ -1,5 +1,7 @@
 #include <HardwareSerial.h>
 #include "ApplicationRuntime.h"
+#include "utils/CdcBuffers.h"
+#include "task/storage/usb/tinyusb/MscBuffer.h"
 #include "support/ConsoleStub.h"
 #include "support/CdcTransportStub.h"
 #include <cstdio>
@@ -98,8 +100,32 @@ int main() {
     {
         BootModeResources<GpsProbe, UsbProbe, UsbProbe, UsbProbe> memory;
         check(memory.reserve(BootMode::UsbStorage), "reserve USB without constructing it");
+        check(!memory.peripheralStorage(), "no extra region for a reservation without USB buffers");
     }
     check(!usb_built && !usb_destroyed, "release an unconstructed reservation");
+    {
+        BootModeResources<GpsProbe, UsbProbe, UsbProbe, UsbProbe> memory;
+        constexpr auto cdc_bytes = sizeof(GeoputerCdcBuffers);
+        constexpr auto usb_bytes = cdc_bytes + GEOPUTER_MSC_BUFFER_BYTES;
+        check(memory.reserve(BootMode::UsbStorage, usb_bytes), "app and USB memory reserve together");
+        auto* buffers = memory.peripheralStorage();
+        check(buffers && reinterpret_cast<uintptr_t>(buffers) % alignof(std::max_align_t) == 0,
+              "USB buffers are aligned and available before construction");
+        buffers[0] = std::byte{1};
+        buffers[cdc_bytes] = std::byte{2};
+        buffers[usb_bytes - 1] = std::byte{3};
+        check(memory.construct(42), "app construction follows buffer setup");
+        memory.visit([&](auto& app) {
+            const auto begin = reinterpret_cast<uintptr_t>(&app);
+            const auto tail = reinterpret_cast<uintptr_t>(buffers);
+            check(tail >= begin + sizeof(app) &&
+                  tail + usb_bytes == begin + memory.allocatedBytes(),
+                  "USB buffers occupy the tail of the same app allocation");
+        });
+        check(buffers[0] == std::byte{1} && buffers[cdc_bytes] == std::byte{2} &&
+              buffers[usb_bytes - 1] == std::byte{3},
+              "app construction preserves the bound CDC and MSC regions");
+    }
     checkMode<GpsApplication>(BootMode::GpsLogger, [](GpsApplication& app) {
         auto& gps = app.storage_.gpsState();
         check(reinterpret_cast<uintptr_t>(&gps) > reinterpret_cast<uintptr_t>(&app.storage_.state_),

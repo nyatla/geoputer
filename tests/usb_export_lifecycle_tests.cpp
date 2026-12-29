@@ -45,6 +45,7 @@ namespace geoputer {
 // Hardware setup is outside this focused state-machine test.
 void UsbStorageTask::initializeStorage(){}
 bool UsbStorage::exitToLogger(){return false;}
+void UsbStorage::serviceTransfer(){}
 UsbStorageView UsbStorage::snapshot() const {UsbStorageView view{};view.ready=true;view.connected=!local_;view.local=local_;return view;}
 bool UsbStorage::takeLocal() {local_=true;return true;}
 bool UsbStorage::publish() {

@@ -84,9 +84,8 @@ CdcFileResult GpsStorageTask::beginCdcUpload(const CdcUploadRequest& request) {
     static_assert(sizeof(wifi::Files) <= CdcFileBufferBytes - CdcFileRange);
     static_assert(alignof(wifi::Files) <= alignof(CdcFileReply::Range) &&
                   CdcFileRange % alignof(wifi::Files) == 0);
-    // The upload uses only the first 4 KiB for data. The read stream and
-    // its 6 KiB FIFO cannot hold this reservation at the same time.
-    auto& writer = *new (loan->data.bytes + CdcFileRange) wifi::Files(slot.borrowNative());
+    // Two upload pages and the writer share the existing map reservation.
+    auto& writer = *new (loan->data.bytes + 2 * CdcFileRange) wifi::Files(slot.borrowNative());
     cdc_writer_ = &writer;
     writer.attach(drive_);
     writer.protectDataset(gpsState().selected_dataset_.id.c_str());
@@ -108,10 +107,11 @@ CdcFileError GpsStorageTask::writeCdcUpload(const CdcUploadPiece& piece) {
         return CdcFileError::Cancelled;
     if (!cdc_writer_ || piece.size > CdcFileRange) return CdcFileError::Invalid;
     const auto& reply = gpsState().code_images_.map.file();
-    SdAccessScope access(this);
+    // The transfer dialog keeps the SD lamp on through intermediate pages.
+    SdAccessScope access(piece.final ? this : nullptr);
     auto& writer = *cdc_writer_;
     if (piece.final && !writer.writeAllowed(writer.target())) return CdcFileError::Active;
-    if (piece.size && !writer.write(reply.data.bytes,piece.size)) return CdcFileError::Io;
+    if (piece.size && !writer.write(reply.data.bytes + (piece.second ? CdcFileRange : 0),piece.size)) return CdcFileError::Io;
     if (!piece.final) return CdcFileError::None;
     if (CdcCommandTransport::connection() != piece.session) return CdcFileError::Cancelled;
     return writer.finish() ? CdcFileError::None : CdcFileError::Io;
@@ -354,12 +354,8 @@ CdcFileChunkResult GpsStorageTask::continueCdcFile(const CdcFileRefill& request)
     if (!cdc_reader_) return {0,CdcFileError::Io};
     const auto size = static_cast<uint16_t>(std::min<uint32_t>(CdcFileRange,cdc_remaining_));
     if (request.offset > CdcFileBufferBytes - size) return {0,CdcFileError::Invalid};
-    // The App can run during this read. Publish one access notification, so
-    // starting the read does not force a second synchronous UI update.
-    beginSdAccess(false);
-    const auto error = fillCdcChunk(reply.data.bytes+request.offset,size);
-    sdEnd();
-    return {size,error};
+    // FileData owns the transfer indicator. Only the data completion is needed.
+    return {size,fillCdcChunk(reply.data.bytes+request.offset,size)};
 }
 
 } // namespace geoputer

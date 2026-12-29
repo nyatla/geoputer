@@ -4,8 +4,10 @@
 #include "hardware/LoraSafety.h"
 #include "hardware/SystemResources.h"
 #include "utils/Console.h"
+#include "utils/CdcBuffers.h"
 #include "utils/CdcDiagnostic.h"
 #include "task/storage/usb/UsbStorage.h"
+#include "task/storage/usb/tinyusb/MscBuffer.h"
 #include "utils/CdcCommandTransport.h"
 #include "task/storage/SettingsStore.h"
 #include "utils/SystemClock.h"
@@ -14,6 +16,7 @@
 #include <esp_bt.h>
 #include <esp_heap_caps.h>
 #include <tusb.h>
+#include <cstring>
 
 namespace {
 geoputer::ApplicationRuntime application;
@@ -45,9 +48,6 @@ void setup() {
     geoputer::BootMode mode;
     const bool valid_mode = geoputer::loadBootMode(mode);
     if (mode == geoputer::BootMode::GpsLogger) releaseGpsBluetoothMemory();
-    // Reserve the contiguous application block before USB or mode tasks allocate.
-    const bool reserved = application.reserve(mode);
-    auto& gps_uart = geoputer::openSystemGpsUart();
     const bool usb_mode = mode == geoputer::BootMode::UsbStorage;
     usb_boot = usb_mode;wifi_boot=mode==geoputer::BootMode::WifiManagement;
     ble_boot=mode==geoputer::BootMode::BleRemote;
@@ -60,7 +60,16 @@ void setup() {
         if (state==geoputer::SettingsState::Loaded || state==geoputer::SettingsState::Defaults)
             start_usb=geoputer::power::policy(boot_settings.power_level,mode).usb_enabled;
     }
-    if (start_usb) {
+    static_assert(alignof(GeoputerCdcBuffers) <= alignof(std::max_align_t));
+    static_assert(sizeof(GeoputerCdcBuffers) % 4 == 0, "Keep the MSC buffer word-aligned after CDC");
+    const auto cdc_bytes = start_usb ? geoputer_cdc_buffer_bytes() : 0;
+    const auto usb_bytes = start_usb ? cdc_bytes + (usb_mode ? GEOPUTER_MSC_BUFFER_BYTES : 0) : 0;
+    // Reserve the application and USB buffers before peripherals or mode tasks allocate.
+    const bool reserved = application.reserve(mode, usb_bytes);
+    auto& gps_uart = geoputer::openSystemGpsUart();
+    if (reserved && start_usb) {
+        auto* usb_memory = application.peripheralStorage();
+        geoputer_cdc_bind_buffers(usb_memory);
         geoputer::CdcCommandTransport::useDirectRx();
         geoputer::Console.begin(115200);
         geoputer::Console.setRxBufferSize(0);
@@ -70,6 +79,9 @@ void setup() {
         USB.productName(usb_mode ? "Geoputer SD" : "Geoputer (USB)");
         // MSC initially reports no medium; Storage publishes it once SD is ready.
         if (usb_mode) {
+            auto* msc_buffer = reinterpret_cast<uint8_t*>(usb_memory + cdc_bytes);
+            std::memset(msc_buffer, 0, GEOPUTER_MSC_BUFFER_BYTES);
+            geoputer_msc_bind_buffer(msc_buffer);
             geoputer::UsbStorage::registerInterface();
             uint8_t mac[6];
             esp_efuse_mac_get_default(mac);

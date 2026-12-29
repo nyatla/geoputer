@@ -57,6 +57,7 @@ struct CdcUploadPiece {
     uint32_t session;
     uint16_t size;
     bool final;
+    bool second;
     uint32_t loan;
 };
 
@@ -130,7 +131,7 @@ struct CdcDatasetReply {
 
 // Occupies the map reservation while Storage prepares it and CDC sends it.
 struct CdcFileReply {
-    struct Range { alignas(void*) uint8_t bytes[CdcFileBufferBytes]; };
+    struct Range { alignas(void*) uint8_t bytes[CdcFileBufferBytes + CdcFileRange]; };
     struct List { CdcFileEntry entries[CdcFilePageSize]; };
     union {
         Range data;

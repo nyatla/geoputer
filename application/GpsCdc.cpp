@@ -70,6 +70,14 @@ void GpsApplication::serviceCdc(uint32_t now) {
         request.kind = MessageKind::WriteCdcUpload;
         request.payload.cdc_upload_piece = input.upload_piece;
         request.payload.cdc_upload_piece.loan = cdc_file_loan_;
+        request.request_id = cdc_file_loan_;
+        request.source = TaskId::Application;
+        if (!input.upload_piece.final) request.kind = MessageKind::QueueCdcUpload;
+        if (!input.upload_piece.final && sendSpeculative(storage_.inbox(),request) == SpeculativeResult::Queued) {
+            cdc_commands_.uploadQueued();
+            return;
+        }
+        request.kind = MessageKind::WriteCdcUpload;
         SyncReturn result{};
         auto error = CdcFileError::Busy;
         if (callTask(TaskId::Storage,storage_.inbox(),request,result) && result.status == OperationStatus::Ok)

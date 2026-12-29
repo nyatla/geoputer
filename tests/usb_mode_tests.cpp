@@ -219,24 +219,24 @@ void blocks() {
         check(transferUsbBlocks(3,start/512,start%512,data.data(),count,writing,read,write)==static_cast<int32_t>(count), "random block transfer completes");
         check(writing?disk==expected:!std::memcmp(data.data(),expected.data()+start,count), "block transfers match the reference byte array");
     }
-    constexpr unsigned bulkSectors=GEOPUTER_MSC_BUFFER_BYTES/512;
-    static_assert(bulkSectors==24);
-    std::array<uint8_t,GEOPUTER_MSC_BUFFER_BYTES> bulkDisk{},bulkData{};
+    constexpr unsigned bulkSectors=GEOPUTER_MSC_PAGE_BYTES/512;
+    static_assert(bulkSectors==32);
+    std::array<uint8_t,GEOPUTER_MSC_PAGE_BYTES> bulkDisk{},bulkData{};
     unsigned bulkReads=0,bulkWrites=0;
     auto bulkRead=[&](uint8_t* p,uint32_t sector,uint32_t count){
-        ++bulkReads;check(sector==0 && count==bulkSectors,"aligned read uses one 24-sector operation");
+        ++bulkReads;check(sector==0 && count==bulkSectors,"aligned read uses one 32-sector operation");
         std::memcpy(p,bulkDisk.data(),bulkDisk.size());return true;
     };
     auto bulkWrite=[&](const uint8_t* p,uint32_t sector,uint32_t count){
-        ++bulkWrites;check(sector==0 && count==bulkSectors,"aligned write uses one 24-sector operation");
+        ++bulkWrites;check(sector==0 && count==bulkSectors,"aligned write uses one 32-sector operation");
         std::memcpy(bulkDisk.data(),p,bulkDisk.size());return true;
     };
     for(unsigned n=0;n<bulkData.size();++n)bulkData[n]=static_cast<uint8_t>(n*17u);
-    check(transferUsbBlocks(bulkSectors,0,0,bulkData.data(),bulkData.size(),true,bulkRead,bulkWrite)==GEOPUTER_MSC_BUFFER_BYTES &&
-          bulkDisk==bulkData && bulkReads==0 && bulkWrites==1,"12 KiB write uses the MSC buffer directly");
+    check(transferUsbBlocks(bulkSectors,0,0,bulkData.data(),bulkData.size(),true,bulkRead,bulkWrite)==GEOPUTER_MSC_PAGE_BYTES &&
+          bulkDisk==bulkData && bulkReads==0 && bulkWrites==1,"aligned write uses the provided buffer directly");
     bulkData.fill(0);
-    check(transferUsbBlocks(bulkSectors,0,0,bulkData.data(),bulkData.size(),false,bulkRead,bulkWrite)==GEOPUTER_MSC_BUFFER_BYTES &&
-          bulkDisk==bulkData && bulkReads==1 && bulkWrites==1,"12 KiB read uses the MSC buffer directly");
+    check(transferUsbBlocks(bulkSectors,0,0,bulkData.data(),bulkData.size(),false,bulkRead,bulkWrite)==GEOPUTER_MSC_PAGE_BYTES &&
+          bulkDisk==bulkData && bulkReads==1 && bulkWrites==1,"16 KiB read uses one SD operation");
 }
 }
 void testUsbMode() { persistence(); ui(); exportUi(); blocks(); }

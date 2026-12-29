@@ -238,13 +238,15 @@ void GpsStorageTask::handle(const StorageRequest& request) {
         state_.busy = true;
         return;
     }
-    if (request.kind == MessageKind::ContinueCdcFile) {
+    if (request.kind == MessageKind::ContinueCdcFile || request.kind == MessageKind::QueueCdcUpload) {
         auto& completion = replies_.beginCompletion();
         completion.kind = MessageKind::CdcFileChunkReady;
         completion.source = TaskId::Storage;
         completion.request_id = request.request_id;
-        completion.payload.cdc_chunk = request.request_id == cdc_file_loan_
-            ? continueCdcFile(request.payload.cdc_refill) : CdcFileChunkResult{0,CdcFileError::Cancelled};
+        if (request.request_id != cdc_file_loan_) completion.payload.cdc_chunk = {0,CdcFileError::Cancelled};
+        else if (request.kind == MessageKind::QueueCdcUpload)
+            completion.payload.cdc_chunk = {0,writeCdcUpload(request.payload.cdc_upload_piece)};
+        else completion.payload.cdc_chunk = continueCdcFile(request.payload.cdc_refill);
         return;
     }
     if (!card_activated_.load(std::memory_order_acquire) && !allowedBeforeCardActivation(request.kind)) {

@@ -53,7 +53,14 @@ public:
     void completeUploadWrite(CdcFileError error, bool final, uint32_t now);
     void completeUploadCancel(CdcFileError error, uint32_t now);
     void completeMutation(CdcFileError error, uint32_t now);
-    bool receivingFile() const { return reply_ == Reply::UploadData; }
+    bool receivingFile() const { return reply_ >= Reply::UploadData && reply_ <= Reply::UploadCancel; }
+    bool uploadBlocked() const { return receivingFile() && reply_ != Reply::UploadData && file_refill_pending_; }
+    bool uploadReady() const { return receivingFile() && reply_ != Reply::UploadData && !file_refill_pending_; }
+    void uploadQueued() {
+        file_refill_pending_ = true;
+        offset_ = 0;
+        reply_ = Reply::UploadData;
+    }
     bool startingBinaryTransfer() const { return reply_ == Reply::FileHeader || reply_ == Reply::UploadReady; }
     uint32_t fileRxWait(uint32_t now) const;
     bool needsFileChunk() const;
@@ -77,7 +84,7 @@ private:
         None, Info, KeyOk, NotReady, InvalidKey, Unknown, NoFrame, FrameHeader,
         FrameData, FrameTerminator, FrameDone, ParseError, InvalidRequest, InvalidParams,
         DatasetPending, DatasetDone, FilePending, FileList, FileHeader, FileData, FileAbort, FileTerminator, FileDone, FileDrain, FileError,
-        UploadPending, UploadReady, UploadData, UploadDone, InfoJson,
+        UploadPending, UploadReady, UploadData, UploadFull, UploadEnd, UploadCancel, UploadDone, InfoJson,
         ReferencePending, ReferenceState, ReferenceConfig, ReferenceDataset, ReferenceError,
         LogInfo, LogPoint, Place, PlaceItem, PlacesDone, DetailNext, MutationPending, MutationDone
     };

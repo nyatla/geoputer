@@ -43,6 +43,7 @@
 #include "device/usbd_pvt.h"
 
 #include "class/cdc/cdc_device.h"
+#include "CdcBuffers.h"
 
 // Level where CFG_TUSB_DEBUG must be at least for this driver is logged
 #ifndef CFG_TUD_CDC_LOG_LEVEL
@@ -82,15 +83,10 @@ typedef struct
   tu_fifo_t rx_ff;
   tu_fifo_t tx_ff;
 
-  uint8_t rx_ff_buf[CFG_TUD_CDC_RX_BUFSIZE];
-  uint8_t tx_ff_buf[CFG_TUD_CDC_TX_BUFSIZE];
-
   OSAL_MUTEX_DEF(rx_ff_mutex);
   OSAL_MUTEX_DEF(tx_ff_mutex);
 
-  // Endpoint Transfer buffer
-  CFG_TUSB_MEM_ALIGN uint8_t epout_buf[CFG_TUD_CDC_EP_BUFSIZE];
-  CFG_TUSB_MEM_ALIGN uint8_t epin_buf[CFG_TUD_CDC_EP_BUFSIZE];
+  GeoputerCdcBuffers* buffers;
 
 }cdcd_interface_t;
 
@@ -101,8 +97,21 @@ typedef struct
 //--------------------------------------------------------------------+
 CFG_TUD_MEM_SECTION tu_static cdcd_interface_t _cdcd_itf[CFG_TUD_CDC];
 
+size_t geoputer_cdc_buffer_bytes(void)
+{
+  return sizeof(GeoputerCdcBuffers) * CFG_TUD_CDC;
+}
+
+void geoputer_cdc_bind_buffers(void* storage)
+{
+  GeoputerCdcBuffers* buffers = storage;
+  for (uint8_t i = 0; i < CFG_TUD_CDC; ++i)
+    _cdcd_itf[i].buffers = &buffers[i];
+}
+
 static bool _prep_out_transaction (cdcd_interface_t* p_cdc)
 {
+  TU_VERIFY(p_cdc->buffers);
   uint8_t const rhport = 0;
   uint16_t available = tu_fifo_remaining(&p_cdc->rx_ff);
 
@@ -110,7 +119,7 @@ static bool _prep_out_transaction (cdcd_interface_t* p_cdc)
   // TODO Actually we can still carry out the transfer, keeping count of received bytes
   // and slowly move it to the FIFO when read().
   // This pre-check reduces endpoint claiming
-  TU_VERIFY(available >= sizeof(p_cdc->epout_buf));
+  TU_VERIFY(available >= sizeof(p_cdc->buffers->ep_out));
 
   // claim endpoint
   TU_VERIFY(usbd_edpt_claim(rhport, p_cdc->ep_out));
@@ -118,9 +127,9 @@ static bool _prep_out_transaction (cdcd_interface_t* p_cdc)
   // fifo can be changed before endpoint is claimed
   available = tu_fifo_remaining(&p_cdc->rx_ff);
 
-  if ( available >= sizeof(p_cdc->epout_buf) )
+  if ( available >= sizeof(p_cdc->buffers->ep_out) )
   {
-    return usbd_edpt_xfer(rhport, p_cdc->ep_out, p_cdc->epout_buf, sizeof(p_cdc->epout_buf));
+    return usbd_edpt_xfer(rhport, p_cdc->ep_out, p_cdc->buffers->ep_out, sizeof(p_cdc->buffers->ep_out));
   }else
   {
     // Release endpoint since we don't make any transfer
@@ -217,11 +226,11 @@ uint32_t tud_cdc_n_write_flush (uint8_t itf)
   TU_VERIFY( usbd_edpt_claim(rhport, p_cdc->ep_in), 0 );
 
   // Pull data from FIFO
-  uint16_t const count = tu_fifo_read_n(&p_cdc->tx_ff, p_cdc->epin_buf, sizeof(p_cdc->epin_buf));
+  uint16_t const count = tu_fifo_read_n(&p_cdc->tx_ff, p_cdc->buffers->ep_in, sizeof(p_cdc->buffers->ep_in));
 
   if ( count )
   {
-    TU_ASSERT( usbd_edpt_xfer(rhport, p_cdc->ep_in, p_cdc->epin_buf, count), 0 );
+    TU_ASSERT( usbd_edpt_xfer(rhport, p_cdc->ep_in, p_cdc->buffers->ep_in, count), 0 );
     return count;
   }else
   {
@@ -247,12 +256,14 @@ bool tud_cdc_n_write_clear (uint8_t itf)
 //--------------------------------------------------------------------+
 void cdcd_init(void)
 {
-  tu_memclr(_cdcd_itf, sizeof(_cdcd_itf));
-
   for(uint8_t i=0; i<CFG_TUD_CDC; i++)
   {
     cdcd_interface_t* p_cdc = &_cdcd_itf[i];
 
+    // Driver initialization preserves the boot-lifetime buffer binding.
+    if (!p_cdc->buffers) continue;
+    tu_memclr(p_cdc, offsetof(cdcd_interface_t, buffers));
+    tu_memclr(p_cdc->buffers, sizeof(*p_cdc->buffers));
     p_cdc->wanted_char = (char) -1;
 
     // default line coding is : stop bit = 1, parity = none, data bits = 8
@@ -262,12 +273,12 @@ void cdcd_init(void)
     p_cdc->line_coding.data_bits = 8;
 
     // Config RX fifo
-    tu_fifo_config(&p_cdc->rx_ff, p_cdc->rx_ff_buf, TU_ARRAY_SIZE(p_cdc->rx_ff_buf), 1, false);
+    tu_fifo_config(&p_cdc->rx_ff, p_cdc->buffers->rx_fifo, TU_ARRAY_SIZE(p_cdc->buffers->rx_fifo), 1, false);
 
     // Config TX fifo as overwritable at initialization and will be changed to non-overwritable
     // if terminal supports DTR bit. Without DTR we do not know if data is actually polled by terminal.
     // In this way, the most current data is prioritized.
-    tu_fifo_config(&p_cdc->tx_ff, p_cdc->tx_ff_buf, TU_ARRAY_SIZE(p_cdc->tx_ff_buf), 1, true);
+    tu_fifo_config(&p_cdc->tx_ff, p_cdc->buffers->tx_fifo, TU_ARRAY_SIZE(p_cdc->buffers->tx_fifo), 1, true);
 
     tu_fifo_config_mutex(&p_cdc->rx_ff, NULL, osal_mutex_create(&p_cdc->rx_ff_mutex));
     tu_fifo_config_mutex(&p_cdc->tx_ff, osal_mutex_create(&p_cdc->tx_ff_mutex), NULL);
@@ -299,7 +310,7 @@ uint16_t cdcd_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uint1
   cdcd_interface_t * p_cdc = NULL;
   for(uint8_t cdc_id=0; cdc_id<CFG_TUD_CDC; cdc_id++)
   {
-    if ( _cdcd_itf[cdc_id].ep_in == 0 )
+    if ( _cdcd_itf[cdc_id].buffers && _cdcd_itf[cdc_id].ep_in == 0 )
     {
       p_cdc = &_cdcd_itf[cdc_id];
       break;
@@ -455,14 +466,14 @@ bool cdcd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_
   // Received new data
   if ( ep_addr == p_cdc->ep_out )
   {
-    tu_fifo_write_n(&p_cdc->rx_ff, p_cdc->epout_buf, (uint16_t) xferred_bytes);
+    tu_fifo_write_n(&p_cdc->rx_ff, p_cdc->buffers->ep_out, (uint16_t) xferred_bytes);
 
     // Check for wanted char and invoke callback if needed
     if ( tud_cdc_rx_wanted_cb && (((signed char) p_cdc->wanted_char) != -1) )
     {
       for ( uint32_t i = 0; i < xferred_bytes; i++ )
       {
-        if ( (p_cdc->wanted_char == p_cdc->epout_buf[i]) && !tu_fifo_empty(&p_cdc->rx_ff) )
+        if ( (p_cdc->wanted_char == p_cdc->buffers->ep_out[i]) && !tu_fifo_empty(&p_cdc->rx_ff) )
         {
           tud_cdc_rx_wanted_cb(itf, p_cdc->wanted_char);
         }

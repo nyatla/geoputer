@@ -42,6 +42,9 @@ public:
     void completeUploadWrite(CdcFileError error, bool final, uint32_t now) { commands_.completeUploadWrite(error,final,now); }
     void completeUploadCancel(CdcFileError error, uint32_t now) { commands_.completeUploadCancel(error,now); }
     void completeMutation(CdcFileError error, uint32_t now) { commands_.completeMutation(error,now); }
+    void uploadQueued() { commands_.uploadQueued(); }
+    bool uploadBlocked() const { return commands_.uploadBlocked(); }
+    bool uploadReady() const { return commands_.uploadReady(); }
     bool receivingFile() const { return commands_.receivingFile(); }
     bool startingBinaryTransfer() const { return commands_.startingBinaryTransfer(); }
     uint32_t fileRxWait(uint32_t now) const { return commands_.fileRxWait(now); }

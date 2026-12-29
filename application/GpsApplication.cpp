@@ -1289,7 +1289,8 @@ void GpsApplication::runOnce() {
        (wait==portMAX_DELAY || wait>pdMS_TO_TICKS(100)))wait=pdMS_TO_TICKS(100);
     if(browse_cancel_ || browse_release_generation_ || (screenResources().hasLogs() && screenResources().logs().need && !browse_waiting_)) { if(wait==portMAX_DELAY || wait>pdMS_TO_TICKS(50)) wait=pdMS_TO_TICKS(50); }
     if (cdc_commands_.receivingFile()) {
-        const auto cdc_wait = CdcCommandTransport::system().inputPending() ? 0 :
+        const auto cdc_wait = (cdc_commands_.uploadReady() ||
+            (!cdc_commands_.uploadBlocked() && CdcCommandTransport::system().inputPending())) ? 0 :
             pdMS_TO_TICKS(cdc_commands_.fileRxWait(taskTimeMs()));
         if (wait == portMAX_DELAY || wait > cdc_wait) wait = cdc_wait;
     } else if (cdc_commands_.sending()) {

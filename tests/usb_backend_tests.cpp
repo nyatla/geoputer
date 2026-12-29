@@ -33,6 +33,48 @@ int main() {
               !std::memcmp(usb_test::disk.data(),bulk,sizeof(bulk)),
               "aligned USB write reaches the SD driver as one multi-sector operation");
         check(msc.read(3,0,sample,0)==0 && !backend.takeActivity().accesses,"empty request never lights the SD icon");
+        const auto before_prefetch = usb_test::reads;
+        uint8_t prefetched[512]{};
+        check(UsbStorage::queueTransfer(0,1,0,prefetched,sizeof(prefetched)) &&
+              usb_test::reads == before_prefetch, "queue a read without waiting for the card");
+        check(!UsbStorage::queueTransfer(0,2,0,sample,sizeof(sample)), "one prefetched page at a time");
+        backend.serviceTransfer();
+        check(UsbStorage::finishTransfer() == sizeof(prefetched) &&
+              !std::memcmp(prefetched, usb_test::disk.data() + 512, sizeof(prefetched)) &&
+              usb_test::reads == before_prefetch + 1, "consume Storage's prefetched data without a second SD read");
+        check(UsbStorage::queueTransfer(0,2,0,prefetched,sizeof(prefetched)) &&
+              UsbStorage::finishTransfer() == sizeof(prefetched) &&
+              usb_test::reads == before_prefetch + 2, "synchronously fill when USB consumes before Storage starts");
+        check(UsbStorage::queueTransfer(0,1,0,prefetched,sizeof(prefetched)), "queue before reset");
+        UsbStorage::cancelTransfer();
+        backend.serviceTransfer();
+        check(UsbStorage::finishTransfer() == -1 && usb_test::reads == before_prefetch + 2,
+              "cancel releases the pending page without reading stale data");
+        std::promise<void> prefetch_entered, prefetch_release;
+        auto prefetch_permission = prefetch_release.get_future().share();
+        usb_test::on_read = [&]{prefetch_entered.set_value();prefetch_permission.wait();};
+        check(UsbStorage::queueTransfer(0,1,0,prefetched,sizeof(prefetched)), "queue a page for the Storage task");
+        auto service = std::async(std::launch::async,[&]{backend.serviceTransfer();});
+        prefetch_entered.get_future().wait();
+        auto cancelled = std::async(std::launch::async,[]{UsbStorage::cancelTransfer();});
+        const bool cancel_waited = cancelled.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout;
+        prefetch_release.set_value();
+        service.get();
+        cancelled.get();
+        usb_test::on_read = {};
+        check(cancel_waited && UsbStorage::finishTransfer() == -1,
+              "reset waits for an in-flight SD write into the page before the page can be reused");
+        const auto before_queued_write = usb_test::writes;
+        std::memset(prefetched,0xd7,sizeof(prefetched));
+        check(UsbStorage::queueTransfer(0,1,0,prefetched,sizeof(prefetched),true) &&
+              usb_test::writes == before_queued_write,
+              "USB can continue receiving after queuing a write");
+        backend.serviceTransfer();
+        check(UsbStorage::finishTransfer() == sizeof(prefetched) &&
+              usb_test::writes == before_queued_write + 1 &&
+              !std::memcmp(usb_test::disk.data() + 512, prefetched, sizeof(prefetched)),
+              "Storage consumes the queued page once and reports completion");
+        backend.takeActivity();
         usb_test::sync_error=true;
         check(!backend.takeLocal() && !usb_test::mounts && backend.snapshot().connected && msc.media,
               "sync failure preserves PC publication before local ownership");
@@ -76,6 +118,10 @@ int main() {
         // still drains active IO, syncs and saves the flag before releasing SD.
         usb_test::init_error=false;HostUSB::mounted=true;
         UsbStorage exiting;check(exiting.begin(spi) && saveBootMode(BootMode::UsbStorage),"prepare connected exit");
+        check(UsbStorage::queueTransfer(0,3,0,prefetched,sizeof(prefetched),true),
+              "queue a write that will fail bounds checking");
+        exiting.serviceTransfer();
+        check(UsbStorage::finishTransfer() == -1, "report the failed write when USB drains the job");
         usb_test::sync_error=true;
         check(!exiting.exitToLogger() && exiting.snapshot().ready && msc.media &&
               loadBootMode(mode) && mode==BootMode::UsbStorage,"failed exit sync retains USB mode and medium");

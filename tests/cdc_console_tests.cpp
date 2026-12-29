@@ -84,17 +84,21 @@ int main() {
     assert(cdc.pendingTx(state_session) == 1); // Empty FIFO, one USB transfer in flight.
     HostCdc::tx_in_flight = false;
     assert(cdc.pendingTx(state_session) == 0);
-    uint8_t frame_bytes[1100]{};
+    uint8_t frame_bytes[4097]{};
     frame_bytes[0] = 42;
     assert(cdc.writeBlock(state_session + 2,frame_bytes,sizeof(frame_bytes)) == 0);
-    assert(cdc.writeBlock(state_session,frame_bytes,sizeof(frame_bytes)) == 1024);
-    assert(HostCdc::tx_block_size == 1024 && HostCdc::tx_block == frame_bytes);
+    assert(cdc.writeBlock(state_session,frame_bytes,sizeof(frame_bytes)) == 4096);
+    assert(HostCdc::tx_block_size == 4096 && HostCdc::tx_block == frame_bytes);
     assert(cdc.txSourcePending());
     assert(cdc.pendingTx(state_session) == 1);
     assert(cdc.writeBlock(state_session,frame_bytes,sizeof(frame_bytes)) == 0);
     assert(HostCdc::tx_block[0] == 42);
     HostCdc::tx_in_flight = false;
     assert(cdc.pendingTx(state_session) == 0);
+    assert(!cdc.txSourcePending());
+    assert(cdc.writeBlock(state_session,frame_bytes+4096,1) == 1);
+    assert(HostCdc::tx_block_size == 1 && HostCdc::tx_block == frame_bytes+4096);
+    HostCdc::tx_in_flight = false;
     assert(!cdc.txSourcePending());
 
     cdc.setTxWake(false);

@@ -39,8 +39,8 @@
   #error "Review the Geoputer MSC buffer adaptation when upgrading TinyUSB"
 #endif
 
-_Static_assert(GEOPUTER_MSC_BUFFER_BYTES >= CFG_TUD_MSC_EP_BUFSIZE &&
-               GEOPUTER_MSC_BUFFER_BYTES <= UINT16_MAX,
+_Static_assert(GEOPUTER_MSC_PAGE_BYTES >= CFG_TUD_MSC_EP_BUFSIZE &&
+               GEOPUTER_MSC_PAGE_BYTES <= UINT16_MAX,
                "MSC buffer must hold a USB transfer and fit in the read window");
 
 // Level where CFG_TUSB_DEBUG must be at least for this driver is logged
@@ -77,7 +77,9 @@ typedef struct
   uint32_t total_len;   // byte to be transferred, can be smaller than total_bytes in cbw
   uint32_t xferred_len; // numbered of bytes transferred so far in the Data Stage
   uint32_t read_offset; // command offset of the first buffered byte
-  uint16_t read_size;
+  uint16_t buffer_size;
+  bool buffer_second;
+  bool transfer_queued;
 
   // Sense Response Data
   uint8_t sense_key;
@@ -275,9 +277,17 @@ void mscd_init(void)
   tu_memclr(&_mscd_itf, sizeof(mscd_interface_t));
 }
 
+static void cancel_queued_transfer(mscd_interface_t* p_msc)
+{
+  if (!p_msc->transfer_queued) return;
+  geoputer_msc_cancel_transfer();
+  p_msc->transfer_queued = false;
+}
+
 void mscd_reset(uint8_t rhport)
 {
   (void) rhport;
+  cancel_queued_transfer(&_mscd_itf);
   tu_memclr(&_mscd_itf, sizeof(mscd_interface_t));
 }
 
@@ -310,6 +320,7 @@ uint16_t mscd_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uint1
 
 static void proc_bot_reset(mscd_interface_t* p_msc)
 {
+  cancel_queued_transfer(p_msc);
   p_msc->stage       = MSC_STAGE_CMD;
   p_msc->total_len   = 0;
   p_msc->xferred_len = 0;
@@ -379,6 +390,11 @@ bool mscd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t 
       TU_LOG_DRV("  MSC BOT Reset\r\n");
       TU_VERIFY(request->wValue == 0 && request->wLength == 0);
 
+      // Abort an outstanding OUT request before reset recovery reuses its page.
+      if (p_msc->stage == MSC_STAGE_DATA && p_msc->cbw.command[0] == SCSI_CMD_WRITE_10 &&
+          usbd_edpt_busy(rhport, p_msc->ep_out))
+        usbd_edpt_stall(rhport, p_msc->ep_out);
+
       // driver state reset
       proc_bot_reset(p_msc);
 
@@ -422,7 +438,10 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
       // Complete IN while waiting for CMD is usually Status of previous SCSI op, ignore it
       if(ep_addr != p_msc->ep_out) return true;
 
-      if ( !(xferred_bytes == sizeof(msc_cbw_t) && p_cbw->signature == MSC_CBW_SIGNATURE) )
+      cancel_queued_transfer(p_msc);
+      // After a BOT reset, reject a command if the old IN request still owns the buffer.
+      if ( !(xferred_bytes == sizeof(msc_cbw_t) && p_cbw->signature == MSC_CBW_SIGNATURE) ||
+           usbd_edpt_busy(rhport, p_msc->ep_in) )
       {
         TU_LOG_DRV("  SCSI CBW is not valid\r\n");
 
@@ -449,7 +468,8 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
       p_msc->total_len = p_cbw->total_bytes;
       p_msc->xferred_len = 0;
       p_msc->read_offset = 0;
-      p_msc->read_size = 0;
+      p_msc->buffer_size = 0;
+      p_msc->buffer_second = false;
 
       // Read10 or Write10
       if ( (SCSI_CMD_READ_10 == p_cbw->command[0]) || (SCSI_CMD_WRITE_10 == p_cbw->command[0]) )
@@ -545,6 +565,13 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
 
       if (SCSI_CMD_READ_10 == p_cbw->command[0])
       {
+        if (ep_addr != p_msc->ep_in) return true;
+        if (event != XFER_RESULT_SUCCESS)
+        {
+          cancel_queued_transfer(p_msc);
+          fail_scsi_op(rhport, p_msc, MSC_CSW_STATUS_FAILED);
+          break;
+        }
         p_msc->xferred_len += xferred_bytes;
 
         if ( p_msc->xferred_len >= p_msc->total_len )
@@ -558,6 +585,14 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
       }
       else if (SCSI_CMD_WRITE_10 == p_cbw->command[0])
       {
+        if (ep_addr != p_msc->ep_out) return true;
+        if (event != XFER_RESULT_SUCCESS)
+        {
+          cancel_queued_transfer(p_msc);
+          tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ABORTED_COMMAND, 0, 0);
+          fail_scsi_op(rhport, p_msc, MSC_CSW_STATUS_FAILED);
+          break;
+        }
         proc_write10_new_data(rhport, p_msc, xferred_bytes);
       }
       else
@@ -853,16 +888,28 @@ static int32_t proc_builtin_scsi(uint8_t lun, uint8_t const scsi_cmd[16], uint8_
 
 static void proc_read10_cmd(uint8_t rhport, mscd_interface_t* p_msc)
 {
-  // Refill after the last IN completion has released every byte of the buffer.
+  msc_cbw_t const* p_cbw = &p_msc->cbw;
+  // The previous page may be recycled only after its last USB request completes.
   uint32_t buffer_offset = p_msc->xferred_len - p_msc->read_offset;
-  if (buffer_offset >= p_msc->read_size)
+  bool refill = false;
+  if (buffer_offset >= p_msc->buffer_size)
   {
-    msc_cbw_t const* p_cbw = &p_msc->cbw;
-    uint16_t const block_sz = rdwr10_get_blocksize(p_cbw);
-    uint32_t const lba = rdwr10_get_lba(p_cbw->command) + p_msc->xferred_len / block_sz;
-    uint32_t const offset = p_msc->xferred_len % block_sz;
-    uint32_t const requested = tu_min32(GEOPUTER_MSC_BUFFER_BYTES, p_msc->total_len - p_msc->xferred_len);
-    int32_t const nbytes = tud_msc_read10_cb(p_cbw->lun, lba, offset, _mscd_buf, requested);
+    const bool second = p_msc->buffer_size && !p_msc->buffer_second;
+    uint8_t* const buffer = _mscd_buf + (second ? GEOPUTER_MSC_PAGE_BYTES : 0);
+    uint32_t const requested = tu_min32(GEOPUTER_MSC_PAGE_BYTES, p_msc->total_len - p_msc->xferred_len);
+    int32_t nbytes;
+    if (p_msc->transfer_queued)
+    {
+      nbytes = geoputer_msc_finish_transfer();
+      p_msc->transfer_queued = false;
+    }
+    else
+    {
+      uint16_t const block_sz = rdwr10_get_blocksize(p_cbw);
+      uint32_t const lba = rdwr10_get_lba(p_cbw->command) + p_msc->xferred_len / block_sz;
+      uint32_t const offset = p_msc->xferred_len % block_sz;
+      nbytes = tud_msc_read10_cb(p_cbw->lun, lba, offset, buffer, requested);
+    }
 
     if (nbytes < 0 || (uint32_t) nbytes > requested)
     {
@@ -877,13 +924,39 @@ static void proc_read10_cmd(uint8_t rhport, mscd_interface_t* p_msc)
       return;
     }
     p_msc->read_offset = p_msc->xferred_len;
-    p_msc->read_size = (uint16_t) nbytes;
+    p_msc->buffer_size = (uint16_t) nbytes;
+    p_msc->buffer_second = second;
     buffer_offset = 0;
+    refill = true;
   }
 
-  // Keep the stock controller request size while sharing one SD refill.
-  uint16_t const transfer = (uint16_t) tu_min32(CFG_TUD_MSC_EP_BUFSIZE, p_msc->read_size - buffer_offset);
-  TU_ASSERT(usbd_edpt_xfer(rhport, p_msc->ep_in, _mscd_buf + buffer_offset, transfer), );
+  // Submit the first USB request before waking Storage for the opposite page.
+  uint16_t const transfer = (uint16_t) tu_min32(CFG_TUD_MSC_EP_BUFSIZE, p_msc->buffer_size - buffer_offset);
+  uint8_t* const front = _mscd_buf + (p_msc->buffer_second ? GEOPUTER_MSC_PAGE_BYTES : 0);
+  TU_ASSERT(usbd_edpt_xfer(rhport, p_msc->ep_in, front + buffer_offset, transfer), );
+
+  uint32_t const next = p_msc->read_offset + p_msc->buffer_size;
+  if (refill && next < p_msc->total_len)
+  {
+    uint8_t* const back = _mscd_buf + (p_msc->buffer_second ? 0 : GEOPUTER_MSC_PAGE_BYTES);
+    uint16_t const block_sz = rdwr10_get_blocksize(p_cbw);
+    uint32_t const lba = rdwr10_get_lba(p_cbw->command) + next / block_sz;
+    uint32_t const requested = tu_min32(GEOPUTER_MSC_PAGE_BYTES, p_msc->total_len - next);
+    p_msc->transfer_queued = geoputer_msc_queue_transfer(p_cbw->lun, lba, next % block_sz, back, requested, false);
+  }
+}
+
+static uint16_t write_request_size(mscd_interface_t const* p_msc)
+{
+  const uint32_t remaining = p_msc->total_len - p_msc->xferred_len;
+  const uint32_t page_space = GEOPUTER_MSC_PAGE_BYTES - p_msc->buffer_size;
+  return (uint16_t) tu_min32(CFG_TUD_MSC_EP_BUFSIZE, tu_min32(remaining, page_space));
+}
+
+static void request_write_data(uint8_t rhport, mscd_interface_t* p_msc)
+{
+  uint8_t* const buffer = _mscd_buf + (p_msc->buffer_second ? GEOPUTER_MSC_PAGE_BYTES : 0);
+  TU_ASSERT(usbd_edpt_xfer(rhport, p_msc->ep_out, buffer + p_msc->buffer_size, write_request_size(p_msc)), );
 }
 
 static void proc_write10_cmd(uint8_t rhport, mscd_interface_t* p_msc)
@@ -905,70 +978,67 @@ static void proc_write10_cmd(uint8_t rhport, mscd_interface_t* p_msc)
     return;
   }
 
-  // remaining bytes capped at class buffer
-  uint16_t nbytes = (uint16_t) tu_min32(CFG_TUD_MSC_EP_BUFSIZE, p_cbw->total_bytes-p_msc->xferred_len);
-
-  // Write10 callback will be called later when usb transfer complete
-  TU_ASSERT( usbd_edpt_xfer(rhport, p_msc->ep_out, _mscd_buf, nbytes), );
+  request_write_data(rhport, p_msc);
 }
 
-// process new data arrived from WRITE10
+// Accumulate 4 KiB USB requests into one SD page before handing it to Storage.
 static void proc_write10_new_data(uint8_t rhport, mscd_interface_t* p_msc, uint32_t xferred_bytes)
 {
   msc_cbw_t const * p_cbw = &p_msc->cbw;
-
-  // block size already verified not zero
-  uint16_t const block_sz = rdwr10_get_blocksize(p_cbw);
-
-  // Adjust lba with transferred bytes
-  uint32_t const lba = rdwr10_get_lba(p_cbw->command) + (p_msc->xferred_len / block_sz);
-
-  // Invoke callback to consume new data
-  uint32_t const offset = p_msc->xferred_len % block_sz;
-  int32_t nbytes = tud_msc_write10_cb(p_cbw->lun, lba, offset, _mscd_buf, xferred_bytes);
-
-  if ( nbytes < 0 )
+  if (!xferred_bytes || xferred_bytes > write_request_size(p_msc))
   {
-    // negative means error -> failed this scsi op
-    TU_LOG_DRV("  tud_msc_write10_cb() return -1\r\n");
-
-    // update actual byte before failed
-    p_msc->xferred_len += xferred_bytes;
-
-    // Set sense
-    set_sense_medium_not_present(p_cbw->lun);
-
+    cancel_queued_transfer(p_msc);
+    tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_ABORTED_COMMAND, 0, 0);
     fail_scsi_op(rhport, p_msc, MSC_CSW_STATUS_FAILED);
-  }else
+    return;
+  }
+
+  p_msc->xferred_len += xferred_bytes;
+  p_msc->buffer_size += xferred_bytes;
+  const bool final_page = p_msc->xferred_len == p_msc->total_len;
+  if (!final_page && p_msc->buffer_size < GEOPUTER_MSC_PAGE_BYTES)
   {
-    // Application consume less than what we got (including zero)
-    if ( (uint32_t) nbytes < xferred_bytes )
-    {
-      uint32_t const left_over = xferred_bytes - (uint32_t) nbytes;
-      if ( nbytes > 0 )
-      {
-        p_msc->xferred_len += (uint16_t) nbytes;
-        memmove(_mscd_buf, _mscd_buf+nbytes, left_over);
-      }
+    request_write_data(rhport, p_msc);
+    return;
+  }
 
-      // simulate an transfer complete with adjusted parameters --> callback will be invoked with adjusted parameter
-      dcd_event_xfer_complete(rhport, p_msc->ep_out, left_over, XFER_RESULT_SUCCESS, false);
-    }
-    else
+  if (p_msc->transfer_queued)
+  {
+    p_msc->transfer_queued = false;
+    if (geoputer_msc_finish_transfer() != (int32_t) GEOPUTER_MSC_PAGE_BYTES)
     {
-      // Application consume all bytes in our buffer
-      p_msc->xferred_len += xferred_bytes;
-
-      if ( p_msc->xferred_len >= p_msc->total_len )
-      {
-        // Data Stage is complete
-        p_msc->stage = MSC_STAGE_STATUS;
-      }else
-      {
-        // prepare to receive more data from host
-        proc_write10_cmd(rhport, p_msc);
-      }
+      tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_MEDIUM_ERROR, 0x0c, 0);
+      fail_scsi_op(rhport, p_msc, MSC_CSW_STATUS_FAILED);
+      return;
     }
+  }
+
+  const uint32_t position = p_msc->xferred_len - p_msc->buffer_size;
+  const uint16_t block_sz = rdwr10_get_blocksize(p_cbw);
+  const uint32_t lba = rdwr10_get_lba(p_cbw->command) + position / block_sz;
+  const uint32_t offset = position % block_sz;
+  uint8_t* const page = _mscd_buf + (p_msc->buffer_second ? GEOPUTER_MSC_PAGE_BYTES : 0);
+
+  if (!final_page)
+    p_msc->transfer_queued = geoputer_msc_queue_transfer(p_cbw->lun, lba, offset, page,
+                                                        p_msc->buffer_size, true);
+  // Write the last page synchronously after draining earlier jobs. A successful
+  // CSW always follows every SD write in this command.
+  if (!p_msc->transfer_queued &&
+      tud_msc_write10_cb(p_cbw->lun, lba, offset, page, p_msc->buffer_size) != p_msc->buffer_size)
+  {
+    tud_msc_set_sense(p_cbw->lun, SCSI_SENSE_MEDIUM_ERROR, 0x0c, 0);
+    fail_scsi_op(rhport, p_msc, MSC_CSW_STATUS_FAILED);
+    return;
+  }
+
+  if (final_page)
+  {
+    p_msc->stage = MSC_STAGE_STATUS;
+  } else {
+    p_msc->buffer_second = !p_msc->buffer_second;
+    p_msc->buffer_size = 0;
+    request_write_data(rhport, p_msc);
   }
 }
 

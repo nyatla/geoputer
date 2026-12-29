@@ -12,7 +12,10 @@ using ApplicationMemory = BootModeResources<GpsApplication, UsbApplication, Wifi
 
 class ApplicationRuntime {
 public:
-    bool reserve(BootMode mode) { return memory_.reserve(mode); }
+    bool reserve(BootMode mode, std::size_t peripheral_bytes = 0) {
+        return memory_.reserve(mode, peripheral_bytes);
+    }
+    std::byte* peripheralStorage() const { return memory_.peripheralStorage(); }
     bool begin(HardwareSerial& gps_uart, bool usb_started);
     void runOnce();
 

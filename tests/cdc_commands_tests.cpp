@@ -404,7 +404,7 @@ int main(int argc, char** argv) {
             const auto part = commands.poll(transport,now,true);
             if (part.kind == SerialUiInput::Kind::None) continue;
             assert(part.kind == SerialUiInput::Kind::UploadWrite);
-            stored.append(reinterpret_cast<const char*>(upload.data.bytes),part.upload_piece.size);
+            stored.append(reinterpret_cast<const char*>(upload.data.bytes) + (part.upload_piece.second ? CdcFileRange : 0),part.upload_piece.size);
             commands.completeUploadWrite(CdcFileError::None,part.upload_piece.final,now);
             if (part.upload_piece.final) break;
         }
@@ -422,6 +422,24 @@ int main(int argc, char** argv) {
     pump();
     assert(stored == expected && !commands.holdingFile());
     assert(transport.output.find(R"("result":{"offset":8197,"complete":true})") != std::string::npos);
+
+    // Receive a second page before Storage completes the first. A failed
+    // first write must suppress the second write and any successful commit.
+    startUpload(2 * CdcFileRange);
+    transport.input = std::string("\0\x20",2) + expected.substr(0,2*CdcFileRange) + std::string(2,'\0');
+    assert(commands.poll(transport,now,true).kind == SerialUiInput::Kind::None);
+    const auto queuedPage = commands.poll(transport,now,true);
+    assert(queuedPage.kind == SerialUiInput::Kind::UploadWrite && !queuedPage.upload_piece.second);
+    commands.uploadQueued();
+    assert(commands.poll(transport,now,true).kind == SerialUiInput::Kind::None);
+    assert(commands.uploadBlocked() && transport.input.size() == 2);
+    assert(!std::memcmp(upload.data.bytes,expected.data(),2*CdcFileRange));
+    commands.completeFileChunk({0,CdcFileError::Io});
+    assert(commands.uploadReady());
+    assert(commands.poll(transport,now,true).kind == SerialUiInput::Kind::None);
+    assert(commands.poll(transport,now,true).kind == SerialUiInput::Kind::None);
+    pump();
+    assert(!commands.holdingFile() && transport.output.find("error") != std::string::npos);
 
     startUpload(3);
     transport.input = std::string("\x04\0" "data\0\0",8);

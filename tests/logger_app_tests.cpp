@@ -159,7 +159,7 @@ void route(QueueHandle_t queue) {
             check(app->results_.send(reply),"CDC mutation Storage return");
             return;
         }
-        if (command.kind == MessageKind::BeginCdcUpload || command.kind == MessageKind::WriteCdcUpload) {
+        if (command.kind == MessageKind::BeginCdcUpload || command.kind == MessageKind::QueueCdcUpload || command.kind == MessageKind::WriteCdcUpload) {
             if (command.kind == MessageKind::BeginCdcUpload) {
                 const auto upload = command.payload.cdc_upload;
                 check(!cdc_file_loan && upload.session == cdc_session && upload.total == 4099 &&
@@ -173,7 +173,15 @@ void route(QueueHandle_t queue) {
                 const auto piece = command.payload.cdc_upload_piece;
                 check(cdc_file_loan && piece.loan == cdc_file_loan && piece.session == cdc_session && piece.size <= CdcFileRange,
                       "one SD write uses the borrowed upload buffer");
-                cdc_upload_body.append(reinterpret_cast<const char*>(cdc_file_reply.data.bytes),piece.size);
+                cdc_upload_body.append(reinterpret_cast<const char*>(cdc_file_reply.data.bytes) + (piece.second ? CdcFileRange : 0),piece.size);
+                if (command.kind == MessageKind::QueueCdcUpload) {
+                    check(!piece.final && !pending_cdc_chunk.request_id,"at most one pending SD write");
+                    pending_cdc_chunk.kind = MessageKind::CdcFileChunkReady;
+                    pending_cdc_chunk.source = TaskId::Storage;
+                    pending_cdc_chunk.request_id = command.request_id;
+                    pending_cdc_chunk.payload.cdc_chunk = {0,CdcFileError::None};
+                    return;
+                }
                 if (piece.final) {
                     check(cdc_upload_body.size() == 4099,"only a complete stream may commit");
                     cdc_upload_committed = true;
@@ -831,13 +839,16 @@ int main(){
     while (!cdc_input.empty()) app->serviceCdc(host_tick);
     check(cdc_upload_body == firstUpload && !cdc_upload_committed,"the first 4 KiB is staged before the terminator");
     cdc_input = std::string("\x03\0" "end\0\0",7);
+    app->serviceCdc(host_tick);
+    check(cdc_input.empty() && pending_cdc_chunk.request_id && !cdc_upload_committed &&
+          app->cdc_commands_.uploadBlocked(),"terminator waits for the pending page");
     runCdc();
     check(!cdc_file_loan && !app->ui_.cdcExchange().transferActive() &&
           cdc_upload_committed && cdc_upload_body == firstUpload+"end" &&
           cdc_output.find(R"("result":{"offset":4099,"complete":true})") != std::string::npos,
           "one CDC upload streams both parts and releases the loan");
     check(std::vector<MessageKind>(calls.begin()+uploadStart,calls.end()) ==
-          std::vector<MessageKind>{MessageKind::BeginCdcUpload,MessageKind::WriteCdcUpload,
+          std::vector<MessageKind>{MessageKind::BeginCdcUpload,MessageKind::QueueCdcUpload,
                                    MessageKind::WriteCdcUpload,MessageKind::ReleaseCdcFile},
           "CDC commits once after the zero-length terminator");
     sendCdc(R"({"jsonrpc":"2.0","id":28,"method":"fs.move","params":{"path":"/geoputer/dataset/staging/source.bin","to":"/geoputer/dataset/staging/dest.bin"}})" "\n");

@@ -14,7 +14,7 @@ ConsolePort Console;
 
 namespace {
 constexpr uint8_t CdcInEndpoint = 0x84; // Arduino USBCDC data IN endpoint.
-constexpr size_t CdcBlockBytes = 1024;
+constexpr size_t CdcBlockBytes = 4096;
 bool tx_source_pending = false; // Protected by Console's TX lock.
 constexpr uint16_t CdcTxFifoSize = CFG_TUD_CDC_TX_BUFSIZE;
 }

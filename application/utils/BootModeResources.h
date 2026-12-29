@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../BootMode.h"
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdlib>
@@ -37,7 +38,7 @@ public:
 #endif
     }
 
-    bool reserve(BootMode mode) {
+    bool reserve(BootMode mode, std::size_t peripheral_bytes = 0) {
         if (storage_) return false;
         switch (mode) {
             case BootMode::GpsLogger:
@@ -49,15 +50,22 @@ public:
                 return false;
         }
         mode_ = mode;
-        dispatch(mode_, [this](auto type) {
+        dispatch(mode_, [this, peripheral_bytes](auto type) {
             using App = typename decltype(type)::Application;
-            bytes_ = sizeof(App);
+            constexpr auto peripheral_alignment = alignof(std::max_align_t);
+            constexpr auto peripheral_offset =
+                (sizeof(App) + peripheral_alignment - 1) & ~(peripheral_alignment - 1);
+            bytes_ = peripheral_bytes ? peripheral_offset + peripheral_bytes : sizeof(App);
 #if defined(ARDUINO_ARCH_ESP32)
-            storage_ = heap_caps_aligned_alloc(alignof(App), bytes_, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            const auto alignment = peripheral_bytes ? std::max(alignof(App), peripheral_alignment)
+                                                    : alignof(App);
+            storage_ = heap_caps_aligned_alloc(alignment, bytes_, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #else
             static_assert(alignof(App) <= alignof(std::max_align_t));
             storage_ = std::malloc(bytes_);
 #endif
+            if (storage_ && peripheral_bytes)
+                peripheral_storage_ = static_cast<std::byte*>(storage_) + peripheral_offset;
         });
         return storage_ != nullptr;
     }
@@ -84,6 +92,7 @@ public:
 
     std::size_t requestedBytes() const { return bytes_; }
     std::size_t allocatedBytes() const { return storage_ ? bytes_ : 0; }
+    std::byte* peripheralStorage() const { return peripheral_storage_; }
     bool constructed() const { return constructed_; }
 
 private:
@@ -102,6 +111,7 @@ private:
     }
 
     void* storage_ = nullptr;
+    std::byte* peripheral_storage_ = nullptr;
     std::size_t bytes_ = 0;
     BootMode mode_ = BootMode::GpsLogger;
     bool constructed_ = false;

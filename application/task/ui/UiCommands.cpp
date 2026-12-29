@@ -444,6 +444,7 @@ void UiCommands::completeUploadWrite(CdcFileError error, bool final, uint32_t no
     if (file_error_ == CdcFileError::None) file_error_ = error;
     started_ = now;
     offset_ = 0;
+    reply_ = Reply::UploadData;
     if (final) {
         file_ = nullptr;
         reply_ = file_error_ == CdcFileError::None ? Reply::UploadDone : Reply::FileError;
@@ -480,13 +481,16 @@ SerialUiInput UiCommands::receiveUpload(CommandTransport& transport, uint32_t no
         return {};
     }
 
+    // Storage owns at most one page. Keep the next page or terminator
+    // until the previous completion arrives, including any write error.
+    const auto second = ((file_bytes_ - offset_) / CdcFileRange) % 2 != 0;
     // When a write fails, consume the framed stream safely through its terminator.
     // Normal payload goes straight into the borrowed buffer, in SD-sized batches.
-    uint8_t discard[64];
-    for (size_t budget = CdcFileRange; budget;) {
+    uint8_t discard[32];
+    for (size_t budget = CdcFileRange; budget && reply_ == Reply::UploadData;) {
         if (upload_remaining_) {
             const bool accepting = file_error_ == CdcFileError::None;
-            auto* target = accepting ? file_->data.bytes + offset_ : discard;
+            auto* target = accepting ? file_->data.bytes + (second ? CdcFileRange : 0) + offset_ : discard;
             const auto room = accepting ? size_t(CdcFileRange - offset_) : sizeof(discard);
             const auto n = transport.read(session_,target,std::min({budget,room,size_t(upload_remaining_)}));
             if (!n) return {};
@@ -497,9 +501,8 @@ SerialUiInput UiCommands::receiveUpload(CommandTransport& transport, uint32_t no
             file_bytes_ += n;
             offset_ += n;
             if (offset_ < CdcFileRange) continue;
-            SerialUiInput input{SerialUiInput::Kind::UploadWrite};
-            new (&input.upload_piece) CdcUploadPiece{session_,offset_,false,0};
-            return input;
+            reply_ = Reply::UploadFull;
+            break;
         }
         uint8_t length;
         if (!transport.read(session_,&length,1)) return {};
@@ -511,20 +514,26 @@ SerialUiInput UiCommands::receiveUpload(CommandTransport& transport, uint32_t no
         }
         upload_remaining_ = (chunk_pos_ - 1) | (uint16_t(length) << 8);
         chunk_pos_ = 0;
-        if (upload_ == Upload::Cancellable && upload_remaining_ == CdcUploadCancelMarker)
-            return {SerialUiInput::Kind::UploadCancel};
+        if (upload_ == Upload::Cancellable && upload_remaining_ == CdcUploadCancelMarker) {
+            reply_ = Reply::UploadCancel;
+            break;
+        }
         if (!upload_remaining_) {
-            if (file_error_ != CdcFileError::None || file_bytes_ != upload_total_) {
-                completeUploadWrite(CdcFileError::Range,true,now);
-                return {};
-            }
-            SerialUiInput input{SerialUiInput::Kind::UploadWrite};
-            new (&input.upload_piece) CdcUploadPiece{session_,offset_,true,0};
-            return input;
+            reply_ = Reply::UploadEnd;
+            break;
         }
         if (upload_remaining_ > upload_total_ - file_bytes_) file_error_ = CdcFileError::Range;
     }
-    return {};
+    if (reply_ == Reply::UploadData || file_refill_pending_) return {};
+    if (reply_ == Reply::UploadCancel) return {SerialUiInput::Kind::UploadCancel};
+    const bool final = reply_ == Reply::UploadEnd;
+    if (file_error_ != CdcFileError::None || (final && file_bytes_ != upload_total_)) {
+        completeUploadWrite(CdcFileError::Range,final,now);
+        return {};
+    }
+    SerialUiInput input{SerialUiInput::Kind::UploadWrite};
+    new (&input.upload_piece) CdcUploadPiece{session_,offset_,final,second,0};
+    return input;
 }
 
 bool UiCommands::needsFileChunk() const {
@@ -559,6 +568,10 @@ CdcFileRefill UiCommands::prepareFileRefill(CommandTransport& transport) {
 void UiCommands::completeFileChunk(CdcFileChunkResult result) {
     if (!file_refill_pending_) return;
     file_refill_pending_ = false;
+    if (receivingFile()) {
+        if (file_error_ == CdcFileError::None) file_error_ = result.error;
+        return;
+    }
     if (reply_ == Reply::DetailNext) {
         if (result.error != CdcFileError::None) {
             file_error_ = result.error;
