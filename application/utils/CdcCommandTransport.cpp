@@ -1,5 +1,6 @@
 #include "CdcCommandTransport.h"
 #include "Console.h"
+#include "../Config.h"
 #include <Arduino.h>
 #include <tusb.h>
 #include <limits>
@@ -13,7 +14,7 @@ std::atomic<CommandTransport::Session> line{0};
 std::atomic<void (*)(void*)> activity_handler{nullptr};
 std::atomic<bool> tx_wake{false};
 std::atomic<bool> tx_ready{false};
-constexpr uint32_t ActivityHoldMs = 200;
+constexpr uint32_t ActivityHoldMs = config::UsbActivityHoldMs;
 std::atomic<uint32_t> activity_until{0};
 
 void recordUsbActivity() {

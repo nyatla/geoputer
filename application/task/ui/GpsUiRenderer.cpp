@@ -3,7 +3,6 @@
 #include "GpsUiScreens.h"
 #include "ScreenPainter.h"
 #include "StatusHeader.h"
-#include "UsbActivityIcon.h"
 #include "ShortcutRenderer.h"
 #include "ResultDialog.h"
 #include "ScreenNavigation.h"
@@ -171,7 +170,7 @@ void GpsUiRenderer::draw(const GpsUiModel& model, const StartupDisplay& startup,
     const auto& data = model.data();
     if (model.mode() == DisplayMode::Background && !model.cdcTransferActive()) { display_.setBrightness(0); return; }
     header_visible_ = content.screen != ScreenId::Boot || model.cdcTransferActive();
-    frame_usb_active_ = lcd_usb_active_ = usb_active;
+    usb_.prepareFrame(usb_active);
     const Settings fallback = defaultSettings();
     const auto& settings = validSettings(data.settings) ? data.settings : fallback;
     display_.setBrightness(Brightnesses[settings.brightness] * 255 / 100);
@@ -265,24 +264,13 @@ void GpsUiRenderer::drawHeaderStatus(const GpsUiModel& model) {
     frame_.fillRect(gps_header::IconsLeft,0,240-gps_header::IconsLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
     if(model.alarmSet())for(unsigned y=0;y<alarm_icon::Height;++y)for(unsigned x=0;x<alarm_icon::Width;++x)
         if(alarm_icon::Rows[y]&(1u<<(alarm_icon::Width-1-x)))frame_.drawPixel(gps_header::AlarmX+x,gps_header::AlarmY+y,model.alarmRinging()?TFT_YELLOW:TFT_WHITE);
-    usb_icon::draw(frame_,frame_usb_active_);
+    usb_.drawHeader(frame_);
     drawSdAndBattery({frame_, font_}, model.battery(), model.sdAccessLit(),
                      sd_icon::unavailable(model.data().storage.card_state));
 }
 
 void GpsUiRenderer::updateUsbActivity(bool active, bool frame_available) {
-    if (!header_visible_) return;
-    if (frame_available && frame_usb_active_ != active) {
-        usb_icon::draw(frame_,active);
-        frame_usb_active_ = active;
-    }
-    if (lcd_usb_active_ != active) {
-        // Patch the LCD without writing into a frame borrowed by CDC or Storage.
-        display_.startWrite();
-        usb_icon::draw(display_,active);
-        display_.endWrite();
-        lcd_usb_active_ = active;
-    }
+    if (header_visible_) usb_.update(display_,frame_,active,frame_available);
 }
 
 }  // namespace geoputer

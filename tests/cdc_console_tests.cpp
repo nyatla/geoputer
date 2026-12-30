@@ -107,7 +107,10 @@ int main() {
     Console.emit(ARDUINO_USB_CDC_RX_EVENT);
     assert(wake_count == 2);
     assert(cdc.activityLit());
-    HostCdc::time += 199;
+    HostCdc::time += 499;
+    assert(cdc.activityLit());
+    Console.emit(ARDUINO_USB_CDC_TX_EVENT);
+    HostCdc::time += 499;
     assert(cdc.activityLit());
     HostCdc::time += 1;
     assert(!cdc.activityLit());

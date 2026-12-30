@@ -1,5 +1,6 @@
 #pragma once
 #include "../../task/ui/UiFrameBuffer.h"
+#include "../../task/ui/UsbActivityIcon.h"
 #include "../../task/ui/PixelFont.h"
 #include "../../wifi/WifiQrCode.h"
 #include "../wifi/WifiUiModel.h"
@@ -15,7 +16,10 @@ public:
  void draw(const WifiUiModel& model,const wifi::QrCode& qr, const StartupDisplay& startup = {});
  void draw(const UsbUiModel& model, const StartupDisplay& startup = {});
  void draw(const BleUiModel& model, const StartupDisplay& startup = {});
+ void prepareUsbActivity(bool active) { usb_.prepareFrame(active); }
+ void updateUsbActivity(bool active,bool available) { usb_.update(display_,frame_,active,available); }
 private:
+ usb_icon::Indicator usb_;
  void beginFrame(uint8_t brightness, bool dimmed);
  void text(int x, int y, const char* text, uint16_t color = TFT_WHITE);
  void header(BatteryStatus battery,bool active,bool sd_unavailable,bool show_sd=true);

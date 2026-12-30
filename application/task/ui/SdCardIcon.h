@@ -5,7 +5,7 @@
 
 namespace geoputer::sd_icon {
 inline constexpr int X=166,Y=2,Width=12,Height=12;
-inline constexpr int ReservedLeft=162,HeaderRight=158;
+inline constexpr int ReservedLeft=153,HeaderRight=150;
 // Fixed 1-bit planes in Flash/DROM. Shape plus border, contacts and 3x5 SD label.
 inline constexpr uint16_t Rows[Height]={
     0b000111111111,

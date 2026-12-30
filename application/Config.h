@@ -9,6 +9,7 @@
 #endif
 
 namespace geoputer::config {
+inline constexpr uint32_t UsbActivityHoldMs = 500;
 inline constexpr bool DetailedDiagnostics = GEOPUTER_DIAGNOSTICS != 0;
 inline constexpr unsigned LogStatisticsBatchRecords = 8;
 inline constexpr unsigned LogStatisticsStepsPerLoop = 32;

@@ -2,6 +2,7 @@
 
 #include <M5GFX.h>
 #include "PixelFont.h"
+#include "UsbActivityIcon.h"
 #include "GpsUiModel.h"
 #include "../../Config.h"
 #include "../../StartupTypes.h"
@@ -29,7 +30,7 @@ private:
     UiCanvas frame_;
     PixelFont font_;
     bool header_visible_ = false;
-    bool frame_usb_active_ = false, lcd_usb_active_ = false;
+    usb_icon::Indicator usb_;
 };
 
 }  // namespace geoputer

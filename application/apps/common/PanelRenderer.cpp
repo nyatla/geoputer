@@ -39,6 +39,7 @@ void PanelRenderer::drawClock(const ClockEntryModel& model,UiLanguage language) 
 }
 void PanelRenderer::header(BatteryStatus battery,bool active,bool sd_unavailable,bool show_sd) {
     frame_.fillRect(sd_icon::ReservedLeft,0,240-sd_icon::ReservedLeft,SettingsLayout::HeaderBottom,TFT_BLACK);
+    usb_.drawHeader(frame_);
     drawSdAndBattery({frame_, font_}, battery, active, sd_unavailable,show_sd);
 }
 void PanelRenderer::dialogFrame(int top, int bottom) {

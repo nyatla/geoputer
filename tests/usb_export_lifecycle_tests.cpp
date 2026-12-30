@@ -58,6 +58,20 @@ bool UsbStorage::publish() {
 int main() {
     UsbChannels::Events notifications;UsbChannels::Results results;
     UsbStorageTask task(notifications,results);current=&task;task.initialized_=true;
+    task.usb_.accesses_=1;
+    task.updateMscActivity(UINT32_MAX-100);
+    check(task.state_.msc_active && task.state_.sd.active && task.dirty_,"MSC lights both icons");
+    task.dirty_=false;
+    task.usb_.accesses_=32;
+    task.updateMscActivity(300);
+    task.updateMscActivity(799);
+    check(task.state_.msc_active && !task.dirty_,"burst extends hold without redraw");
+    task.updateMscActivity(800);
+    check(!task.state_.msc_active && !task.state_.sd.active && task.dirty_,"idle clears both icons");
+    task.sdBegin();
+    task.updateMscActivity(801);
+    check(!task.state_.msc_active && task.state_.sd.active,"local SD does not light USB");
+    task.sdEnd();
     select(task);command(task,UsbActionKind::Start);
     fail_allocation=true;task.stepExport();
     check(!fail_allocation && (!std::get_if<UsbExportWork>(&task.work_) || !task.converting().exporter) && task.state_.export_job.error==ExportError::Memory,"allocation failure is reported without retaining memory");

@@ -76,6 +76,8 @@ GeoputerはLocation and Navigation Profile（LNP）のSensor、クライアン�
 
 Storageが一覧とファイル読み出しを担当し、ファイル取得の先読みとアップロードの受信にはNUSと同じ8 KiB領域を使う。転送中は作業領域を占有し、他方のサービスからのSDアクセス要求には処理中のエラーを返す。後続要求のないファイル転送の読み出し資源は15秒で返却する。
 
+NUSの `fs.read`、`log.record`、`geo.rect`、`geo.block`、`fs.write` とAdafruit File Transferのファイル読書きでは、本体に「転送中」を表示し、SDアイコンを点灯する。転送中はキー入力を受け付けず、通常の画面更新を保留する。GPS受信と進行中のログ記録は継続する。終了・中断後にStorageの処理が完了すると画面を更新する。USB CDCの `/ss` だけでは転送ダイアログは開かない。
+
 ファイル転送中は、接続間隔が15 msより長い場合に短縮を要求する。対象はAdafruitとNUSのファイル転送。続きの要求を待つ間も同じ転送として扱い、終了後に短い猶予を置いて元の間隔への復帰を要求する。接続間隔はセントラルが決めるので、更新結果を待たずに転送する。
 
 仕様参照 [Adafruit BLE File Transfer Protocol](https://docs.circuitpython.org/projects/ble_file_transfer/en/latest/)

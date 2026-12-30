@@ -3,7 +3,7 @@ from pathlib import Path
 import argparse,os,re,subprocess,sys,tempfile
 r=Path(__file__).resolve().parents[1];sys.path.insert(0,str(r/'tools'))
 from ui_preview_support import ADAPTER,M5GFX,panel_cpp_sources
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',type=Path);a=p.parse_args()
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',type=Path);p.add_argument('--usb-activity',action='store_true',help='Run only USB activity and SD availability checks');a=p.parse_args()
 ui=r/'application/task/ui'
 sources=[ui/f'{n}.cpp' for n in ('PixelFont','LicenseText','Shinonome')]
 sources.extend(sorted(ui.glob('GpsUiRenderer*.cpp')))
@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='rgp-status-icons-') as folder:
  sanitizer=['-fsanitize=address,undefined','-no-pie'] if os.environ.get('GEOPUTER_LSAN')=='1' else ['-fsanitize=undefined']
  subprocess.run(['g++','-std=c++17','-O1','-Wall','-Wextra','-Werror','-pedantic','-fno-access-control',*sanitizer,'-fno-sanitize-recover=all',
  '-I'+str(work),'-I'+str(r/'application'),'-I'+str(r/'tests/support/gps-control'),'-I'+str(r/'tests/support'),'-I'+str(M5GFX/'Fonts'),str(r/'tests/status_icon_render_tests.cpp'),*map(str,sources),str(r/'application/Settings.cpp'),'-o',str(exe)],check=True,timeout=180)
- subprocess.run([str(exe)],check=True,timeout=60)
+ subprocess.run([str(exe)]+(["--usb-activity"] if a.usb_activity else []),check=True,timeout=60)
  if a.output:
   from PIL import Image
   import io

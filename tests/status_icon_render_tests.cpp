@@ -21,7 +21,8 @@ using namespace geoputer;
 namespace {
 void check(bool ok,const char* message) {if(!ok)throw std::runtime_error(message);}
 constexpr int X=sd_icon::X,Y=sd_icon::Y,W=sd_icon::Width,H=sd_icon::Height;
-static_assert(X-(gps_header::AlarmX+alarm_icon::Width)==2,"bell to SD has a two-pixel gap");
+static_assert(usb_icon::X-(gps_header::AlarmX+alarm_icon::Width)==1,"bell to USB gap");
+static_assert(X-(usb_icon::X+usb_icon::Width)==1,"USB to SD gap");
 static_assert(180-(X+W)==2,"SD to battery has a two-pixel gap");
 using Mask=std::array<bool,W*H>;
 
@@ -68,6 +69,18 @@ void sdAvailability(int depth) {
         checkSdWarning(display,state!=CardState::Unknown && state!=CardState::Mounted);
     }
 
+    const auto verifyPlug=[&](auto& renderer){
+        const auto idle=display.pixels;
+        renderer.updateUsbActivity(true,true);
+        check(display.pixels[4*240+157]==TFT_YELLOW,"USB contacts are visible");
+        renderer.updateUsbActivity(false,true);
+        check(display.pixels==idle,"USB indicator leaves neighboring fields intact");
+    };
+    verifyPlug(gps);
+    BleUiModel ble;
+    ble.data_.clock.phase=StartupPhase::Running;
+    panel.draw(ble);
+    verifyPlug(panel);
     UsbUiData usb_data{};
     UsbUiModel usb;
     panel.draw(usb);
@@ -82,6 +95,20 @@ void sdAvailability(int depth) {
     usb.update(usb_data,0);
     panel.draw(usb);
     checkSdWarning(display,false);
+    const auto idle=display.pixels;
+    const auto writes=display.writes;
+    const auto borrowed=std::vector<uint8_t>(panel_buffer,panel_buffer+sizeof(panel_buffer));
+    for(int n=0;n<100;++n)panel.updateUsbActivity(true,false);
+    check(display.writes==writes+1 && display.pixels[4*240+157]==TFT_YELLOW,
+          "continuous traffic lights the USB plug once");
+    check(std::equal(borrowed.begin(),borrowed.end(),panel_buffer),"borrowed screenshot is immutable");
+    panel.updateUsbActivity(true,true);
+    check(display.writes==writes+1 && panel.frame_.readPixel(157,4)==TFT_YELLOW,
+          "returned sprite catches up without another LCD transaction");
+    panel.draw(usb);
+    check(display.pixels[4*240+157]==TFT_YELLOW,"USB icon survives full redraw");
+    panel.updateUsbActivity(false,true);
+    check(display.writes==writes+2 && display.pixels==idle,"idle restores only the icon area");
     usb_data.storage.usb.io_error=true;
     usb.update(usb_data,0);
     panel.draw(usb);
@@ -97,6 +124,7 @@ void sdAvailability(int depth) {
         for(auto page:{WifiPage::ConnectionQr,WifiPage::WebQr,WifiPage::Text}) {
             wifi.page_=page;
             panel.draw(wifi,qr);
+            verifyPlug(panel);
             checkSdWarning(display,state!=CardState::Unknown && state!=CardState::Mounted);
         }
     }
@@ -183,6 +211,8 @@ void panelAutoOffScenarios() {
     pairing.handleScreenPower(5000,false,false);
     check(pairing.screenOff(),"BLE may blank while waiting for a connection");
     pairing.data_.ble.phase=ble::BleStack::Phase::Pairing;
+    pairing.data_.ble.pairing_seconds=30;
+    pairing.data_.ble.connected=true;
     pairing.data_.ble.passkey=12345;
     pairing.handleScreenPower(6000,false,false,pairing.keepScreenOn());
     check(!pairing.screenOff() && pairing.takeRedraw(),"A PIN wakes the screen and is redrawn");
@@ -190,6 +220,7 @@ void panelAutoOffScenarios() {
     pairing.handleScreenPower(12001,true,true,pairing.keepScreenOn());
     check(!pairing.screenOff(),"The PIN inhibits both automatic and manual screen off");
     pairing.data_.ble.phase=ble::BleStack::Phase::Connected;
+    pairing.data_.ble.pairing_seconds=0;
     pairing.data_.ble.passkey=ble::NoPasskey;
     pairing.handleScreenPower(12002,false,false,pairing.keepScreenOn());
     pairing.handleScreenPower(17001,false,false,pairing.keepScreenOn());
@@ -220,8 +251,8 @@ void bleLayout(int depth) {
             if(display.pixels[y*240+x]==color)return true;
         return false;
     };
-    check(containsColor(88,240,47,63,TFT_YELLOW),"BLE pairing status is in the second row");
-    check(containsColor(88,240,67,83,TFT_GREEN),"GPS fix is in the third row");
+    check(containsColor(16,224,28,44,TFT_YELLOW),"BLE authentication status is in the first row");
+    check(containsColor(40,130,105,118,TFT_GREEN),"GPS fix is in the bottom activity strip");
     check(containsColor(4,4+escape_icon::Width,121,135,TFT_WHITE),"BLE shows the common ESC keycap");
     check(containsColor(4+escape_icon::Width,240,121,135,TFT_WHITE),"BLE footer offers the settings shortcut");
 
@@ -242,6 +273,8 @@ void bleLayout(int depth) {
     while (ble.row() > 0) ble.key(UiKey::Up);
     ble.key(UiKey::Enter);
     check(ble.settingsPage()==SettingsPage::Operation,"Operation opens at the same location as in GPS");
+    data.ble.connected = true;
+    data.ble.pairing_seconds = 30;
     data.ble.passkey = 12345;
     for (const auto language : {UiLanguage::Japanese, UiLanguage::English}) {
         data.settings.language = language;
@@ -251,14 +284,18 @@ void bleLayout(int depth) {
               "Pairing popup has the shared top and bottom rules");
         for (int x=48; x<192; x+=24)
             check(containsColor(x,x+24,53,101,TFT_YELLOW),"All six large PIN digits are visible, including the leading zero");
-        check(!containsColor(0,240,119,135,TFT_WHITE),"The pairing popup owns the keys");
+        check(containsColor(4,4+escape_icon::Width,121,135,TFT_WHITE),"PIN footer offers ESC");
         ble.key(UiKey::Escape);
-        check(ble.showingPasskey() && ble.settingsPage()==SettingsPage::Operation && !ble.pending(),
-              "ESC does not dismiss the PIN or activate the covered screen");
+        check(ble.showingPasskey() && ble.settingsPage()==SettingsPage::Operation &&
+              ble.pending() && ble.action().kind==BleActionKind::CancelPairing,
+              "ESC requests pairing cancellation without changing the covered screen");
+        ble.update(data,ble.action().id,ActionResult::Applied);
         check(!ble.handleScreenPower(0,true,true,ble.keepScreenOn()) && !ble.screenOff(),"S leaves the pairing PIN visible");
     }
     data.settings.language = UiLanguage::Japanese;
     data.ble.phase = ble::BleStack::Phase::Advertising;
+    data.ble.connected = false;
+    data.ble.pairing_seconds = 0;
     data.ble.passkey = ble::NoPasskey;
     ble.update(data,0,ActionResult::None);
     panel.draw(ble);
@@ -377,14 +414,17 @@ void bleLayout(int depth) {
     ble.key(UiKey::Escape);
 
     ble.data_.ble.phase=ble::BleStack::Phase::Pairing;
+    ble.data_.ble.connected=true;
+    ble.data_.ble.pairing_seconds=30;
     ble.data_.ble.passkey=123456;
     panel.draw(ble);
     check(ble.showingPasskey() && containsColor(48,192,53,101,TFT_YELLOW),"PIN appears on the BLE status screen");
     ble.data_.ble.phase=ble::BleStack::Phase::Connected;
+    ble.data_.ble.pairing_seconds=0;
     ble.data_.ble.subscribed=true;
     ble.data_.ble.passkey=ble::NoPasskey;
     panel.draw(ble);
-    check(containsColor(88,240,47,63,TFT_GREEN),"LNS notification status is shown");
+    check(containsColor(208,232,48,64,TFT_GREEN),"LNS notification status is shown");
     check(!containsColor(48,192,53,101,TFT_YELLOW),"Passkey is cleared after pairing");
     ble.dialog_.open(DialogKind::ExitBleMode);
     panel.draw(ble);
@@ -1059,6 +1099,11 @@ void datasetHeaderPositions(bool japanese, int depth) {
 
 int main(int argc,char** argv) {
     try {
+        if(argc==2 && std::strcmp(argv[1],"--usb-activity")==0) {
+            for(int depth:{4,16}) sdAvailability(depth);
+            std::puts("PASS: USB activity, SD status and borrowed frames in all modes at 4 and 16 bits");
+            return 0;
+        }
         if(argc==3) {
             const bool active=std::atoi(argv[2])!=0;const char* screen=argv[1];
             const bool notice=std::strstr(screen,"notice-")!=nullptr,alert=notice||std::strstr(screen,"alert-")!=nullptr;

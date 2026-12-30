@@ -65,6 +65,17 @@ class M5GFX {
 public:
     std::vector<uint16_t> pixels = std::vector<uint16_t>(240 * 135);
     int brightness = 0;
+    unsigned writes = 0;
+    void startWrite() { ++writes; }
+    void endWrite() {}
+    void drawPixel(int x,int y,uint16_t color) { pixels.at(y*240+x)=color; }
+    void fillRect(int x,int y,int w,int h,uint16_t color) {
+        for(int j=0;j<h;++j)for(int i=0;i<w;++i)drawPixel(x+i,y+j,color);
+    }
+    void drawRect(int x,int y,int w,int h,uint16_t color) {
+        fillRect(x,y,w,1,color);fillRect(x,y+h-1,w,1,color);
+        fillRect(x,y,1,h,color);fillRect(x+w-1,y,1,h,color);
+    }
     int width() const { return 240; }
     int height() const { return 135; }
     void setRotation(int) {}

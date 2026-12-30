@@ -6,4 +6,6 @@
 
 ## 調査ノート
 
+- [WindowsでCOMポートを開いてもCDCが応答しない場合](20261230_Windows_CDC接続.md)
+
 - [GPSロガーへのBLE・LoRa統合メモリ調査](20261220_GPSロガーへのBLE・LoRa統合メモリ調査.md)

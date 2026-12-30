@@ -16,6 +16,8 @@ public:
 protected:void run()override;
 private:
  enum class Work:uint8_t {None,Prepare,Convert,PublishMenu,PublishResult};
+ uint32_t last_msc_ms_=0;
+ void updateMscActivity(uint32_t now);
  void initializeStorage();
  void handle(const UsbChannels::StorageRequest&);bool exportCommand(const UsbCommand&);void stepExport();void step();void notify();
  void sdBegin()override;void sdEnd()override;void cacheState(RgCacheState,bool=false)override{}

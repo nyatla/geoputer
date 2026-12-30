@@ -3,7 +3,7 @@
 #include <algorithm>
 namespace geoputer {
 void UsbStorageTask::sdBegin(){if(!sd_depth_++){state_.sd.active=true;++state_.sd.access_id;++state_.sd.revision;dirty_=true;}}
-void UsbStorageTask::sdEnd(){if(sd_depth_&&! --sd_depth_){state_.sd.active=false;++state_.sd.revision;dirty_=true;}}
+void UsbStorageTask::sdEnd(){if(sd_depth_&&! --sd_depth_){state_.sd.active=state_.msc_active;++state_.sd.revision;dirty_=true;}}
 void UsbStorageTask::notify(){if(!dirty_)return;UsbChannels::Event event{};event.source=TaskId::Storage;event.kind=MessageKind::UsbStorageChanged;event.storage=state_;if(sendSpeculative(events_,event)==SpeculativeResult::Queued)dirty_=false;}
 bool UsbStorageTask::exportCommand(const UsbCommand& command){
  auto& job=state_.export_job;if(!initialized_)return false;
@@ -45,13 +45,27 @@ void UsbStorageTask::stepExport(){
  }
  state_.card_state=usb_.local()?CardState::Mounted:CardState::Unmounted;work_kind_=Work::None;state_.busy=false;++state_.revision;dirty_=true;
 }
+void UsbStorageTask::updateMscActivity(uint32_t now){
+ const auto io=usb_.takeActivity();
+ if(io.accesses || io.active) last_msc_ms_=now;
+ const bool active=io.accesses || io.active ||
+     (state_.msc_active && now-last_msc_ms_<config::UsbActivityHoldMs);
+ // Publish only the edges of a burst. A storage notification triggers a full panel redraw.
+ if(active==state_.msc_active)return;
+ state_.msc_active=active;
+ state_.sd.active=active || sd_depth_;
+ if(active)++state_.sd.access_id;
+ ++state_.sd.revision;
+ ++state_.revision;
+ dirty_=true;
+}
 void UsbStorageTask::step(){
  if(reply_pending_&&results_.send(reply_))reply_pending_=false;
  if(!reply_pending_){UsbChannels::StorageRequest request{};if(inbox().receive(request))handle(request);}
  if(!reply_pending_&&initialized_){
   if(reading_){logs().step();if(logs().done()){const auto& reply=logs().result();auto& f=state_.files;const auto revision=f.revision+1;f={};f.count=reply.count;f.error=reply.error;f.has_newer=reply.has_newer;f.has_older=reply.has_older;std::memcpy(f.names,reply.data.list.names,sizeof(f.names));f.revision=revision;f.loading=state_.busy=reading_=false;++state_.revision;dirty_=true;}}
   else stepExport();
-  const auto io=usb_.takeActivity();const bool active=io.active||sd_depth_;if(io.accesses||active!=state_.sd.active){state_.sd.access_id+=io.accesses;state_.sd.active=active;++state_.sd.revision;dirty_=true;}
+  updateMscActivity(taskTimeMs());
   const auto view=usb_.snapshot();if(!(view==state_.usb)){state_.usb=view;++state_.revision;dirty_=true;}
  }
  notify();

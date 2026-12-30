@@ -1,5 +1,6 @@
 #pragma once
 #include "PanelRenderer.h"
+#include "../../utils/CdcCommandTransport.h"
 #include "../../power/AudioPower.h"
 #include "../../hardware/SystemResources.h"
 #include "../../task/ui/KeyBindings.h"
@@ -119,12 +120,18 @@ template<BootMode mode,class TaskType>void panelUiLoop(TaskType& task) {
    task.model_.showScreenshotError(error);
   const bool frame_held=task.cdc_exchange_.grantFrame(have_frame && !transferring && !transfer_drawn);
   const bool draw_allowed=transferring ? !transfer_drawn : (!task.model_.screenOff() || transfer_drawn);
-  if(ready&&received_view&&draw_allowed&&!capture.pending()&&!frame_held&&task.model_.takeRedraw()){
+  bool usb_active=CdcCommandTransport::activityLit();
+  if constexpr(mode==BootMode::UsbStorage)usb_active |= task.model_.data().storage.msc_active;
+  const bool frame_available=!capture.pending() && !frame_held;
+  if(ready&&received_view&&draw_allowed&&frame_available&&task.model_.takeRedraw()){
+   renderer.prepareUsbActivity(usb_active);
    task.render(renderer,task.model_.data().clock.phase!=StartupPhase::Running?readStartupDisplay():StartupDisplay{});
    transfer_drawn=transferring;
    capture_rendered=!transferring && !task.model_.screenOff() && capture_allowed();
    if(!have_frame && capture_rendered) task.cdc_exchange_.markReady();
    have_frame |= capture_rendered;
+  } else if(have_frame && !task.model_.screenOff() && capture_allowed()){
+   renderer.updateUsbActivity(usb_active,frame_available);
   }
   if(cdc_key && !task.model_.pending()) {
    task.cdc_exchange_.completeKey(cdc_key);
