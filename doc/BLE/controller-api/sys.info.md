@@ -77,7 +77,7 @@
   "result": {
     "major": 4,
     "minor": 3,
-    "firmware": "0.3.0",
+    "firmware": "0.4.0",
     "mode": "ble_remote",
     "ble": {
       "mtu": 247,
